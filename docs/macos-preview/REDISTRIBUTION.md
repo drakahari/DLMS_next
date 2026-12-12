@@ -20,7 +20,7 @@ The wheel also supplies standalone shared FFmpeg7.1.5 libraries under LGPL2.1 or
 later. Their separate official source archive and actual arm64 configure options
 are indexed in the Mac wheel-native companion; Chromium's FFmpeg subtree is not
 substituted for those libraries. Retain its license text and source/download
-reference wherever the binary preview is offered.
+reference wherever the application is offered.
 
 Homebrew Python3.14.7, Tesseract5.5.3, Leptonica1.87.0 and their native closure
 have their own exact formula-pinned archives, sanitized producer receipts,
@@ -40,7 +40,7 @@ the runtime. Matching Python package source companions are also supplied.
 There is no restriction on modification, compatible library replacement or
 reverse engineering to debug those modifications. See BUILD_AND_REPLACEMENT.md.
 No publisher private key is required to rebuild or ad hoc sign a separate copy.
-This preview is ad hoc signed only, without Developer ID or notarization.
+This application is ad hoc signed only, without Developer ID or notarization.
 Checksums bind files but do not independently establish publisher identity.
 
 Preparing this kit does not authorize a merge, release tag, upload or publication.

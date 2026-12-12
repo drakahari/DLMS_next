@@ -380,5 +380,29 @@ class PackagingIdentityTests(unittest.TestCase):
                         verify(root)
 
 
+class MaintenanceInputTests(unittest.TestCase):
+    def test_macos_lock_matches_the_retained_wheels_and_sources(self):
+        from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name
+        from package_macos import build
+
+        root = build.ROOT / 'package_macos'
+        inputs = json.loads((root / 'input-hashes.json').read_text())
+        versions = {}
+        for file in ('requirements-lock.txt', 'requirements-resolved.txt'):
+            for line in (root / file).read_text().splitlines():
+                if line and not line.startswith(('#', '-r')):
+                    req = Requirement(line)
+                    versions[canonicalize_name(req.name)] = next(iter(req.specifier)).version
+        versions.pop('pip')  # Bootstrap tool outside the captured wheelhouse.
+        self.assertEqual(len(versions), len(inputs['wheels']))
+        with patch('importlib.metadata.version', side_effect=versions.pop):
+            build.verify_maintenance_inputs(**inputs)
+        self.assertFalse(versions)
+        for key in ('wheels', 'sources'):
+            with self.assertRaisesRegex(ValueError, 'maintenance pins'):
+                build.verify_maintenance_inputs(**{**inputs, key: {}})
+
+
 if __name__ == '__main__':
     unittest.main()

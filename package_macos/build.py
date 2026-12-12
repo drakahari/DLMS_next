@@ -29,6 +29,19 @@ def digest(path):
     return result.hexdigest()
 
 
+def verify_maintenance_inputs(wheels, sources):
+    """Reject the older preview cache before assembling stable recipient materials."""
+    from packaging.utils import parse_wheel_filename
+
+    expected = json.loads((ROOT / 'package_macos/input-hashes.json').read_text())
+    if wheels != expected['wheels'] or sources != expected['sources']:
+        raise ValueError('Mac wheels or wheel-native source inventory differ from maintenance pins')
+    for filename in wheels:
+        name, version, _, _ = parse_wheel_filename(filename)
+        if importlib.metadata.version(name) != str(version):
+            raise ValueError('Mac build dependency drift: ' + name)
+
+
 def runtime_inventory():
     files = []
     for tree in ('desktop', 'dlms', 'package_macos', 'templates', 'static', 'desktop_assets'):
@@ -111,6 +124,8 @@ def main():
     inputs = json.loads((args.inputs or work / 'BUILD_INPUTS.json').read_text())
     if Path(sys.executable).absolute() != Path(inputs['interpreter']).absolute():
         raise ValueError('Use the pinned read-only build interpreter')
+    wheel_sources = json.loads((work / 'sources/wheel-native/WHEEL_NATIVE_SOURCES.json').read_text())
+    verify_maintenance_inputs(inputs['wheels'], {s['file']: s['sha256'] for s in wheel_sources['sources']})
     from package_macos.preview_materials import verified_source
     source, patch = verified_source(expected_head=args.expected_commit)
     commit = source['application_base']
