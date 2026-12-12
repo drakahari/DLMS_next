@@ -116,6 +116,8 @@ never expose its port directly to the public Internet. See
 ## ⬇️ Download Original DLMS 3.3.2
 
 Choose the archive for your OS. Extract it, then run DLMS. It opens in your browser and does not require a hosted account.
+On Mac, open the extracted `DLMS.app` in Finder. The Mac ZIP has `DLMS.app`,
+`README.txt` and `sample_quiz.txt` directly at its root.
 See [installation and first launch](docs/user-manual/02-installation-and-first-launch.md).
 
 | Platform | App | Release and checksums |

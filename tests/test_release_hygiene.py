@@ -19,15 +19,21 @@ class ReleaseDocumentationTests(unittest.TestCase):
         version = re.search(r'^APP_VERSION = "([^"]+)"$', app_source, re.MULTILINE)
         self.assertIsNotNone(version)
         self.assertEqual(version.group(1), "3.3.1")
-        # Published prerelease guidance is independent of main's app source pin.
-        self.assertIn("Original DLMS 3.3.2 RC1", readme)
-        self.assertIn("DLMS Desktop 3.3.2 Preview 1", readme)
-        self.assertIn("neither is a stable release", readme)
-        self.assertIn("releases/tag/v3.3.2-rc1", readme)
-        self.assertIn("releases/tag/v3.3.1", readme)
-        self.assertIn("0eaa6bd1d0577c1ce362d8a5ef5fbbbd1e7761df", readme)
-        self.assertIn("9fa515ff", readme)
-        self.assertIn("recorded RC numeric-version packaging patch", readme)
+        # Published download guidance is independent of main's app source pin.
+        self.assertIn("Original DLMS 3.3.2 stable", readme)
+        self.assertIn("DLMS Desktop 3.3.2 stable", readme)
+        for tag in (
+            "v3.3.2",
+            "desktop-v3.3.2-windows",
+            "desktop-v3.3.2-macos",
+            "desktop-v3.3.2-linux",
+        ):
+            with self.subTest(tag=tag):
+                self.assertIn(f"releases/tag/{tag})", readme)
+                self.assertIn(f"releases/download/{tag}/SHA256SUMS.txt)", readme)
+        self.assertNotRegex(readme, r"releases/download/[^/]*(?:rc1|preview1)/")
+        self.assertIn("06416f473814b7860063d96b7e88b6f500d7e1d7", readme)
+        self.assertIn("40f7f11e5be8a15cc8d60f06c2843515f397d633", readme)
         self.assertIn("docs/user-manual/README.md", readme)
         self.assertIn("docs/development-and-packaging.md", readme)
         self.assertIn("https://github.com/drakahari/DLMS_next/releases/tag/v3.3.0", readme)
@@ -202,8 +208,20 @@ class ReleaseDocumentationTests(unittest.TestCase):
         ):
             with self.subTest(artifact_name=artifact_name):
                 self.assertIn(artifact_name, procedure)
-        appimage_name = "DLMS-Desktop-3.3.2-preview1-candidate1-linux-x86_64.AppImage"
-        self.assertIn(appimage_name, readme)
+        desktop_packages = {
+            "desktop-v3.3.2-linux": (
+                "DLMS-Desktop-3.3.2-linux-x86_64.AppImage",
+                "DLMS-Desktop-3.3.2-managed-linux-x86_64.tar.zst",
+            ),
+            "desktop-v3.3.2-windows": (
+                "DLMS-Desktop-WebView2-Windows-x86_64-windows-332-stable1-Setup.exe",
+            ),
+            "desktop-v3.3.2-macos": ("DLMS-Desktop-3.3.2-macos-arm64.dmg",),
+        }
+        for tag, names in desktop_packages.items():
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertIn(f"releases/download/{tag}/{name})", readme)
         self.assertNotIn("DLMS-3.2.2-linux-x86_64.AppImage", readme)
         self.assertNotIn("DLMS-3.3.1-linux-x86_64.AppImage", readme)
         self.assertNotIn("DLMS-3.3.0-windows-x86_64.exe", readme + procedure)
@@ -237,7 +255,8 @@ class ReleaseDocumentationTests(unittest.TestCase):
         for name in final_packages:
             with self.subTest(name=name):
                 if "omarchy" not in name:
-                    self.assertIn(name.replace("3.3.0", "3.3.2-RC1"), readme)
+                    stable_name = name.replace("3.3.0", "3.3.2")
+                    self.assertIn(f"releases/download/v3.3.2/{stable_name})", readme)
                 self.assertIn(name, procedure)
                 if "omarchy" not in name:
                     self.assertIn(name.replace("3.3.0", "3.3.1"), package_readme)
@@ -331,7 +350,7 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertIn("console=False", spec)
         self.assertIn('codesign_identity=None', spec)
 
-        self.assertIn("DLMS-3.3.2-RC1-macos-arm64.zip", readme)
+        self.assertIn("releases/download/v3.3.2/DLMS-3.3.2-macos-arm64.zip)", readme)
         self.assertIn("DLMS-3.3.1-macos-arm64.zip", getting_started)
         self.assertNotIn("DLMS-3.2.2-macos-arm64.zip", getting_started)
         for document in (readme, getting_started):
