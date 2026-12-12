@@ -8,11 +8,11 @@ manual.
 
 ## Current native package targets
 
-Use [Choose your DLMS](../choose-your-dlms.md#downloads-stable-original-and-desktop-previews)
-for the current stable browser-edition and separate Desktop preview downloads,
-architectures and qualification limits. Browser-based DLMS 3.3.0 packages open
-a browser; Desktop previews open a dedicated window. Their package names,
-launch procedures and data locations are not interchangeable.
+Use [Choose your DLMS](../choose-your-dlms.md#downloads-stable-original-and-desktop)
+for stable **Original DLMS 3.3.2** and **DLMS Desktop 3.3.2** downloads and
+tested configurations. Original opens in a browser; Desktop opens a dedicated
+window. Their packages, launch procedures, and data locations are not
+interchangeable.
 
 For browser-edition installation commands, see
 [Installation and First Launch](02-installation-and-first-launch.md). Follow the
