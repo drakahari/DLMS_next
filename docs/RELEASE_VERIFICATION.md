@@ -531,6 +531,10 @@ create or upload `DLMS-3.3.0-source.zip` or another manual source archive.
 
 ## Post-upload byte verification and normal-user UAT
 
+For 3.3.1 and later, use the [stable handoff](releases/3.3.2-stable.md#dlms-137)
+and the exact release layout with an independent --manifest. The older 3.3.0
+example below covers only historical Original checksum and package verification.
+
 DLMS-137 makes this the final acceptance gate for each uploaded package, on a
 draft release or after publication. With GitHub CLI (`gh`) installed and access
 to the release (authenticate for private/draft releases), run:

@@ -2,8 +2,8 @@
 
 **Build quizzes. Practice with purpose. Keep your learning history yours.**
 
-> Development candidate: **3.3.2 RC1**. Fedora standalone and Desktop Preview 1
-> candidates are being prepared on this branch. Public downloads below remain
+> Stable source: **3.3.2** for Original and Desktop, pending [native qualification](docs/releases/3.3.2-stable.md).
+> The published downloads linked below remain
 > Original 3.3.1 and Desktop 3.3.1 Preview 1.
 
 DLMS is a free, open-source learning workspace for students, certification candidates,

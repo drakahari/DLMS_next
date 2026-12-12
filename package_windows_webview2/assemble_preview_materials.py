@@ -44,7 +44,7 @@ def archive_tree(target, root, *, exclude=()):
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ('linux-materials', 'native-sources', 'python-extras', 'installer-sources', 'wheelhouse', 'output', 'delivery'):
+    for name in ('linux-materials', 'native-sources', 'python-extras', 'installer-sources', 'updated-python', 'wheelhouse', 'output', 'delivery'):
         parser.add_argument('--' + name, required=True, type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
@@ -59,7 +59,7 @@ def main():
         source = args.linux_materials / name
         if digest(source) != expected:
             raise ValueError('Published Linux source companion changed')
-        target = args.delivery / name.replace('preview1-', 'windows-preview1-shared-')
+        target = args.delivery / name.replace('3.3.0-preview1-', '3.3.2-windows-shared-')
         shutil.copyfile(source, target)
         record(target, 'Unmodified published Linux shared source companion; Windows differences indexed separately')
 
@@ -72,7 +72,7 @@ def main():
                     raise ValueError('Escaping source index')
                 if digest(args.native_sources / relative) != source['sha256']:
                     raise ValueError('Exact Windows native source changed')
-    archive = args.delivery / 'DLMS-Desktop-3.3.0-windows-preview1-source-native.zip'
+    archive = args.delivery / 'DLMS-Desktop-3.3.2-windows-source-native.zip'
     archive_tree(archive, args.native_sources, exclude=('ACQUISITION.json', 'SOURCE_INDEX.json'))
     record(archive, 'Windows conda producer sources, recipes, patches and notices, including static LZO')
     extras_index = json.loads((args.python_extras / 'SOURCE_INDEX.json').read_text())
@@ -80,7 +80,7 @@ def main():
         matches = [p for p in args.python_extras.iterdir() if p.is_file() and p.name.startswith(row['name']) and p.suffix != '.json']
         if len(matches) != 1 or digest(matches[0]) != row['sha256']:
             raise ValueError('Windows Python source changed')
-    archive = args.delivery / 'DLMS-Desktop-3.3.0-windows-preview1-source-python-extras.zip'
+    archive = args.delivery / 'DLMS-Desktop-3.3.2-windows-source-python-extras.zip'
     archive_tree(archive, args.python_extras)
     record(archive, 'Official matching Windows CPython external tags and Windows-specific Python package sources')
     python_source = args.linux_materials / 'source-native/native-build-sources/Python-3.14.7.tar.xz'
@@ -92,9 +92,15 @@ def main():
     installer_source=args.installer_sources/'innosetup-7.1.0-source.tar.gz'
     if digest(installer_source)!=installer_index['source_sha256']:
         raise ValueError('Matching installer engine source changed')
-    installer_target=args.delivery/'DLMS-Desktop-3.3.0-windows-preview1-source-installer.tar.gz'
+    installer_target=args.delivery/'DLMS-Desktop-3.3.2-windows-source-installer.tar.gz'
     shutil.copyfile(installer_source,installer_target)
     record(installer_target,'Official Inno7.1.0 installer engine source; separate from application runtime')
+
+    if digest(args.updated_python) != 'bf0d38173e13f74d0b011964f7ddebb22a7756f7bf924ffd3815e874a505e46d':
+        raise ValueError('Expected matching supplementary Windows Python sources')
+    supplement = args.delivery / 'DLMS-Desktop-3.3.2-windows-updated-python-sources.zip'
+    shutil.copyfile(args.updated_python, supplement)
+    record(supplement, 'Updated Python sources and SOURCE_INDEX.json for the six revised Windows pins')
 
     wheel_rows = json.loads((ROOT / 'package_windows/wheels-lock.json').read_text())
     for row in wheel_rows:
@@ -148,7 +154,7 @@ def main():
              'microsoft_runtime': 'WebView2 Evergreen and .NET Framework are system prerequisites, not bundled; SDK loader/DLLs retain Microsoft SDK license'}
     (kit / 'EXACT_INPUTS.json').write_text(json.dumps(exact, indent=2) + '\n')
     for name in ('REDISTRIBUTION.md', 'BUILD_AND_REPLACEMENT.md'):
-        shutil.copyfile(ROOT / ('docs/releases/3.3.1-native-handoffs.md' if name == 'BUILD_AND_REPLACEMENT.md' else 'docs/windows-preview/REDISTRIBUTION.md'), kit / name)
+        shutil.copyfile(ROOT / ('docs/releases/3.3.2-stable.md' if name == 'BUILD_AND_REPLACEMENT.md' else 'docs/windows-preview/REDISTRIBUTION.md'), kit / name)
 
     # Export only the public index plus the explicit working-tree implementation.
     # No private Git objects/history, .gate1, profiles, logs, backups or build output.
@@ -157,7 +163,7 @@ def main():
     selected = sorted(set(p for p in files + extra if p and (ROOT / p).is_file()))
     if any(p.split('/')[0] in ('.gate1', '.git', '.venv', 'dist', 'profiles') for p in selected):
         raise ValueError('Private/build data in source export')
-    application = args.delivery / f'DLMS-Desktop-{version}-windows-preview1-candidate-source-application.zip'
+    application = args.delivery / f'DLMS-Desktop-{version}-windows-source-application.zip'
     with zipfile.ZipFile(application, 'x', zipfile.ZIP_DEFLATED) as archive:
         for name in selected:
             archive.write(ROOT / name, 'DLMS-source/' + name)
@@ -170,7 +176,7 @@ def main():
     (kit / 'MANIFEST.json').write_text(json.dumps(manifest, indent=2) + '\n')
     from .preview_materials import verify
     verify(kit)
-    archive = args.delivery / f'DLMS-Desktop-{version}-windows-preview1-candidate-notices.zip'
+    archive = args.delivery / f'DLMS-Desktop-{version}-windows-notices.zip'
     archive_tree(archive, kit)
     print(json.dumps({'kit': str(kit), 'delivery': str(args.delivery), 'source_archives': sources}, indent=2))
 

@@ -15,6 +15,12 @@
     "sha256": "f617d70ab1100b7bcf6e42228f9ddcb78c676ffa167278d9f730d1c2fba69ccb"
   },
   {
+    "file": "cffi-2.1.1-cp314-cp314-win_amd64.whl",
+    "bytes": 187949,
+    "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48",
+    "publisher_url": "https://files.pythonhosted.org/packages/a7/06/1c3e01e3ba14c39f6d10bfbac52753b7e22259e38088e5cfe1d704918690/cffi-2.1.1-cp314-cp314-win_amd64.whl"
+  },
+  {
     "file": "chevron-0.14.0-py3-none-any.whl",
     "bytes": 11595,
     "sha256": "fbf996a709f8da2e745ef763f482ce2d311aa817d287593a5b990d6d6e4f0443"
@@ -28,6 +34,12 @@
     "file": "colorama-0.4.6-py2.py3-none-any.whl",
     "bytes": 25335,
     "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
+  },
+  {
+    "file": "cryptography-50.0.2-cp311-abi3-win_amd64.whl",
+    "bytes": 3824692,
+    "sha256": "7afa5a6602a9f29af1f3a2965f831bae7c9d5d597b7cbb716d41ab3b7d89879c",
+    "publisher_url": "https://files.pythonhosted.org/packages/9a/4f/adfc442765721292fff86d314ce385d3249d22db42295c0dd057727b60f3/cryptography-50.0.2-cp311-abi3-win_amd64.whl"
   },
   {
     "file": "flask-3.1.3-py3-none-any.whl",
@@ -80,9 +92,10 @@
     "sha256": "76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f"
   },
   {
-    "file": "pillow-12.3.0-cp314-cp314-win_amd64.whl",
-    "bytes": 7237707,
-    "sha256": "fdafc9cce40277e0f7a0feabce0ee50dd2fa1800f3b38015e51296b5e814048d"
+    "file": "pillow-13.0.0-cp314-cp314-win_amd64.whl",
+    "bytes": 7281830,
+    "sha256": "f7cbb7a64e7ec664775195e4f81923bc8a93d9451b963f844e59118f63147a7a",
+    "publisher_url": "https://files.pythonhosted.org/packages/50/e2/7ad17747517e4c813dca78257d6bb593466f8231baf1384bc98d92745edb/pillow-13.0.0-cp314-cp314-win_amd64.whl"
   },
   {
     "file": "pip-26.2-py3-none-any.whl",
@@ -93,6 +106,12 @@
     "file": "pluggy-1.7.0-py3-none-any.whl",
     "bytes": 27082,
     "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"
+  },
+  {
+    "file": "pycparser-3.12-py3-none-any.whl",
+    "bytes": 62600,
+    "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+    "publisher_url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl"
   },
   {
     "file": "pygments-2.21.0-py3-none-any.whl",
@@ -110,9 +129,10 @@
     "sha256": "24257a04c7a5a7a034cf28e39dcee20fbeeb9f043076729480f2e1b69904408a"
   },
   {
-    "file": "pypdf-6.20.1-py3-none-any.whl",
-    "bytes": 402665,
-    "sha256": "aa5a55ddcffdc5e5ab291d5decb23f6383f4e56f8e3263dc39af41fff03885ad"
+    "file": "pypdf-6.21.4-py3-none-any.whl",
+    "bytes": 410430,
+    "sha256": "33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c",
+    "publisher_url": "https://files.pythonhosted.org/packages/3f/4b/77e8ad4ac42c9d93600f40541a50e9feb3a61d2bbee2d76f659346072051/pypdf-6.21.4-py3-none-any.whl"
   },
   {
     "file": "pypdfium2-5.14.0-py3-none-win_amd64.whl",
@@ -150,9 +170,10 @@
     "sha256": "4a2e8cebe2ff6ab7d1050ecd59c25d4c8bd7e6f400f5f82b96557ac0abafd0ac"
   },
   {
-    "file": "setuptools-84.0.0-py3-none-any.whl",
-    "bytes": 818216,
-    "sha256": "51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670"
+    "file": "setuptools-84.2.1-py3-none-any.whl",
+    "bytes": 876263,
+    "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+    "publisher_url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl"
   },
   {
     "file": "shiboken6-6.11.2-cp310-abi3-win_amd64.whl",

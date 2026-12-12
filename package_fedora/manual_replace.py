@@ -103,7 +103,7 @@ def normal_launcher_bytes(home):
             +shlex.quote(str(paths(home)['launcher']))+'\n').encode()
 
 
-def normal_entry_bytes(home):
+def normal_entry_bytes(home, *, legacy=False):
     p=paths(home)
     if any(ord(x)<32 or ord(x)==127 for x in str(home)):
         raise ValueError('Control characters in installation home are unsupported')
@@ -112,8 +112,9 @@ def normal_entry_bytes(home):
     command=str(normal_launcher_path(home)).replace('%','%%')
     for char in ('\\','"','`','$'):
         command=command.replace(char,'\\'+char)
+    comment = 'Private Fedora desktop candidate' if legacy else 'DLMS Desktop for Fedora'
     return ('[Desktop Entry]\nType=Application\nName=DLMS Desktop\n'
-            'Comment=Private Fedora desktop candidate\nExec="'+command+'"\n'
+            f'Comment={comment}\nExec="'+command+'"\n'
             f"Icon={p['icon_64']}\nTerminal=false\nCategories=Education;\nStartupNotify=true\n").encode()
 
 
@@ -394,7 +395,8 @@ def reconcile(home):
             newentry=base64.b64decode(branding['new_entry'],validate=True)
             newfront=base64.b64decode(branding['new_front'],validate=True)
             if (hashlib.sha256(oldentry).hexdigest()!=before['file_sha256']['entry']
-                    or newentry!=normal_entry_bytes(home) or newfront!=normal_launcher_bytes(home)
+                    or newentry not in (normal_entry_bytes(home), normal_entry_bytes(home, legacy=True))
+                    or newfront!=normal_launcher_bytes(home)
                     or after['file_sha256']['entry']!=hashlib.sha256(newentry).hexdigest()):
                 raise ValueError('Promotion bytes differ')
             front=normal_launcher_path(home)

@@ -1,4 +1,4 @@
-# DLMS Desktop Mac preview: third-party software
+# DLMS Desktop Mac: third-party software
 
 The application code is MIT. Retain LICENSE and
 desktop_assets/ICON_PROVENANCE.md. Third-party terms remain applicable. This is

@@ -62,7 +62,7 @@ def verified_source(root=ROOT, expected_head=None):
     changed=git('diff','--name-only','-z','HEAD','--').decode().split('\0')
     changed=sorted(name for name in changed if name)
     from desktop.build_info import application_version
-    if application_version(root) in ('3.3.1', '3.3.2 RC1'):
+    if application_version(root) in ('3.3.1', '3.3.2 RC1', '3.3.2'):
         if changed:
             raise ValueError('Maintenance candidates require clean committed source; no overlay is accepted')
         return {'application_base': head, 'source_state': 'Clean committed maintenance source',
@@ -249,24 +249,24 @@ def deliver_companions(stage,cache,delivery):
         raise ValueError('Source changed since the qualified build')
     delivery=Path(delivery);delivery.mkdir(mode=0o700,parents=True,exist_ok=False)
     for name in SHARED: shutil.copyfile(cache/'sources/shared'/name,delivery/name)
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-source-native.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-source-native.tar.zst','x:zst') as archive:
         native=cache/'sources/native'
         for path in files(native):
             if path.name.endswith('.part'): raise ValueError('Incomplete native source download')
             archive.add(path,arcname='native-sources/'+path.relative_to(native).as_posix(),recursive=False)
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-source-wheel-native.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-source-wheel-native.tar.zst','x:zst') as archive:
         wheel_native=cache/'sources/wheel-native'
         for path in files(wheel_native):
             if path.name.endswith('.part'): raise ValueError('Incomplete wheel-native source download')
             archive.add(path,arcname='wheel-native-sources/'+path.relative_to(wheel_native).as_posix(),recursive=False)
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-notices.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-notices.tar.zst','x:zst') as archive:
         for path in files(stage/'notices'):
             archive.add(path,arcname='notices/'+path.relative_to(stage/'notices').as_posix(),recursive=False)
     tracked=subprocess.check_output(['git','ls-files','-z'],cwd=ROOT).decode().split('\0')
     untracked=subprocess.check_output(['git','ls-files','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
     selected=sorted(set(p for p in tracked+untracked if p))
     source_manifest={}
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-source-application.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-source-application.tar.zst','x:zst') as archive:
         for name in selected:
             relative=_member(name)
             if relative.parts[0] in ('.git','.gate1','.venv','dist','build','profiles','backups'):

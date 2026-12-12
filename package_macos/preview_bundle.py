@@ -38,9 +38,9 @@ def bundle_versions(version, release, build):
     short = match[1]
     # Preview revision and application RC are independent. Match the platform
     # and the entire version component, including its trailing delimiter.
-    prefix = 'macos-' + short.replace('.', '') + '-preview1-candidate'
-    if not re.fullmatch(prefix + r'(?:[1-9][0-9]*)?', release_id(release)):
-        raise ValueError('Mac release does not match the application version and preview channel')
+    channel = r'preview1-candidate(?:[1-9][0-9]*)?' if match[2] else r'stable[1-9][0-9]*'
+    if not re.fullmatch('macos-' + short.replace('.', '') + '-' + channel, release_id(release)):
+        raise ValueError('Mac release does not match the application version and channel')
     if not re.fullmatch(r'[1-9][0-9]{0,3}', build):
         raise ValueError('Use a numeric Mac bundle build from 1 through 9999')
     return short, build

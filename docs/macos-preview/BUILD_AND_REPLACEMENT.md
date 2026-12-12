@@ -1,4 +1,4 @@
-# Build and replace components of the Apple Silicon preview
+# Build and replace components of the Apple Silicon application
 
 - DLMS Desktop {application_version} · `{release}`
 - Mac bundle version `{bundle_short_version}`, build `{bundle_build}`
@@ -40,7 +40,8 @@ unsafe existing roots fail closed. Data stays outside the application bundle.
 
 The command above identifies the original candidate. For a modified build,
 use the revised source commit, matching release ID and a new, increasing
-numeric build number. Keep the original app and your data backup separate.
+numeric build number from 1 through 9999. Record it in the build ledger before freezing.
+For direct GitHub distribution leave Gatekeeper enabled. This recipe uses ad hoc signing only and does not notarize. Keep the original app and your data backup separate.
 
 To replace compatible Qt/PySide or native libraries, work on a separate copy and
 rebuild from the supplied sources with matching ABI/architecture and required

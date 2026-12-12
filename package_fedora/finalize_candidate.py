@@ -38,7 +38,7 @@ Read the exact-build licenses and redistribution information:
 Qt/PySide use their LGPL route. The separate OCR program includes GPL-bearing
 libraries; its applicable terms and corresponding source are supplied separately.
 No additional library-modification or reverse-engineering debugging restriction
-is imposed. Obtain the matching source companions alongside this preview.
+is imposed. Obtain the matching source companions alongside this package.
 ''')
         else:
             target.write_text('''DLMS Desktop uses Qt/PySide and other third-party libraries.

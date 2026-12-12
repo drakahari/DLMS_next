@@ -206,7 +206,7 @@ class CandidateMetadataTests(unittest.TestCase):
 
     def test_numeric_plist_and_display_label(self):
         for label, release, build in [('8.7.6 RC2', 'macos-876-preview1-candidate2', '412'),
-                                      ('8.7.6', 'macos-876-preview1-candidate', '413')]:
+                                      ('8.7.6', 'macos-876-stable2', '413')]:
             with self.subTest(label=label):
                 recipe = self._recipe(label, release, build)
                 plist = plistlib.loads(plistlib.dumps(recipe['info_plist']))
@@ -219,7 +219,9 @@ class CandidateMetadataTests(unittest.TestCase):
         release = 'macos-876-preview1-candidate2'
         for version, name, build in [
                 ('8.7.6 RC2', 'macos-875-preview1-candidate2', '412'),
-                ('8.7.6', 'windows-876-preview1-candidate', '413'),
+                ('8.7.6', 'windows-876-stable1', '413'),
+                ('3.3.2', 'macos-332-preview1-candidate', '413'),
+                ('3.3.2 RC1', 'macos-332-stable1', '413'),
                 ('8.7.6', '', '413'), ('8.7.6', release, '3.4 RC2'),
                 ('8.7.6', release, '0'), ('8.7.6', release, '10000'),
                 ('8.7.6 RC0', release, '412'), ('8.7.6 RC256', release, '412'),
@@ -288,7 +290,7 @@ class PackagingIdentityTests(unittest.TestCase):
             from desktop.build_info import application_version
             version = application_version()
             short = version.split()[0]
-            release = 'macos-' + short.replace('.', '') + '-preview1-candidate2'
+            release = 'macos-' + short.replace('.', '') + ('-preview1-candidate2' if ' RC' in version else '-stable1')
             candidate = dict(application_version=version, release=release,
                              bundle_short_version=short, bundle_build='412',
                              application_base=identity['application_base'],

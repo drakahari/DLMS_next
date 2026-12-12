@@ -7,7 +7,7 @@ from package_windows_webview2.build import ROOT, source_backend_version
 
 
 def test_captured_backend_identity_is_literal_without_import():
-    assert source_backend_version() == '3.3.2 RC1'
+    assert source_backend_version() == '3.3.2'
 
 
 @pytest.mark.parametrize('version', ['3.3.1', '3.3.2 RC1', '3.4.0 RC12'])
@@ -147,3 +147,43 @@ def test_shortcut_is_optional_unchecked_and_test_scope_is_app_private():
     assert 'if not CaptureShortcutProfile(AppLaunchPath, PreviousParameters, False) then Exit;' in script
     assert "not CaptureShortcutProfile(MenuPath, PreviousParameters, True) then begin" in script
     assert 'if FileExists(DesktopPath) then SavedDesktopParameters := PreviousParameters;' in script
+
+
+def test_distribution_wheels_match_all_windows_pins():
+    import json
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name, parse_wheel_filename
+
+    requirements = {}
+    for folder in ("package_fedora", "package_windows"):
+        for line in (ROOT / folder / "requirements-build-lock.txt").read_text().splitlines():
+            if line and not line.startswith(("#", "-r")):
+                requirement = Requirement(line)
+                requirements[canonicalize_name(requirement.name)] = requirement.specifier
+    wheels = json.loads((ROOT / "package_windows/wheels-lock.json").read_text())
+    assert len(wheels) == len(requirements)
+    for wheel in wheels:
+        name, version, _, _ = parse_wheel_filename(wheel["file"])
+        assert version in requirements.pop(name)
+    assert not requirements
+
+
+def test_public_windows_version_resource_and_setup_name():
+    import json
+    import textwrap
+
+    root = ROOT / "package_windows_webview2"
+    build = (root / "build.py").read_text()
+    recipe = build[build.index("        version_text="):build.index("        (run/'version-preview.txt')")]
+    scope = dict(ROOT=ROOT, source_backend_version=source_backend_version,
+                 __package__="package_windows_webview2")
+    exec(textwrap.dedent(recipe), scope)
+    resource = scope["version_text"]
+    assert "flags=0x0" in resource and resource.count("(3,3,2,0)") == 2
+    assert "'FileVersion', '3.3.2.0'" in resource and "'ProductVersion', '3.3.2'" in resource
+    assert "Preview" not in resource and "Candidate" not in resource
+    script = (root / "installer.iss").read_text()
+    assert "AppVerName=DLMS Desktop {#BackendVersion} ({#Release}) (unsigned)" in script
+    filename = script.split("OutputBaseFilename=")[1].splitlines()[0] + ".exe"
+    layout = json.loads((ROOT / "tools/release_layouts.json").read_text())
+    assert filename.replace("{#Release}", "windows-332-stable1") in layout["desktop-v3.3.2-windows"]["assets"]

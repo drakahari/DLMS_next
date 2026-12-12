@@ -20,8 +20,8 @@
 [Setup]
 AppId={{C7FCBD76-02F4-49C4-B187-9A143237A1F9}
 #ifdef PublicPreview
-AppName=DLMS Desktop Windows Preview
-AppVerName=DLMS Desktop Windows Preview {#Release} (unsigned)
+AppName=DLMS Desktop
+AppVerName=DLMS Desktop {#BackendVersion} ({#Release}) (unsigned)
 AppPublisher=DLMS project
 AppVersion={#BackendVersion}
 #else

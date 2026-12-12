@@ -1,4 +1,4 @@
-"""Build the Apple Silicon public preview offline; never install or alter security."""
+"""Build the Apple Silicon application offline; never install or alter security."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -89,7 +89,7 @@ def main():
     parser.add_argument('--app-only', action='store_true', help='defer DMG creation to normal Terminal if device access is blocked')
     parser.add_argument('--inputs', type=Path, help='verified wheelhouse/interpreter inputs; defaults to the task preview cache')
     parser.add_argument('--expected-commit', required=True, help='Exact clean candidate source; never a moving branch')
-    parser.add_argument('--release', required=True, help='macos-<version digits>-preview1-candidate[revision]')
+    parser.add_argument('--release', required=True, help='macos-332-stable1 for 3.3.2, preview1-candidate suffix for RCs')
     parser.add_argument('--bundle-build', required=True, help='Increasing numeric Mac build number (1-9999)')
     args = parser.parse_args()
     from desktop.build_info import application_version
@@ -122,8 +122,8 @@ def main():
                 'source_commit': commit + '+snapshot:' + snapshot,
                 'application_base': commit, 'source_state': source['source_state'],
                 'packaging_patch_sha256': source['packaging_patch']['sha256'],
-                'target': 'Apple Silicon macOS 26.6.2 (current host only)',
-                'support': 'Unpublished Apple Silicon preview candidate; ad hoc only, not notarized; malicious same-user native processes outside selected-file guarantee'}
+                'target': 'Apple Silicon macOS ' + platform.mac_ver()[0] + ' (build host)',
+                'support': 'Direct GitHub distribution. Ad hoc signature only, no notarization. malicious same-user native processes outside selected-file guarantee'}
     ocr, notices, native = prepare_materials(stage, inputs, work, source, patch, identity)
     info = stage / 'build-info.json'
     write_build_info(info, identity)
@@ -201,7 +201,7 @@ def create_dmg(stage, app):
     } != {'DLMS Desktop.app'}:
         raise ValueError('Public DMG must contain only the direct DLMS Desktop.app entry')
     from desktop.build_info import application_version
-    image = stage / f'DLMS-Desktop-{application_version()}-macos-arm64-preview1-candidate.dmg'
+    image = stage / f'DLMS-Desktop-{application_version()}-macos-arm64.dmg'
     if image.exists():
         raise FileExistsError('Preserve existing DMG evidence')
     run(['/usr/bin/hdiutil', 'create', '-format', 'UDZO', '-volname', 'DLMS Desktop',

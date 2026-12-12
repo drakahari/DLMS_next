@@ -170,8 +170,13 @@ def main():
               "support":("INSTRUMENTED TEST ONLY. Never install or count as normal physical acceptance."
                          if args.instrumented else "Private unsigned candidate. Physical acceptance and public distribution unqualified.")}
     if args.preview_materials and not args.instrumented:
-        identity.update(application_version=source_backend_version(), target="Windows 11 x86-64 Desktop preview",
-                        support="Unsigned public preview candidate. Review validation and limitations before use; not a stable release.")
+        if dirty or args.release != 'windows-332-stable1' or source_backend_version() != '3.3.2':
+            raise ValueError('Stable Windows payload requires clean matching source and release ID')
+        inputs = json.loads((args.preview_materials / 'EXACT_INPUTS.json').read_text())
+        if inputs['application_base'] != commit or inputs['wheels'] != json.loads((ROOT / 'package_windows/wheels-lock.json').read_text()):
+            raise ValueError('Windows material kit does not match this commit and wheel set')
+        identity.update(application_version=source_backend_version(), target="Windows 11 x86-64 Desktop",
+                        support="Unsigned WebView2 installer. Verify the release hash and system prerequisites.")
     (run/"build-info.json").write_text(json.dumps(identity,indent=2)+"\n")
     notices=run/"notices"
     notices.mkdir()
@@ -203,7 +208,7 @@ def main():
     if args.preview_materials:
         (notices/'PRIVATE-CANDIDATE.txt').unlink()
         shutil.copytree(args.preview_materials, notices/'distribution')
-        (notices/'README.txt').write_text('Unsigned Windows Desktop preview candidate.\n'
+        (notices/'README.txt').write_text('Unsigned Windows Desktop release.\n'
             'Read distribution/REDISTRIBUTION.md, BUILD_AND_REPLACEMENT.md and SOURCE_MATERIALS.json.\n'
             'All corresponding-source companions must accompany any approved binary release.\n')
     (run/"resolved-python.json").write_text(json.dumps(sorted(packages,key=lambda x:x["name"].lower()),indent=2)+"\n")
@@ -228,8 +233,8 @@ def main():
              DLMS_WV_BUILD_INSTRUMENTED="1" if args.instrumented else "0")
     if args.preview_materials:
         version_text=(ROOT/'package_windows_webview2/version.txt').read_text().replace(
-            'DLMS Desktop private project','DLMS project').replace('WebView2 Windows Candidate','Windows Preview').replace(
-            '0.1.0 Windows candidate',source_backend_version()+' Windows preview')
+            'DLMS Desktop private project','DLMS project').replace('WebView2 Windows Candidate','Windows').replace(
+            '0.1.0 Windows candidate',source_backend_version()).replace('flags=0x2','flags=0x0')
         version_tuple=','.join(source_backend_version().split('.')[:3])+',0'
         version_text=version_text.replace('(0,1,0,0)','('+version_tuple+')').replace("'0.1.0.0'",repr(source_backend_version()+'.0'))
         (run/'version-preview.txt').write_text(version_text)

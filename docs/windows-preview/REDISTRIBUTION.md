@@ -1,4 +1,4 @@
-# DLMS Desktop Windows preview: third-party software
+# DLMS Desktop Windows: third-party software
 
 DLMS application/Desktop code is MIT; retain LICENSE
 and ICON_PROVENANCE.md. Third-party software keeps its own terms. This is a
@@ -45,7 +45,7 @@ Microsoft WebView2 SDK1.0.4258.31 loader/.NET DLLs retain their included Microso
 SDK license. System WebView2 Evergreen, .NET Framework and Windows itself are
 prerequisites, not bundled software. Evergreen is independently serviced. The
 Windows OCR UCRT/VC runtime redistributable DLLs retain their exact vendor license
-texts/producer mappings. The preview's root OpenSSL3.6.5 and UCRT DLLs also come
+texts/producer mappings. The application's root OpenSSL3.6.5 and UCRT DLLs also come
 directly from these same pinned Windows producer archives, never Git's PATH or
 the build host's System32; CPython's distinct OpenSSL DLLs remain NuGet-input-bound.
 The Microsoft runtime DLLs are
