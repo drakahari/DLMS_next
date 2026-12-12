@@ -145,6 +145,11 @@
     }
 
     function render(data) {
+        if (activity.hasAttribute("data-starter-profile") && data.quiz_sequence?.state === "empty"
+            && !data.study?.record_count && !data.exam?.record_count) {
+            activity.replaceChildren(element("p", "Open a quiz in Study Mode for feedback after each answer, or use Exam Mode for a score at the end."));
+            return;
+        }
         const anchor = data.quiz_sequence?.anchor;
         linkedContinuation = Boolean(anchor && continuationFor({quiz_id: anchor.quiz_id, quiz_url: anchor.url}));
         const summaries = element("div", null, "dashboard-activity-summaries");

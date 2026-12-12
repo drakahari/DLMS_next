@@ -3,42 +3,33 @@
 Choose your edition first: **browser-based DLMS** opens your preferred browser;
 **DLMS Desktop** opens its own window and manages a separate Local profile.
 Both can be used locally. See [Choose your DLMS](../choose-your-dlms.md) for
-published downloads, preview limitations and platform-specific instructions.
+published downloads and platform-specific instructions.
 
-For Desktop, follow the current [Windows installer](../../README.md#install-and-open-desktop-on-windows),
-[Linux AppImage](../../README.md#open-desktop-on-linux), or
-[Apple Silicon Mac DMG](../../README.md#install-and-open-desktop-on-mac) instructions.
-Use the app's normal first launch; you do not need to create a Local profile by hand.
-The current Desktop releases share Preview 1; the [download table](../../README.md#download-dlms-desktop--previews)
-links directly to each current published package and its release notes.
+For **Desktop 3.3.3**, follow the edition guide’s
+[Windows installer](../choose-your-dlms.md#install-and-open-desktop-on-windows),
+[Linux AppImage](../choose-your-dlms.md#open-desktop-on-linux), or
+[Apple Silicon DMG](../choose-your-dlms.md#install-and-open-desktop-on-mac)
+instructions. The normal first launch manages the Local profile; do not substitute
+an Original executable in a Desktop launcher.
 
-The installation commands below are for **browser-based DLMS 3.3.1**.
-For ordinary use, install the package built for your operating
-system. The native package contains the local application and its OCR runtime;
-you do not need Python, a separate database server, or a system Tesseract
-installation.
-
-The stable browser edition is DLMS 3.3.1. Desktop downloads are separately
-versioned previews; do not substitute a browser-edition executable in a Desktop
-launcher. For source development or evaluation, see
-[Running from source](#running-from-source).
-
-Original **3.3.1 is published stable**; Desktop **3.3.1 Preview 1 remains a prerelease**.
-Read [current changes, compatibility and qualification limits](../releases/3.3.1.md)
-before planning an existing installation or server update.
+The commands below are for **Original DLMS 3.3.3**. Its native package contains
+the local app and OCR runtime; you do not need Python, a separate database
+server, or a system Tesseract installation. For contributor setup, see
+[Running from source](#running-from-source). The source checkout is separate
+from a published package.
 
 ## Choose the correct package
 
 DLMS native packages are target-specific. Download the package whose name
-matches your system from the project's Releases page.
+matches your system from the [Original 3.3.3 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3).
 
 | Platform | Package |
 | --- | --- |
-| Fedora 44, x86-64 | `DLMS-3.3.1-fedora44-x86_64.tar.gz` |
-| Ubuntu 24.04, x86-64 | `DLMS-3.3.1-ubuntu24.04-x86_64.tar.gz` |
-| Ubuntu 26.04, x86-64 | `DLMS-3.3.1-ubuntu26.04-x86_64.tar.gz` |
-| Windows 11, x86-64 | `DLMS-3.3.1-windows11-x86_64.zip` |
-| macOS Apple Silicon, arm64 | `DLMS-3.3.1-macos-arm64.zip` |
+| Fedora 44, x86-64 | `DLMS-3.3.3-fedora44-x86_64.tar.gz` |
+| Ubuntu 24.04, x86-64 | `DLMS-3.3.3-ubuntu24.04-x86_64.tar.gz` |
+| Ubuntu 26.04, x86-64 | `DLMS-3.3.3-ubuntu26.04-x86_64.tar.gz` |
+| Windows 11, x86-64 | `DLMS-3.3.3-windows11-x86_64.zip` |
+| macOS Apple Silicon, arm64 | `DLMS-3.3.3-macos-arm64.zip` |
 
 The Linux packages are built and tested separately for their named
 distributions; one Linux archive is not a universal build. The documented
@@ -56,7 +47,7 @@ or transferring the package between computers.
 3. Run the executable for that package. For example:
 
    ```text
-   ./DLMS-3.3.1-fedora44-x86_64
+   ./DLMS-3.3.3-fedora44-x86_64
    ```
 
 The archive preserves the executable permission. If another transfer method
@@ -67,7 +58,7 @@ try again. Do not substitute a package built for a different Linux target.
 
 1. Extract the ZIP archive; do not run the application from inside the ZIP.
 2. Open the extracted, versioned package folder.
-3. Double-click `DLMS-3.3.1-windows11-x86_64.exe`.
+3. Double-click `DLMS-3.3.3-windows11-x86_64.exe`.
 
 The current Windows package is unsigned. Microsoft Defender SmartScreen may
 therefore warn on first launch. First confirm that the archive came from the
@@ -79,7 +70,7 @@ use **More info** and **Run anyway** if Windows offers those choices.
 The macOS ZIP contains `DLMS.app`, `README.txt`, and `sample_quiz.txt` directly
 at the archive root. There is no extra versioned wrapper around the app.
 
-1. Extract `DLMS-3.3.1-macos-arm64.zip`.
+1. Extract `DLMS-3.3.3-macos-arm64.zip`.
 2. Drag `DLMS.app` into `/Applications`.
 3. Open `DLMS.app` in Finder or Applications.
 
@@ -130,7 +121,7 @@ package. The following defaults are for **browser-based DLMS**, not Desktop prof
 | Windows | `%APPDATA%\DLMS` |
 | macOS | `~/Library/Application Support/DLMS` |
 
-**Desktop Local:** the Linux AppImage preview uses
+**Desktop Local:** the Linux AppImage uses
 `${XDG_DATA_HOME:-$HOME/.local/share}/dlms-desktop-appimage-test/profiles/<profile>/`.
 An existing per-user Linux installation may retain
 `~/.local/share/dlms-desktop-pilot/profiles/<profile>/`. Other Desktop platforms
@@ -232,8 +223,7 @@ For an existing original installation, the new application uses the platform's
 normal DLMS data directory;
 do not move the old data into the downloaded package directory.
 
-From 3.3.0 to 3.3.1 there is no new schema or portable-format migration. Keep the
-old payload and a verified backup; replacing an executable cannot undo an older
+Keep the previous package and a verified backup; replacing an executable cannot undo an older
 data migration. Desktop profiles remain separate; preserve managed launchers and
 never point editions at the same live directory.
 

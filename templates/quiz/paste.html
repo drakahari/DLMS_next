@@ -64,7 +64,12 @@
             <div>
                 <div class="build-eyebrow">PASTE QUESTIONS</div>
                 <h1>Create from Pasted Text</h1>
-                <p>Paste the source, optionally clean it up, then preview before the quiz is created.</p>
+                {% set sample = request.args.get("sample") == "1" %}
+                {% if sample %}
+                <p>The sample is ready to edit. Choose <strong>Preview &amp; Continue</strong> to review the text. Only <strong>Yes, Build My Quiz</strong> saves it to your Quiz Library.</p>
+                {% else %}
+                <p>Preview text cleanup before building. The preview does not verify answer keys.</p>
+                {% endif %}
             </div>
         </header>
 
@@ -76,7 +81,7 @@
                 </div>
                 <label class="build-field">
                     <span>Quiz Display Title</span>
-                    <input type="text" name="quiz_title" placeholder="Example: Linux+ Practice Set" required>
+                    <input type="text" name="quiz_title"{% if sample %} value="Sample Quiz"{% endif %} placeholder="Example: Linux+ Practice Set" required>
                 </label>
                 <label class="build-field">
                     <span>Exam Mode Timer <em>Optional</em></span>
@@ -85,7 +90,7 @@
                 </label>
                 <label class="build-field">
                     <span>Questions + Answers</span>
-                    <textarea class="build-source-textarea" name="quiz_text" required placeholder="Paste your formatted questions here..."></textarea>
+                    <textarea class="build-source-textarea" name="quiz_text" required placeholder="Paste your formatted questions here...">{% if sample %}{% include "quiz/sample_quiz.txt" %}{% endif %}</textarea>
                 </label>
                 <div class="build-format-note">
                     <strong>Required answer format</strong>

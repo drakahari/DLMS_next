@@ -225,7 +225,7 @@ def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False):
     layout = tool.LAYOUTS[tag]
     spec = layout["assets"][asset]
     commit = layout.get("tag_commit", "a" * 40)
-    base = layout.get("application_commit", "b" * 40 if tag == "desktop-v3.3.2-windows" else commit)
+    base = layout.get("application_commit", "b" * 40 if tag in ("desktop-v3.3.2-windows", "desktop-v3.3.3-windows") else commit)
     remote = tmp_path / "remote"
     remote.mkdir()
     plan = dict(repository="drakahari/DLMS_next", tag=tag, asset=asset, edition=layout["edition"],
@@ -254,7 +254,7 @@ def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False):
     for name in layout["companions"] + ([spec["notices"]] if "notices" in spec else []):
         (remote / name).write_bytes(name.encode())
     hashes = {p.name: tool.sha256_file(p) for p in remote.iterdir()}
-    if plan["version"] == "3.3.2":
+    if plan["version"] in ("3.3.2", "3.3.3"):
         hashes.pop("SOURCE_MAP.json")
         row = dict(plan, sha256=hashes)
         if bad_map:
@@ -282,6 +282,11 @@ def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False):
     ("desktop-v3.3.2-windows", "DLMS-Desktop-WebView2-Windows-x86_64-windows-332-stable1-Setup.exe"),
     ("desktop-v3.3.2-linux", "DLMS-Desktop-3.3.2-linux-x86_64.AppImage"),
     ("desktop-v3.3.2-linux", "DLMS-Desktop-3.3.2-managed-linux-x86_64.tar.zst"),
+    ("v3.3.3", "DLMS-3.3.3-windows11-x86_64.zip"),
+    ("desktop-v3.3.3-macos", "DLMS-Desktop-3.3.3-macos-arm64.dmg"),
+    ("desktop-v3.3.3-windows", "DLMS-Desktop-WebView2-Windows-x86_64-windows-333-stable1-Setup.exe"),
+    ("desktop-v3.3.3-linux", "DLMS-Desktop-3.3.3-linux-x86_64.AppImage"),
+    ("desktop-v3.3.3-linux", "DLMS-Desktop-3.3.3-managed-linux-x86_64.tar.zst"),
 ])
 def test_exact_download_variants(tool, tmp_path, monkeypatch, tag, asset):
     args, _ = mapped_download(tool, tmp_path, monkeypatch, tag, asset)

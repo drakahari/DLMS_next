@@ -4,9 +4,14 @@ release=${1:?Release identity required}
 source_commit=${2:?Exact source commit required}
 source_tree=${3:-}
 support=${DLMS_DESKTOP_PREVIEW_SUPPORT:-Private Ubuntu24.04-compatible candidate; Fedora44/Omarchy qualification recorded separately; not publicly cleared}
-if [ "$release" = linux-332-stable1 ]; then
+stable_version=
+case "$release" in
+    linux-332-stable1) stable_version=3.3.2 ;;
+    linux-333-stable1) stable_version=3.3.3 ;;
+esac
+if [ -n "$stable_version" ]; then
     test -z "$source_tree"
-    test "$(python -c 'from desktop.build_info import application_version; print(application_version())')" = 3.3.2
+    test "$(python -c 'from desktop.build_info import application_version; print(application_version())')" = "$stable_version"
     support='Linux x86_64 Desktop. See the matching release notes for qualified hosts and limitations.'
 fi
 mkdir -p /work/out/ocr-bundle/bin /work/out/ocr-bundle/tessdata/configs /work/out/ocr-bundle/licenses

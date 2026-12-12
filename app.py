@@ -282,7 +282,7 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     return path
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.3.2"
+APP_VERSION = "3.3.3"
 APP_DATA_DIR = get_app_data_dir(APP_NAME)
 # Before secret/config/bootstrap/recovery writes; released once startup settles.
 _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
@@ -3242,6 +3242,40 @@ def add_quiz_to_registry(quiz_id, html, title, logo=None, exam_minutes=90, sourc
 # ROOT + STATIC (ORDER MATTERS)
 # =========================
 
+def _dashboard_profile_empty():
+    """Empty suggestions alone can also mean hidden, excluded or finished work."""
+    from contextlib import closing
+
+    try:
+        with registry_lock:
+            # Check the database first; established profiles need no extra registry reads.
+            with closing(get_db()) as conn:
+                has_records = conn.execute("""
+                    SELECT EXISTS(SELECT 1 FROM quizzes) OR EXISTS(SELECT 1 FROM attempts)
+                        OR EXISTS(SELECT 1 FROM learning_events) OR EXISTS(SELECT 1 FROM study_sessions)
+                        OR EXISTS(SELECT 1 FROM study_legacy_responses) OR EXISTS(SELECT 1 FROM exam_plans)
+                        OR EXISTS(SELECT 1 FROM certifications) OR EXISTS(SELECT 1 FROM certification_training)
+                """).fetchone()[0]
+            if has_records or load_registry():
+                return False
+            # Avoid creating an empty Law registry just by visiting the dashboard.
+            root = Path(APP_DATA_DIR)
+            law = root / "config/law.json"
+            if law.is_file():
+                registry = json.loads(law.read_text(encoding="utf-8"))
+                if not isinstance(registry, dict) or registry.get("cases") != []:
+                    return False
+            for directory in ("pdf_question_banks", "pdf_terminology_banks", "image_builder_drafts",
+                              "pdf_import_drafts", "external_ai_drafts"):
+                folder = root / directory
+                if folder.is_dir() and any(folder.iterdir()):
+                    return False
+            return True
+    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+        # If data cannot be checked, keep the usual dashboard and its recovery UI.
+        return False
+
+
 def _certifications_dashboard():
     from dlms.services import certifications
     try:
@@ -3276,6 +3310,7 @@ app.register_blueprint(create_core_blueprint(CoreRouteDependencies(
     browser_presence_setting_loaded=lambda config: _browser_presence_setting_loaded(config),
     browser_presence_runtime_eligible=lambda: _browser_presence_runtime_eligible(),
     certifications_dashboard=lambda: _certifications_dashboard(),
+    profile_empty=_dashboard_profile_empty,
 )))
 app.register_blueprint(create_help_blueprint())
 

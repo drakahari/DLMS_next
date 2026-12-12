@@ -369,19 +369,28 @@ class HelpDocumentationTests(unittest.TestCase):
 
         downloads = section("help-getting-started.html", "downloads")
         for wording in (
-            "Browser-based DLMS 3.3.1 is the stable release",
-            "separate Linux, Windows and Apple Silicon Mac previews",
-            "https://github.com/drakahari/DLMS_next/releases",
-            "current files, checksums and platform limitations",
-            "Source Help corrections do not update an already downloaded package",
+            "Original DLMS opens in your browser",
+            "DLMS Desktop uses a separate window and Local profile",
+            "https://github.com/drakahari/DLMS_next#downloads",
+            "verify the package against its release checksums",
+            "Online documentation updates do not change Help already bundled in a downloaded app",
             "In Server mode, data belongs to the configured server",
             "Never point two editions at one live data root",
         ):
             with self.subTest(section="edition-downloads", wording=wording):
                 self.assertIn(wording, downloads)
         macos = section("help-getting-started.html", "macos")
-        self.assertIn("stable <strong>browser-based</strong> macOS package, not Desktop", macos)
+        self.assertIn("<strong>Original DLMS</strong> macOS package, not the Desktop DMG", macos)
         self.assertIn("Apple Silicon (<code>arm64</code>), not Intel", macos)
+
+    def test_training_help_explains_filters_and_distinct_totals(self):
+        guide = self._static("help-certifications.html").split('id="training"', 1)[1]
+        training = guide.split("</section>", 1)[0]
+        for label in ("Completion year", "Sort courses", "Apply filters", "Clear filters", "Showing", "Entire library"):
+            with self.subTest(label=label):
+                self.assertIn(f"<strong>{label}</strong>", training)
+        self.assertIn("title or provider", training)
+        self.assertIn("Each course counts once even when used toward several renewals", training)
 
     def test_dashboard_help_distinguishes_sessions_results_and_browser_recovery(self):
         guide = self._static("help-getting-started.html")

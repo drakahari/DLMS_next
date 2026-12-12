@@ -6,6 +6,7 @@ import json
 import sqlite3
 import uuid
 from typing import Callable
+from urllib.parse import urlencode
 from flask import Blueprint, abort, make_response, redirect, render_template, request, send_file
 from dlms.services import certifications as service
 from dlms.services import certification_time as duration, certification_display
@@ -41,7 +42,13 @@ def create_certification_blueprint(deps):
     def page(conn, mode, **values):
         cur=conn.cursor()
         cfg=deps.load_config()
+        library_query = ''
+        if mode == 'training' or (values.get('kind') == 'training' and values.get('record_id')):
+            controls = certification_display.training_filters(request.args)
+            if controls:
+                library_query = '?' + urlencode(controls)
         return render_template('certifications/workspace.html',page=mode,state=service.state(cur),
+            library_query=library_query,
             ai_name={'chatgpt':'ChatGPT','claude':'Claude','gemini':'Gemini','local':'your configured AI'}.get(cfg.get('ai_provider','chatgpt'),'AI'),
             request_id=values.pop('request_id',uuid.uuid4().hex),records=service.collection(cur,cfg.get('certification_sort','earned')),
             duration_label=duration.label,duration_parts=duration.parts,certification_sort=cfg.get('certification_sort','earned'),
@@ -223,7 +230,13 @@ def create_certification_blueprint(deps):
                         payload['data'].pop('duration_minutes');payload['data']['hours']=old['hours']
                 result=service.apply(conn,payload,uploads)
             kind=payload['action']
-            url=('/certifications/training/'+result['id']+'/renewals' if not payload.get('id') else '/certifications/training') if kind=='training' else '/certifications/'+(result['id'] if kind=='certification' else payload['certification_id'])
+            if kind == 'training':
+                if payload.get('id'):
+                    filters = certification_display.training_filters(request.args)
+                    return redirect('/certifications/training?' + urlencode(dict(saved=1, **filters)), code=303)
+                url = '/certifications/training/' + result['id'] + '/renewals'
+            else:
+                url = '/certifications/' + (result['id'] if kind == 'certification' else payload['certification_id'])
             return redirect(url+'?saved=1',code=303)
         except (ValueError,sqlite3.Error,OSError) as exc:
             with database() as conn:

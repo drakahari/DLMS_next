@@ -123,7 +123,7 @@
         </header>
 
         {% if visibility.welcome %}
-        <p class="dashboard-welcome">Welcome back.</p>
+        <p class="dashboard-welcome">{% if starter_profile %}Welcome to DLMS.{% else %}Welcome back.{% endif %}</p>
         {% endif %}
 
         {% if visibility.daily_review %}
@@ -134,6 +134,13 @@
                     <span id="dailyReviewCount" class="dashboard-update-status" role="status">Loading…</span>
                     <div id="activeExamPlan" hidden></div>
                     <div id="dailyReviewList" class="daily-review-list" aria-live="polite"><p>Loading your next study action…</p></div>
+                    {% if starter_profile %}
+                    <template id="starterQuiz">
+                        <strong>Build your first quiz</strong>
+                        <span>Preview 10 sample questions or <a href="/upload">use your own material</a>. Only <b>Yes, Build My Quiz</b> saves the sample.</span>
+                        <a class="daily-review-action" href="/paste?sample=1">Try the sample quiz</a>
+                    </template>
+                    {% endif %}
                     <div id="dailyReviewEmpty" class="daily-review-empty" hidden></div>
                     <details id="reviewSuggestionsExplanation" class="dashboard-study-options"><summary>Why this suggestion?</summary><p>Suggestions use available study material, saved learning activity and review schedules. Questions can return when due, after content changes or when fresh practice is needed. Saved history is kept. <a href="/learning-scope">Manage Learning Scope</a> to choose included material. Browser resume points are separate from recommendations.</p><a href="/exam-plans">Exam Plans</a></details>
                 </div>
@@ -167,7 +174,7 @@
                     </div>
                 </div>
 
-                <div id="recentActivity" class="dashboard-activity-list" aria-live="polite" aria-busy="true">
+                <div id="recentActivity" class="dashboard-activity-list"{% if starter_profile %} data-starter-profile{% endif %} aria-live="polite" aria-busy="true">
                     <div class="dashboard-loading">Loading recent activity…</div>
                 </div>
             </div>

@@ -43,7 +43,7 @@ def acceptance_plan(args, commit, source):
         expected["application_commit"] = layout["application_commit"]
     else:
         expected["packaging_commit"] = commit
-        if args.tag != "desktop-v3.3.2-windows":
+        if args.tag not in ("desktop-v3.3.2-windows", "desktop-v3.3.3-windows"):
             expected["application_commit"] = commit
         else:
             expected["application_commit"] = subprocess.check_output(
@@ -87,7 +87,7 @@ def verify_materials(plan, output, fetch, entries):
             fetch(name)
         if sha256_file(output / name) != digest:
             raise ValueError(f"Independent SHA-256 mismatch for {name}")
-    if plan["version"] == "3.3.2":
+    if plan["version"] in ("3.3.2", "3.3.3"):
         source_map = json.loads((output / "SOURCE_MAP.json").read_text(), object_pairs_hook=unique)
         if not isinstance(source_map, dict) or not isinstance(source_map.get("assets"), dict):
             raise ValueError("Invalid stable source map")

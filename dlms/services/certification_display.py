@@ -21,14 +21,30 @@ def sort(value):
     return value
 
 
+def training_filters(params):
+    """Carry only the library's display controls between requests."""
+    filters = {}
+    query = params.get('q', '').strip()[:200]
+    year = params.get('year', '')
+    order = params.get('sort', '')
+    if query:
+        filters['q'] = query
+    if re.fullmatch(r'[0-9]{4}', year) and year != '0000':
+        filters['year'] = year
+    if order in ('oldest', 'title'):
+        filters['sort'] = order
+    return filters
+
+
 def training_library(activities, *, query='', year='', order='newest'):
     """Browse saved courses by calendar date, independently of their renewal uses."""
-    years = sorted({row['data']['completed'][:4] for row in activities}, reverse=True)
-    if year not in years:
-        year = ''
-    if order not in ('newest', 'oldest', 'title'):
-        order = 'newest'
-    query = query.strip()
+    filters = training_filters(dict(q=query, year=year, sort=order))
+    query, year, order = filters.get('q', ''), filters.get('year', ''), filters.get('sort', 'newest')
+    years = {row['data']['completed'][:4] for row in activities}
+    # Moving the last course out of a selected year should show zero matches, not all years.
+    if year:
+        years.add(year)
+    years = sorted(years, reverse=True)
     needle = query.casefold()
     visible = []
     for row in activities:

@@ -33,6 +33,7 @@ class CoreRouteDependencies:
     browser_presence_setting_loaded: Callable[[dict[str, Any]], None]
     browser_presence_runtime_eligible: Callable[[], bool]
     certifications_dashboard: Callable = lambda: None
+    profile_empty: Callable[[], bool] = lambda: False
 
 
 def create_core_blueprint(dependencies: CoreRouteDependencies) -> Blueprint:
@@ -247,13 +248,15 @@ def create_core_blueprint(dependencies: CoreRouteDependencies) -> Blueprint:
         visible = dict(cfg.get("dashboard_card_visibility", dashboard_card_defaults()))
         if not cfg.get("show_certifications", True):visible["certifications"] = False
 
+        packs = dependencies.content_pack_summary()
         return render_template(
             "dashboard/index.html",
+            starter_profile=not packs and dependencies.profile_empty(),
             visibility=visible,
             trophies=dependencies.certifications_dashboard() if visible.get("certifications", True) else None,
             portal_title=portal_title,
             app_version=dependencies.app_version(),
-            installed_content_packs=dependencies.content_pack_summary(),
+            installed_content_packs=packs,
         )
 
     return blueprint

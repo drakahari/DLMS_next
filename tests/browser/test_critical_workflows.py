@@ -759,6 +759,47 @@ def test_choice_keyboard_focus_after_answer_redraw(browser_stack, mode):
             assert [(json.loads(data)["selected"], grade) for data, grade in rows] == [(["B", "C"], 1), (["B"], 0)]
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_study_laptop_feedback_and_navigation(browser_stack, theme):
+    """A short Study answer should not require scrolling to find feedback or Next."""
+    b = browser_stack.browser
+    b.navigate(browser_stack.base_url + "/settings/appearance")
+    _set_theme(b, theme)
+    choices = [{"label": letter, "text": text, "is_correct": letter == "B"}
+               for letter, text in zip("ABCD", ("Ethernet", "IP", "TCP", "HTTP"))]
+    question = dict(number=1, type="choice", question="Which protocol operates at Layer 3 of the OSI model?",
+                    choices=choices, correct=["B"])
+    long_text = "A longer explanation with more context. " * 120
+    b = _open_keyboard_quiz(browser_stack, [question, dict(question, number=2, explanation=long_text)], "study")
+    b.set_viewport(1366, 768)
+    b.press_key("\ue004")  # Tab from question to first answer.
+    b.press_key("\ue007")  # Enter, deliberately incorrect.
+    _assert_answer_focus(b, ".choice.wrong-choice")
+    assert b.evaluate("document.querySelector('.choice-study-explanation').innerText.includes('Not quite')")
+    assert b.evaluate("""scrollY === 0 && [...document.querySelectorAll(
+        '#qText, #choices .choice, .choice-study-explanation, #nextBtn')].every(el => {
+            const r = el.getBoundingClientRect();
+            return r.top >= 0 && r.bottom <= innerHeight && r.height > 0 &&
+                el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        })""")
+    b.click("#nextBtn")
+    b.wait_for("index === 1")
+    b.click(".choice[data-index='1']")
+    b.wait_for("!!document.querySelector('.choice-study-explanation.is-correct')")
+    assert b.evaluate("document.querySelector('.matching-study-explanation').textContent.trim()") == long_text.strip()
+    for width, height in [(1366, 768), (390, 844)]:
+        b.set_viewport(width, height)
+        assert b.evaluate("""(() => {
+            const note = document.querySelector('.choice-study-explanation');
+            const end = document.querySelector('#finishReviewBtn');
+            end.scrollIntoView({block:'end'});
+            return document.documentElement.scrollWidth <= innerWidth && scrollY > 0 &&
+                note.scrollHeight <= note.clientHeight + 1 &&
+                note.getBoundingClientRect().bottom <= end.getBoundingClientRect().top &&
+                end.getBoundingClientRect().bottom <= innerHeight + 1;
+        })()""")
+
+
 def test_matching_keyboard_focus_after_answer_redraw(browser_stack):
     question = {"number": 1, "type": "matching", "question": "Match the numbers.",
                 "pairs": [{"left": "1", "right": "One"}, {"left": "2", "right": "Two"}]}
@@ -1609,7 +1650,7 @@ def _terminate_process_tree(process):
 
 
 @pytest.fixture
-def browser_server(tmp_path_factory):
+def browser_server(tmp_path_factory, request):
     _prepare_capture_directories()
     firefox = shutil.which("firefox") or shutil.which("firefox-esr")
     if not firefox:
@@ -1665,7 +1706,8 @@ def browser_server(tmp_path_factory):
     try:
         with server_log.open("w", encoding="utf-8") as server_output:
             server_process = subprocess.Popen(
-                [sys.executable, str(ROOT / "tests" / "browser" / "_server.py")],
+                [sys.executable, str(ROOT / "tests" / "browser" / "_server.py")]
+                + (["--empty-profile"] if getattr(request, "param", None) == "empty" else []),
                 cwd=ROOT,
                 env=env,
                 stdout=server_output,
@@ -5655,6 +5697,59 @@ def test_manual_quiz_choice_labels_are_readable_across_themes(browser_stack):
     ) == 200
 
 
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_starter_quiz_keyboard_and_explicit_build(browser_stack, theme):
+    browser, base = browser_stack.browser, browser_stack.base_url
+    db = browser_stack.data_root / "results.db"
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(base + "/settings/appearance")
+    _set_theme(browser, theme)
+    browser.navigate(base + "/")
+    browser.activate()
+    browser.wait_for("document.querySelector('#dailyReviewEmpty [data-dashboard-primary]')"
+                     " && document.querySelector('#recentActivity').getAttribute('aria-busy') === 'false'")
+    text = browser.evaluate("document.body.innerText")
+    assert "Welcome to DLMS." in text and "Try the sample quiz" in text
+    assert "Continue your quiz sequence" not in text and "Browse Quiz Library" not in text
+    for width, height in ((390, 844), (1366, 768)):
+        browser.set_viewport(width, height)
+        browser.wait_for("!document.getAnimations().some(a => a.playState === 'running'"
+                         " && a.effect.getTiming().iterations !== Infinity)")
+        assert browser.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert browser.evaluate("""(() => {
+            const action = document.querySelector('#dailyReviewEmpty .daily-review-action');
+            const rect = action.getBoundingClientRect();
+            return rect.bottom <= innerHeight && action.contains(document.elementFromPoint(
+                rect.left + rect.width / 2, rect.top + rect.height / 2));
+        })()""")
+        output = os.environ.get("DLMS_PRESENTATION_CAPTURE_DIR")
+        if output:
+            shot = browser.command("browsingContext.captureScreenshot", {"context": browser.context})
+            (Path(output) / f"starter-{theme}-{width}.png").write_bytes(base64.b64decode(shot["data"]))
+    browser.evaluate("document.querySelector('#dailyReviewEmpty a[href=\"/upload\"]').focus(); true")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('#dailyReviewEmpty a:focus-visible')"
+                            " && document.activeElement.href.endsWith('/paste?sample=1')")
+    browser.press_key("\ue007")
+    browser.wait_for_page_ready("location.pathname === '/paste'")
+    assert browser.evaluate("document.querySelector('[name=quiz_title]').value") == "Sample Quiz"
+    sample = (ROOT / "release_assets/sample_quiz.txt").read_text(encoding="utf-8").strip()
+    assert browser.evaluate("document.querySelector('[name=quiz_text]').value.trim()") == sample
+    browser.click('form[action="/preview_paste"] button[type=submit]')
+    browser.wait_for_page_ready("location.pathname === '/preview_paste'")
+    assert "Preview Text Cleanup" in browser.evaluate("document.body.innerText")
+    assert _database_value(db, "SELECT COUNT(*) FROM quizzes") == 0
+    browser.click('form[action="/process_paste"] button[type=submit]')
+    browser.wait_for_page_ready("location.pathname === '/library'")
+    assert _database_value(db, "SELECT COUNT(*) FROM quizzes") == 1
+    assert _database_value(db, "SELECT COUNT(*) FROM questions") == 10
+    browser.navigate(base + "/")
+    browser.wait_for("document.querySelector('.dashboard-quiz-sequence')")
+    assert "Welcome back." in browser.evaluate("document.body.innerText")
+    assert browser.evaluate("document.getElementById('starterQuiz') === null")
+
+
 def test_paste_preview_diff_is_inert_and_fix_preserves_state(browser_stack):
     browser = browser_stack.browser
     base = browser_stack.base_url
@@ -5805,7 +5900,7 @@ def test_paste_quiz_and_preview_readability_across_themes(browser_stack, tmp_pat
             + "; form.requestSubmit(); return true; })()"
         ) is True
         browser.wait_for(
-            "document.querySelector('.hero-title')?.textContent.includes('Preview Quiz Before Building')"
+            "document.querySelector('.hero-title')?.textContent.includes('Preview Text Cleanup')"
         )
         preview_styles = browser.evaluate(
             "(() => {"
@@ -16839,6 +16934,21 @@ def test_training_library_browsing(browser_stack, theme):
         conn.row_factory = sqlite3.Row
         assert list(conn.execute('SELECT * FROM certification_training ORDER BY id')) == before
         assert service.state(conn.cursor()) == state
+
+    # Edit via the rendered links. Cancel and Save should both restore the view.
+    b.navigate(base + '/certifications/training?q=pine&year=2026&sort=oldest')
+    for save in (False, True):
+        b.click('.cert-log-row a[data-action-icon=build]')
+        b.wait_for_page_ready("document.querySelector('[name=field_name]')?.value==='Alpine'")
+        b.evaluate("document.querySelector('[name=duration_minutes]').value='35';true")
+        b.click('.cert-form [type=submit]' if save else '.cert-form a[data-action-icon=back]')
+        b.wait_for_page_ready("location.pathname==='/certifications/training' && !!document.querySelector('.cert-browse')")
+        assert titles() == ['Alpine', 'Summit']
+        assert b.evaluate("[...document.querySelectorAll('.cert-browse input,.cert-browse select')].map(e=>e.value)") == [
+            'pine', '2026', 'oldest']
+        totals = b.evaluate("[...document.querySelectorAll('#training-results p')].map(n=>n.innerText)")
+        assert ('1 h 35 min' if save else '1 h 30 min') in totals[0]
+        assert ('2 h 25 min' if save else '2 h 20 min') in totals[1]
 
 
 @pytest.mark.parametrize('theme', ('light','dark','ethereal'))

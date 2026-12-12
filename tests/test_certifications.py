@@ -789,6 +789,66 @@ finally:c.close()
         self.assertEqual(titles(library()), newest)
         self.assertEqual(snapshot(), before)
 
+    def test_training_edit_returns_to_filtered_library(self):
+        from html import unescape
+        import re
+        from urllib.parse import parse_qs, urlsplit
+
+        course = dict(name='Winter', provider='A+B & Co', completed='2025-01-02', duration_minutes=30)
+        tid = self.apply(self.request('training', course))['id']
+        self.apply(self.request('training', dict(course, name='Summer', completed='2026-06-01')))
+        library = '/certifications/training'
+        edit = library + '/' + tid + '/edit'
+        filters = dict(q='A+B & Co', year='2025', sort='title')
+        page = self.client.get(library, query_string=dict(filters, saved='1', next='//invalid.example')).text
+
+        def href(html, label):
+            return unescape(re.search(r'href="([^"]+)">' + label + '</a>', html).group(1))
+
+        def check_view(url, path, **extra):
+            parts = urlsplit(url)
+            self.assertEqual((parts.scheme, parts.netloc, parts.path), ('', '', path))
+            self.assertEqual(parse_qs(parts.query), {k:[v] for k,v in dict(filters, **extra).items()})
+
+        link = href(page, 'Edit course')
+        check_view(link, edit)
+        form = self.client.get(link).text
+
+        def submit(html, completed):
+            check_view(href(html, 'Cancel'), library)
+            target = unescape(re.search(r'action="(/certifications/save[^"]*)"', html).group(1))
+            hidden = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', html))
+            return self.client.post(target, data=dict(hidden, field_name='Winter', field_provider='A+B & Co',
+                field_completed=completed, duration_hours='0', duration_minutes='35'), headers=self.headers)
+
+        invalid = submit(form, 'not-a-date')
+        self.assertEqual(invalid.status_code, 400)
+        saved = submit(invalid.text, '2026-01-01')
+        self.assertEqual(saved.status_code, 303)
+        check_view(saved.location, library, saved='1')
+        result = self.client.get(saved.location).text
+        self.assertIn('No courses match these filters.', result)
+        self.assertIn('<option value="2025" selected>', result)
+        self.assertIn('1 h 5 min across 2 saved courses.', result)
+        self.assertIn('Winter', self.client.get(library + '?year=2026').text)
+
+    def test_training_edit_without_filters_has_plain_return(self):
+        import re
+        tid = self.apply(self.request('training', dict(name='Winter', completed='2025-01-02', hours=1)))['id']
+        library = '/certifications/training'
+        edit = library + '/' + tid + '/edit'
+        self.assertIn('href="' + edit + '">Edit course', self.client.get(library).text)
+        for path in (edit, edit + '?year=0000&sort=invalid&next=//invalid.example'):
+            form = self.client.get(path).text
+            self.assertIn('href="' + library + '">Cancel', form)
+            self.assertIn('action="/certifications/save"', form)
+        hidden = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', form))
+        saved = self.client.post('/certifications/save?year=invalid&sort=invalid&next=//invalid.example',
+            data=dict(hidden, field_name='Winter', field_completed='2025-01-02',
+                      duration_hours='1', duration_minutes='5'), headers=self.headers)
+        self.assertEqual(saved.status_code, 303)
+        self.assertEqual(saved.location, library + '?saved=1')
+
     def test_unknown_annual_amount_and_singular_library_copy(self):
         cid=self.apply(self.request('certification',dict(name='Custom',issuer='Any issuer',tracking={})))['id']
         form=self.client.get('/certifications/'+cid+'/cycles/'+self.cycle(cid)['id']+'/requirements').get_data(as_text=True)

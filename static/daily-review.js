@@ -204,7 +204,11 @@
     count.textContent = "";
     list.hidden = items.length === 0 && !exam;
     empty.hidden = items.length !== 0 || Boolean(exam);
-    if (!items.length && !exam) {
+    const starter = document.getElementById("starterQuiz");
+    if (starter && !empty.hidden && !plan.quiz_index?.length && !plan.regular_study && !plan.exam_plan_error) {
+      empty.replaceChildren(starter.content.cloneNode(true));
+      document.getElementById("reviewSuggestionsExplanation").hidden = true;
+    } else if (!items.length && !exam) {
       const state = plan.empty_state || {};
       empty.innerHTML = `<strong>${escapeHtml(state.title || "Nothing needs immediate attention")}</strong><span>${escapeHtml(state.detail || "Keep studying to build recommendations.")}</span>${actionMarkup(state.action)}`;
     }

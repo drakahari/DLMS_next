@@ -433,3 +433,55 @@ def test_new_study_history_inherits_without_rewriting_then_saves_independently(d
         page = dashboard.get('/').get_data(as_text=True)
         assert ('class="dashboard-action-card" href="/study-history"' in page) is saved['study_history']
         assert ('class="dashboard-action-card" href="/history"' in page) is saved['history']
+
+
+def test_starter_quiz_is_opt_in_and_preview_does_not_publish(dashboard):
+    sample = (Path(dlms.__file__).parent / "release_assets/sample_quiz.txt").read_text(encoding="utf-8").strip()
+    registry = Path(dlms.QUIZ_REGISTRY)
+    before = registry.read_bytes()
+    with closing(dlms.get_db()) as conn:
+        snapshot = list(conn.iterdump())
+    page = dashboard.get("/").get_data(as_text=True)
+    assert "Welcome to DLMS." in page and "Welcome back." not in page
+    assert 'href="/paste?sample=1"' in page
+    assert "preview text cleanup" in dashboard.get("/upload").get_data(as_text=True)
+    help_page = dashboard.get("/help/build-quiz").get_data(as_text=True)
+    assert "preview text cleanup" in help_page and "preview parsing" not in help_page
+    for url in ("/paste", "/paste?sample=other"):
+        assert sample not in dashboard.get(url).get_data(as_text=True)
+    form = dashboard.get("/paste?sample=1").get_data(as_text=True)
+    assert sample in form and 'value="Sample Quiz"' in form
+    preview = dashboard.post("/preview_paste", data={
+        "csrf_token": csrf_token(dashboard), "quiz_title": "Sample Quiz", "quiz_text": sample,
+    })
+    assert preview.status_code == 200
+    assert "This previews text cleanup, not parsed questions." in preview.get_data(as_text=True)
+    assert registry.read_bytes() == before
+    with closing(dlms.get_db()) as conn:
+        assert list(conn.iterdump()) == snapshot
+
+
+def test_starter_is_not_triggered_by_an_empty_review_queue(dashboard):
+    def established():
+        page = dashboard.get("/").get_data(as_text=True)
+        assert "Welcome back." in page
+        assert "/paste?sample=1" not in page
+
+    with mock.patch.object(dlms, "content_pack_summary", return_value=[{"id": "existing"}]):
+        established()
+    with closing(dlms.get_db()) as conn:
+        conn.execute("INSERT INTO certification_training VALUES ('course', '{}')")
+        conn.commit()
+        established()
+        conn.execute("DELETE FROM certification_training")
+        conn.commit()
+    law = Path(dlms.APP_DATA_DIR, "config/law.json")
+    law.write_text('{"cases": [{"title": "Prior work"}]}')
+    established()
+    law.write_text('{"cases": []}')
+    assert 'href="/paste?sample=1"' in dashboard.get("/").get_data(as_text=True)
+    publish()
+    established()
+    # No recommendations or visible quiz in the registry is not proof of a blank profile.
+    dlms.save_registry([])
+    established()

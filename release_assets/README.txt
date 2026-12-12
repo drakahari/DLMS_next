@@ -1,4 +1,4 @@
-DLMS 3.3.2
+DLMS 3.3.3
 ==========
 
 DLMS is a local-first learning, quiz, study, analytics, and content-import
@@ -11,14 +11,14 @@ Back up your data before upgrading. Test using a disposable profile.
 
 CHOOSE THE PACKAGE FOR YOUR SYSTEM
 
-- Fedora 44: DLMS-3.3.2-fedora44-x86_64.tar.gz
-- Ubuntu 24.04: DLMS-3.3.2-ubuntu24.04-x86_64.tar.gz
-- Ubuntu 26.04: DLMS-3.3.2-ubuntu26.04-x86_64.tar.gz
-- Windows 11: DLMS-3.3.2-windows11-x86_64.zip
-- macOS Apple Silicon: DLMS-3.3.2-macos-arm64.zip
+- Fedora 44: DLMS-3.3.3-fedora44-x86_64.tar.gz
+- Ubuntu 24.04: DLMS-3.3.3-ubuntu24.04-x86_64.tar.gz
+- Ubuntu 26.04: DLMS-3.3.3-ubuntu26.04-x86_64.tar.gz
+- Windows 11: DLMS-3.3.3-windows11-x86_64.zip
+- macOS Apple Silicon: DLMS-3.3.3-macos-arm64.zip
 
-The Linux packages are built and tested separately for the named operating
-system. Do not assume that one Linux build is universal across distributions.
+Linux packages target their named distributions. Check the matching release
+notes for tested configurations; one package is not universal across distributions.
 
 PACKAGE CONTENTS
 
@@ -34,18 +34,18 @@ Linux
 2. Open a terminal in the extracted package folder.
 3. Run the executable, for example:
 
-   ./DLMS-3.3.2-fedora44-x86_64
+   ./DLMS-3.3.3-fedora44-x86_64
 
 The executable permission is preserved by the archive. If another transfer
 method removed it, restore it with:
 
-   chmod +x DLMS-3.3.2-<platform>-x86_64
+   chmod +x DLMS-3.3.3-<platform>-x86_64
 
 Windows 11
 
 1. Extract the ZIP package.
 2. Open the extracted package folder.
-3. Double-click DLMS-3.3.2-windows11-x86_64.exe.
+3. Double-click DLMS-3.3.3-windows11-x86_64.exe.
 
 Windows may display Microsoft Defender SmartScreen for an unsigned download.
 Verify the package SHA-256 checksum and that the file came from the official
@@ -58,7 +58,7 @@ macOS Apple Silicon
    to Applications.
 3. Open DLMS.app from Finder or Applications.
 
-DLMS 3.3.2 is not notarized, so macOS may require approval in System Settings >
+DLMS 3.3.3 is not notarized, so macOS may require approval in System Settings >
 Privacy & Security. Use Open Anyway only when macOS offers it for this app,
 after verifying the package SHA-256 checksum and the official download source.
 Follow the displayed confirmation. Stop for malware, damage, unavailable approval,

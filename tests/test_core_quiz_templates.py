@@ -165,6 +165,7 @@ class CoreQuizExternalTemplateTests(unittest.TestCase):
             portal_title="Portal",
             app_version=dlms.APP_VERSION,
             installed_content_packs=packs,
+            starter_profile=False,
             visibility=dlms.load_portal_config()["dashboard_card_visibility"],
             trophies=dlms._certifications_dashboard(),
         )
