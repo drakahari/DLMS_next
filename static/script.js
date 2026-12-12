@@ -735,6 +735,54 @@ function renderQuestionMedia(q) {
 }
 
 
+// Answering rebuilds #choices synchronously. Remember only the control that
+// owned focus on this question, never a selection or a pending save.
+function captureAnswerFocus(choices) {
+    const active = document.activeElement;
+    if (!choices.contains(active) || !active.matches("button, select")) return null;
+
+    const controls = Array.from(choices.querySelectorAll("button, select"));
+    const position = controls.indexOf(active);
+    // Matching chips disappear and Clear buttons change the order of later rows.
+    const row = active.closest(".matching-drag-row");
+    return {
+        position,
+        choice: active.dataset.index,
+        answer: active.dataset.matchAnswer,
+        target: row?.querySelector("[data-match-target]")?.dataset.matchTarget,
+        clear: active.matches(".matching-clear-match"),
+    };
+}
+
+function restoreAnswerFocus(choices, previous) {
+    if (!previous || paused || document.activeElement !== document.body ||
+        document.querySelector('#pauseOverlay.show, dialog[open], [aria-modal="true"]:not([hidden])')) return;
+
+    const controls = Array.from(choices.querySelectorAll("button, select"));
+    let target = controls[previous.position];
+    if (previous.choice !== undefined) {
+        target = controls.find(el => el.dataset.index === previous.choice);
+    } else if (previous.answer !== undefined) {
+        target = controls.find(el => el.dataset.matchAnswer === previous.answer);
+    } else if (previous.target !== undefined) {
+        target = controls.find(el => el.dataset.matchTarget === previous.target);
+        if (previous.clear) {
+            // Clearing a match removes its button. Return to that row's target.
+            target = target?.closest(".matching-drag-row")?.querySelector(".matching-clear-match") || target;
+        }
+    }
+
+    const usable = el => el && !el.matches(":disabled") && !el.closest("[inert], [hidden]") &&
+        el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+    if (!usable(target)) {
+        target = controls.slice(previous.position).find(usable) ||
+            controls.slice(0, previous.position).reverse().find(usable) ||
+            Array.from(document.querySelectorAll("#nextBtn, #finishReviewBtn, #submitBtn")).find(usable);
+    }
+    target?.focus();
+}
+
+
 function renderQuestion() {
     if (!quiz.length) return;
 
@@ -754,6 +802,8 @@ function renderQuestion() {
     }
 
     if (!choicesEl) return;
+    const previous = choicesEl.dataset.questionKey === key ? captureAnswerFocus(choicesEl) : null;
+    choicesEl.dataset.questionKey = key;
 
     // Matching v1 is intentionally kept out of AI/Anki single-choice helpers.
     // Those workflows assume A-Z choices and can be extended separately later.
@@ -775,6 +825,7 @@ function renderQuestion() {
         updateStudyModeBadge();
         updateStudyAnkiButton();
         updateStudyAnkiExportButton();
+        restoreAnswerFocus(choicesEl, previous);
         return;
     }
 
@@ -787,6 +838,7 @@ function renderQuestion() {
         updateStudyModeBadge();
         updateStudyAnkiButton();
         updateStudyAnkiExportButton();
+        restoreAnswerFocus(choicesEl, previous);
         return;
     }
 
@@ -836,6 +888,7 @@ if (examMode && selected.includes(i)) {
     updateStudyModeBadge();
     updateStudyAnkiButton();
     updateStudyAnkiExportButton();
+    restoreAnswerFocus(choicesEl, previous);
 }
 
 
@@ -867,6 +920,7 @@ function pointInHotspot(x, y, shape) {
 
 const hotspotCursors = {};
 function moveHotspotCursor(event) {
+    if (paused) return;
     const movement = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
     if (!movement[event.key]) return;
     event.preventDefault();
@@ -951,8 +1005,8 @@ function renderHotspotQuestion(q, key, selected, choicesEl) {
         </div>`;
 }
 
-function studyAnswerChangesBlocked() {
-    if (examMode) return false;
+function answerChangesBlocked() {
+    if (examMode) return paused;
     if (studyCompletionInProgress) {
         showQuizRecoveryNotice("Review is finishing. Wait for confirmation before changing answers.");
         return true;
@@ -965,7 +1019,7 @@ function studyAnswerChangesBlocked() {
 }
 
 function selectHotspot(event) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked()) return;
     if (!quiz.length) return;
     const q = quiz[index];
     if (!q || q.type !== "hotspot") return;
@@ -993,7 +1047,6 @@ function selectHotspot(event) {
         void recordStudyLearningEvent(q, pointInHotspot(x, y, q.target), {x, y});
     }
     renderQuestion();
-    if (event.detail === 0) document.querySelector(".hotspot-image-wrap")?.focus();
 }
 
 function shuffledIndexes(length) {
@@ -1089,6 +1142,7 @@ function renderMatchingQuestion(q, key, selected, choicesEl) {
 }
 
 function setMatchingInteractionMode(mode) {
+    if (paused) return;
     matchingInteractionMode = mode === "select" ? "select" : "drag";
     matchingPendingRightIndex = null;
     checkpointQuizRecovery();
@@ -1096,7 +1150,7 @@ function setMatchingInteractionMode(mode) {
 }
 
 function commitMatchingAnswer(leftIndex, rightIndex) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked()) return;
     if (!quiz.length) return;
     const q = quiz[index];
     const key = `q${index}`;
@@ -1119,7 +1173,7 @@ function commitMatchingAnswer(leftIndex, rightIndex) {
 }
 
 function clearMatch(leftIndex) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked()) return;
     const key = `q${index}`;
     const answers = {...getMatchingAnswers(key)};
     delete answers[leftIndex];
@@ -1140,6 +1194,7 @@ function bindMatchingDragInteractions() {
         });
         chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
         chip.addEventListener("click", () => {
+            if (paused) return;
             matchingPendingRightIndex = matchingPendingRightIndex === rightIndex ? null : rightIndex;
             renderQuestion();
         });
@@ -1227,7 +1282,7 @@ function choiceStudyState(q, selected) {
    SELECT CHOICE
 ===================================================== */
 function selectChoice(i) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked()) return;
     if (!quiz.length) return;
 
     const q = quiz[index];
@@ -1287,7 +1342,7 @@ function selectChoice(i) {
    NAVIGATION
 ===================================================== */
 function next() {
-    if (!quiz.length) return;
+    if (paused || !quiz.length) return;
     if (index < quiz.length - 1) {
         index++;
         saveDurableStudyPosition();
@@ -1297,7 +1352,7 @@ function next() {
 }
 
 function prev() {
-    if (!quiz.length) return;
+    if (paused || !quiz.length) return;
     if (index > 0) {
         index--;
         saveDurableStudyPosition();
@@ -1960,7 +2015,8 @@ async function restoreQuizRecoveryState(record) {
     pendingExamAttempt = null;
     if (examMode) {
         timeRemaining = record.timer.remainingSeconds;
-        paused = record.timer.paused;
+        // A legacy pending submission can still carry a stale pause flag.
+        paused = record.session.phase === "active" && record.timer.paused;
         examStartTime = record.timer.startedAt;
     } else {
         paused = false;
@@ -1996,10 +2052,8 @@ async function restoreQuizRecoveryState(record) {
         }
     }
     showActiveQuizUI();
-    const overlay = document.getElementById("pauseOverlay");
-    if (overlay) overlay.classList.toggle("show", paused);
-    document.body.classList.toggle("blurred", paused);
     renderQuestion();
+    updateExamPauseUI();
     if (!examMode) queueMicrotask(() => completeStudyRecoveryIfReady());
     if (record.session.phase === "submitting") {
         stopExamTimer();
@@ -2012,7 +2066,7 @@ async function restoreQuizRecoveryState(record) {
    START QUIZ (Study or Exam)
 ===================================================== */
 async function startQuiz(isExam) {
-    if (!quiz.length) return;
+    if (paused || !quiz.length) return;
     // Loading verifies readiness before enabling mode controls. Durable claims
     // and every save independently recheck the current server assessment.
     setQuizModeButtonsEnabled(false);
@@ -2047,11 +2101,8 @@ async function startQuiz(isExam) {
     showActiveQuizUI();
     if (!examMode && !durableStudySupported) showQuizRecoveryNotice("Untracked practice: this older preview has no registered quiz identity. Study evidence and verified completion cannot be saved. Open a registered quiz from Quiz Library to save a review.");
 
-    // Reset pause overlay / blur
-    const overlay = document.getElementById("pauseOverlay");
-    if (overlay) overlay.classList.remove("show");
-    document.body.classList.remove("blurred");
     paused = false;
+    updateExamPauseUI();
 
     // In Study mode: no timer
     if (!examMode) {
@@ -2110,35 +2161,28 @@ function startExamTimer() {
     }, 1000);
 }
 
-function pauseExam() {
-    if (!examMode) return;
-    console.log("PAUSE CLICKED");
-
-    paused = true;
-    checkpointQuizRecovery();
-
+function updateExamPauseUI() {
     const overlay = document.getElementById("pauseOverlay");
-    if (overlay) {
-        overlay.classList.add("show");
-        console.log("Overlay class after pause:", overlay.className);
-    }
+    const wrapper = document.getElementById("quizWrapper");
+    if (wrapper) wrapper.inert = paused;
+    document.body.classList.toggle("blurred", paused);
+    overlay?.classList.toggle("show", paused);
+    if (paused) overlay?.querySelector("button")?.focus();
+}
 
-    document.body.classList.add("blurred");
+function pauseExam() {
+    if (!examMode || paused) return;
+    paused = true;
+    updateExamPauseUI();
+    checkpointQuizRecovery();
 }
 
 function resumeExam() {
-    if (!examMode) return;
-    console.log("RESUME CLICKED");
-
+    if (!examMode || !paused) return;
     paused = false;
+    updateExamPauseUI();
+    document.getElementById("pauseBtn")?.focus();
     checkpointQuizRecovery();
-
-    const overlay = document.getElementById("pauseOverlay");
-    if (overlay) {
-        overlay.classList.remove("show");
-    }
-
-    document.body.classList.remove("blurred");
 }
 
 function stopExamTimer() {
@@ -2310,7 +2354,7 @@ async function submitQuiz(force = false, recoveredAttempt = null) {
         return;
     }
 
-    if (pendingExamAttempt || examAttemptSaveInProgress) {
+    if (paused || pendingExamAttempt || examAttemptSaveInProgress) {
         return;
     }
 
@@ -2708,69 +2752,45 @@ function buildCurrentQuestionAIPrompt() {
         throw new Error("AI review is available only for Study Mode choice questions.");
     }
 
-    // Read the same rendered question context used by the existing AI review action.
-    const questionEl = document.getElementById("qText");
-    if (!questionEl) {
-        throw new Error("Could not find question text on page");
-    }
+    const q = quiz[index];
+    const selected = userAnswers[`q${index}`] || [];
+    const choicesText = q.choices.map(choice => `${choice.label}. ${choice.text}`).join("\n");
+    const userAnswer = selected.length
+        ? choiceLabelsForIndexes(q, selected).join(", ")
+        : "Not answered yet.";
 
-    const questionText = questionEl.innerText.trim();
-
-    // Get all answer choices
-    const choiceEls = document.querySelectorAll("#choices label, #choices div, #choices button");
-    let choicesText = "";
-
-    choiceEls.forEach(el => {
-        const txt = el.innerText.trim();
-        if (txt) {
-            choicesText += txt + "\n";
-        }
-    });
-
-    // Try to find correct answer (Study Mode usually shows it)
+    // Match Study's reveal policy. A partial selection never reveals the rest of the key.
     let correctText = "(Correct answer not visible)";
-    const correctEl = document.querySelector(".correct, .correct-answer");
-    if (correctEl) {
-        correctText = correctEl.innerText.trim();
-    }
-
-    let userAnswer = "Not answered yet — I am studying this question and want help understanding it.";
-
-    // Study Mode marks the chosen answer visually.
-    // Look for the selected/highlighted answer inside #choices.
-    const selectedChoice = Array.from(document.querySelectorAll("#choices button, #choices div, #choices label"))
-        .find(el => {
-            const cls = (el.className || "").toString().toLowerCase();
-            const style = (el.getAttribute("style") || "").toLowerCase();
-
-            return (
-                cls.includes("selected") ||
-                cls.includes("wrong") ||
-                cls.includes("incorrect") ||
-                cls.includes("correct") ||
-                style.includes("green") ||
-                style.includes("red") ||
-                style.includes("00ff80") ||
-                style.includes("ff4d4d")
-            );
-        });
-
-    if (selectedChoice) {
-        userAnswer = selectedChoice.innerText.trim();
+    const feedback = [];
+    if (selected.length && Array.isArray(q.correct)) {
+        const state = choiceStudyState(q, selected);
+        if (state.isCorrect) {
+            correctText = userAnswer;
+            feedback.push("✓ Correct");
+            if (q.explanation) feedback.push(q.explanation);
+            const sourceUrl = safeExternalUrl(q.source?.url);
+            if (sourceUrl) feedback.push(`Source: ${safeProvenanceLabel(q.source, sourceUrl)}`);
+        } else {
+            feedback.push(state.hasIncorrectSelection
+                ? "✕ Not quite — try another answer."
+                : "Keep going — select all correct answers.");
+        }
     }
 
     const questionBlock = `Question
 ---------------------
-${questionText}
+${q.question}
 
 Answer Choices:
-${choicesText.trim()}
+${choicesText}
 
 Correct Answer:
 ${correctText}
 
 My Answer:
 ${userAnswer}`;
+
+    const feedbackBlock = feedback.length ? `\n\nFeedback:\n${feedback.join("\n")}` : "";
 
 // =========================
 // STUDY MODE AI PROMPT
@@ -2786,7 +2806,7 @@ Please:
 
 ---
 
-${questionBlock.trim()}`;
+${questionBlock}${feedbackBlock}`;
 }
 
 window.reviewCurrentQuestionWithAI = function() {

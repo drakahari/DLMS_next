@@ -62,6 +62,9 @@
 .cert-aligned-actions > button {margin:0;}
 .cert-workspace form.cert-aligned-actions > label {margin-block:0;}
 .cert-workspace form.cert-aligned-actions select[name=sort] {min-height:44px;box-sizing:border-box;}
+.cert-workspace .cert-browse :is(input,select) {box-sizing:border-box;width:100%;min-height:44px;}
+.cert-workspace .cert-browse > label {min-width:min(100%,13rem);}
+.cert-workspace .cert-browse > label:has([name=sort]) {flex-grow:1.3;min-width:min(100%,18rem);}
 .cert-period-content {display:block;}
 .cert-period-content > section {min-width:0;}
 .cert-period-content > section + section {margin-top:1rem;}

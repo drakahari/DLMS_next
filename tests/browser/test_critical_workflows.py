@@ -674,6 +674,123 @@ def test_legacy_quiz_notice_is_served_without_rewriting(browser_stack):
         (Path(os.environ["DLMS_STUDY_CAPTURE_DIR"]) / "legacy-study-notice-360.png").write_bytes(base64.b64decode(capture["data"]))
 
 
+def _open_keyboard_quiz(stack, questions, mode):
+    """Publish only in this Firefox fixture's disposable profile."""
+    published = subprocess.run(
+        [sys.executable, "-c", "import app,json,sys; print(app._publish_quiz('Keyboard',json.load(sys.stdin))[1])"],
+        cwd=ROOT, env={**os.environ, "QUIZAPP_DATA_DIR": str(stack.data_root), "DLMS_NO_BROWSER": "1"},
+        input=json.dumps(questions), text=True, capture_output=True, check=True, timeout=20,
+    )
+    browser = stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(stack.base_url + "/quizzes/" + published.stdout.splitlines()[-1])
+    browser.activate()
+    browser.wait_for("document.hasFocus() && quizRecoveryReady")
+    browser.click(f".{mode}-mode-btn")
+    browser.wait_for("document.querySelector('#choices button') !== null")
+    if mode == "study":
+        browser.wait_for("durableStudySession !== null")
+    # Start immediately before the answer group. All answer navigation is native.
+    browser.evaluate("document.getElementById('qText').tabIndex=-1;document.getElementById('qText').focus();true")
+    return browser
+
+
+def _assert_answer_focus(browser, selector):
+    active = browser.evaluate(f"""(() => {{
+        const el = document.activeElement;
+        return {{matches:el.matches({json.dumps(selector)}), visible:el.matches(':focus-visible'),
+                outline:getComputedStyle(el).outlineWidth, tag:el.tagName, label:el.getAttribute('aria-label')}};
+    }})()""")
+    assert active["matches"] and active["visible"] and active["outline"] != "0px", active
+
+
+@pytest.mark.parametrize("mode", ["study", "exam"])
+def test_choice_keyboard_focus_after_answer_redraw(browser_stack, mode):
+    questions = [
+        {"type": "choice", "number": number, "question": prompt, "correct": correct,
+         "choices": [{"label": letter, "text": text, "is_correct": letter in correct}
+                     for letter, text in zip("ABC", ["One", "Two", "Three"])]}
+        for number, prompt, correct in [(1, "Which are greater than one?", ["B", "C"]),
+                                        (2, "Which is three?", ["C"])]
+    ]
+    b = _open_keyboard_quiz(browser_stack, questions, mode)
+    tab, enter, space = "\ue004", "\ue007", "\ue00d"
+    b.press_key(tab)
+    b.press_key(tab)
+    _assert_answer_focus(b, ".choice[data-index='1']")
+    b.press_key(enter)
+    assert b.evaluate("userAnswers.q0") == [1]
+    _assert_answer_focus(b, ".choice[data-index='1'][aria-pressed=true]")
+    b.press_key(tab)
+    _assert_answer_focus(b, ".choice[data-index='2']")
+    b.press_key(space)
+    _assert_answer_focus(b, ".choice[data-index='2'][aria-pressed=true]")
+    assert b.evaluate("userAnswers.q0") == [1, 2]
+    assert b.evaluate("document.querySelectorAll('#choices .correct-choice').length") == (2 if mode == "study" else 0)
+
+    b.press_key(tab)
+    assert b.evaluate("document.activeElement.id") == "nextBtn"
+    assert b.evaluate("renderQuestion();document.activeElement.id") == "nextBtn"
+    b.press_key(enter)
+    b.wait_for("index === 1")
+    b.evaluate("document.getElementById('qText').focus();true")
+    b.press_key(tab)
+    b.press_key(tab)
+    b.press_key(enter)  # Deliberately wrong single answer.
+    _assert_answer_focus(b, ".choice[data-index='1'][aria-pressed=true]")
+    assert b.evaluate("userAnswers.q1") == [1]
+
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        if mode == "study":
+            b.wait_for("studyLearningEventSaves.size === 0")
+            rows = conn.execute("SELECT payload_json,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+                                (b.evaluate("learningSessionId"),)).fetchall()
+            assert [(json.loads(data)["selected"], grade) for data, grade in rows] == [
+                (["B"], None), (["B", "C"], 1), (["B"], 0)]
+        else:
+            assert b.evaluate("pauseExam();renderQuestion();!document.getElementById('choices').contains(document.activeElement)")
+            b.evaluate("resumeExam();window.confirm=()=>true;true")
+            b.click("#submitBtn")
+            b.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
+            qid = b.evaluate("Number(window.QUIZ_ID)")
+            assert conn.execute("SELECT score,total,percent FROM attempts WHERE quiz_id=?", (qid,)).fetchall() == [(1, 2, 50)]
+            rows = conn.execute("SELECT response_json,was_correct FROM learning_events WHERE quiz_id=? AND event_type='exam_answer' ORDER BY id",
+                                (qid,)).fetchall()
+            assert [(json.loads(data)["selected"], grade) for data, grade in rows] == [(["B", "C"], 1), (["B"], 0)]
+
+
+def test_matching_keyboard_focus_after_answer_redraw(browser_stack):
+    question = {"number": 1, "type": "matching", "question": "Match the numbers.",
+                "pairs": [{"left": "1", "right": "One"}, {"left": "2", "right": "Two"}]}
+    b = _open_keyboard_quiz(browser_stack, [question], "study")
+    tab, enter = "\ue004", "\ue007"
+    for _ in range(3):  # Both mode buttons, then the first shuffled answer.
+        b.press_key(tab)
+    answer = b.evaluate("document.activeElement.dataset.matchAnswer")
+    b.press_key(enter)
+    _assert_answer_focus(b, f"[data-match-answer='{answer}'][aria-pressed=true]")
+    b.press_key(tab)
+    b.press_key(tab)
+    b.press_key(enter)
+    _assert_answer_focus(b, "[data-match-target='0'].filled")
+    b.press_key(tab)
+    _assert_answer_focus(b, ".matching-clear-match")
+    b.press_key(enter)
+    _assert_answer_focus(b, "[data-match-target='0']:not(.filled)")
+    b.evaluate("document.getElementById('qText').focus();true")
+    b.press_key(tab)
+    b.press_key(tab)
+    b.press_key(enter)
+    _assert_answer_focus(b, ".matching-mode-button.active")
+    b.press_key(tab)
+    b.press_key("\ue015")  # ArrowDown changes the native select.
+    b.wait_for("userAnswers.q0[0] !== undefined && studyLearningEventSaves.size === 0")
+    _assert_answer_focus(b, ".matching-select")
+    assert b.evaluate("document.activeElement === document.querySelector('.matching-select')")
+    assert b.evaluate("""const dlg = document.body.appendChild(document.createElement('dialog'));
+        dlg.innerHTML='<button>Close</button>';dlg.showModal();renderQuestion();dlg.contains(document.activeElement)""")
+
+
 def test_hotspot_keyboard_positions_without_supplying_target(browser_stack):
     browser, base = browser_stack.browser, browser_stack.base_url
     browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
@@ -702,6 +819,7 @@ def test_hotspot_keyboard_positions_without_supplying_target(browser_stack):
     browser.wait_for("studyLearningEventSaves.size === 0 && userAnswers.q0 !== undefined")
     assert browser.evaluate("userAnswers.q0.x > .79 && userAnswers.q0.y === .5")
     assert browser.evaluate("document.querySelector('.hotspot-click-marker').classList.contains('wrong')")
+    _assert_answer_focus(browser, ".hotspot-image-wrap")
     browser.press_key("\ue015")  # ArrowDown: does not submit another response.
     assert browser.evaluate("studyLearningEventSequence") == 1
     browser.click("#finishReviewBtn")
@@ -3267,6 +3385,84 @@ def test_study_feedback_exam_save_and_history_navigation(browser_stack, theme):
     browser.wait_for("document.body.textContent.includes('Browser Critical Workflow')")
 
 
+def test_paused_exam_blocks_actions_and_recovers_keyboard_focus(browser_stack):
+    """Only the deliberate answer after Resume should count on the registered quiz."""
+    browser = browser_stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    url = browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"]
+    database = browser_stack.data_root / "results.db"
+    browser.navigate(url)
+    browser.activate()
+    browser.wait_for("document.hasFocus()")
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".exam-mode-btn")
+    browser.wait_for("examMode && examTimer !== null")
+    browser.click("#pauseBtn")
+    remaining = browser.evaluate("timeRemaining")
+
+    for recovered in (False, True):
+        if recovered:
+            browser.navigate(url)
+            browser.wait_for("document.querySelector('.quiz-recovery-resume') !== null")
+            browser.click(".quiz-recovery-resume")
+        browser.wait_for("paused && document.querySelector('#pauseOverlay.show') !== null")
+        # On the original page, Tab from Pause reached answer A behind the overlay.
+        resume_focused = browser.evaluate("document.activeElement.matches('#pauseOverlay button')")
+        browser.press_key("\ue004")
+        inside_quiz = browser.evaluate("document.activeElement.closest('#quizWrapper') !== null")
+        if inside_quiz:
+            browser.press_key("\ue007")  # Reproduce the original unwanted selection.
+        assert browser.evaluate("userAnswers") == {}
+        assert not inside_quiz
+        assert resume_focused
+        assert browser.evaluate("document.getElementById('quizWrapper').inert")
+
+        # Exercise the handlers too, including forced submission, independently of inert.
+        browser.evaluate("selectChoice(0); next(); true")
+        assert browser.evaluate("({index, userAnswers})") == {"index": 0, "userAnswers": {}}
+        browser.evaluate("window.confirm = () => { throw Error('Paused submit prompted'); }; true")
+        browser.evaluate("submitQuiz()")
+        browser.evaluate("submitQuiz(true)")
+        assert browser.evaluate("paused && examTimer !== null && !pendingExamAttempt")
+        # Observe at least one full countdown interval in each paused state.
+        start = browser.evaluate("performance.now()")
+        browser.wait_for(f"performance.now() - {start} > 1100")
+        assert browser.evaluate("timeRemaining") == remaining
+
+    browser.evaluate("document.querySelector('#pauseOverlay button').focus(); true")
+    browser.press_key("\ue007")
+    browser.wait_for("!paused && document.activeElement.id === 'pauseBtn'")
+    browser.wait_for(f"timeRemaining < {remaining}")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('#choices .choice[data-index=\"0\"]')")
+    browser.click("#nextBtn")
+    browser.click("#pauseBtn")
+    browser.evaluate("prev(); true")
+    assert browser.evaluate("index") == 1
+    browser.press_key("\ue007")
+    browser.wait_for("!paused && document.activeElement.id === 'pauseBtn'")
+    browser.press_key("\ue004")
+    browser.press_key("\ue004")
+    browser.press_key("\ue007")
+    _assert_answer_focus(browser, ".choice[data-index='1'][aria-pressed=true]")
+    assert browser.evaluate("userAnswers") == {"q1": [1]}
+
+    browser.evaluate("window.confirm = () => true; true")
+    browser.click("#submitBtn")
+    browser.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
+    assert "Score: 1 / 2 (50%)" in browser.evaluate("document.getElementById('result').textContent")
+    with sqlite3.connect(database) as conn:
+        attempts = conn.execute(
+            "SELECT id, score, total, percent FROM attempts WHERE quiz_id = ? AND id != ?",
+            (browser_stack.metadata["critical_id"], "browser-anki-missed-attempt"),
+        ).fetchall()
+        assert [row[1:] for row in attempts] == [(1, 2, 50)]
+        assert conn.execute(
+            "SELECT attempt_question_number, selected_letters, correct_letters "
+            "FROM missed_questions WHERE attempt_id = ?", (attempts[0][0],)
+        ).fetchall() == [(1, "", "A")]
+
+
 def test_study_feedback_waits_for_deferred_recovery_initialization(browser_stack):
     """Question-array availability does not mean the mode controls are ready."""
     b = browser_stack.browser
@@ -3957,7 +4153,10 @@ def test_final_study_answer_save_failure_keeps_recovery(browser_stack):
     assert "This browser" in recovery_copy
 
 
-def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement(browser_stack):
+@pytest.mark.parametrize("legacy_paused", [False, True])
+def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement(
+    browser_stack, legacy_paused
+):
     browser = browser_stack.browser
     quiz_id = browser_stack.metadata["critical_id"]
     quiz_url = f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}"
@@ -3994,8 +4193,12 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
         attempts_before + 1,
     )
 
+    if legacy_paused:
+        # Simulate the older player's paused flag when pagehide snapshots a submitted exam.
+        browser.evaluate("paused = true")
     browser.navigate(quiz_url)
     browser.wait_for("document.querySelector('.quiz-recovery-resume')?.textContent.includes('Finish Saving')")
+    assert browser.evaluate(f"JSON.parse(localStorage.getItem({json.dumps(storage_key)})).timer.paused") is legacy_paused
     assert browser.evaluate(
         "window.__recoveryFetch = window.fetch.bind(window);"
         "window.fetch = (...args) => {"
@@ -4770,6 +4973,120 @@ def test_study_session_panel_is_study_only_and_contained_across_themes(browser_s
         "introAbsent": True, "badgeAbsent": True, "submitInLeft": True,
         "timerInRight": True, "timerVisible": True, "progressAfter": True,
     }, fresh_exam
+
+
+@pytest.mark.parametrize("selections, expected", [
+    pytest.param([], """Correct Answer:
+(Correct answer not visible)
+
+My Answer:
+Not answered yet.""", id="unanswered"),
+    pytest.param([1], """Correct Answer:
+(Correct answer not visible)
+
+My Answer:
+C
+
+Feedback:
+✕ Not quite — try another answer.""", id="wrong"),
+    pytest.param([0], """Correct Answer:
+A
+
+My Answer:
+A
+
+Feedback:
+✓ Correct
+Only two is even here.""", id="correct"),
+    pytest.param([3, 0], """Correct Answer:
+(Correct answer not visible)
+
+My Answer:
+A, F
+
+Feedback:
+Keep going — select all correct answers.""", id="partial-multi"),
+    pytest.param([3, 0, 2], """Correct Answer:
+A, D, F
+
+My Answer:
+A, D, F
+
+Feedback:
+✓ Correct
+All three are divisible by two.""", id="correct-multi"),
+])
+def test_study_prompt_exact_copy_and_ai_review(browser_stack, selections, expected):
+    """Both actions must independently match the visible Study answer policy."""
+    browser = browser_stack.browser
+    multi = len(selections) > 1
+    question = {
+        "number": 1, "type": "choice", "question": "Which numbers are even?" if multi else "Which number is even?",
+        "choices": [
+            {"label": "A", "text": "Two", "is_correct": True},
+            {"label": "C", "text": "Three", "is_correct": False},
+        ],
+        "correct": ["A", "D", "F"] if multi else ["A"],
+        "explanation": "All three are divisible by two." if multi else "Only two is even here.",
+    }
+    if multi:
+        question["choices"].extend([
+            {"label": "D", "text": "Four", "is_correct": True},
+            {"label": "F", "text": "Six", "is_correct": True},
+        ])
+    published = subprocess.run(
+        [sys.executable, "-c", "import app,json,sys; print(app._publish_quiz('Study prompts', [json.load(sys.stdin)])[1])"],
+        input=json.dumps(question), cwd=ROOT, capture_output=True, text=True, timeout=20, check=True,
+        env={**os.environ, "QUIZAPP_DATA_DIR": str(browser_stack.data_root), "DLMS_NO_BROWSER": "1"},
+    )
+    browser.navigate(browser_stack.base_url + "/quizzes/" + published.stdout.splitlines()[-1])
+    browser.wait_for("quizRecoveryReady && studyAIConfig !== null")
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null && document.querySelector('#choices .choice')")
+    for position in selections:
+        browser.click(f"#choices .choice[data-index='{position}']")
+    browser.wait_for("studyLearningEventSaves.size === 0")
+
+    # Capture the async clipboard and synchronous textarea paths independently.
+    browser.evaluate("""
+        studyAIConfig = {ai_helper_enabled:true, ai_provider:'local', ai_custom_url:location.origin};
+        window.promptCopies = []; window.promptReviews = []; window.promptOpens = [];
+        window.open = url => { promptOpens.push(url); return null; };
+        Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+            writeText: async text => { promptCopies.push(text); }
+        }});
+        document.execCommand = command => {
+            if (command !== 'copy') return false;
+            promptReviews.push(document.activeElement.value);
+            return true;
+        };
+        true
+    """)
+    browser.click("#studyCopyBtn")
+    browser.wait_for("document.getElementById('questionCopyStatus').textContent === 'Copied to clipboard'")
+    assert browser.evaluate("promptOpens") == []
+    browser.click("#studyAiBtn")
+    browser.wait_for("promptOpens.length === 1 && studyLearningEventSaves.size === 0")
+
+    body = ("Which numbers are even?\n\nAnswer Choices:\nA. Two\nC. Three\nD. Four\nF. Six"
+            if multi else "Which number is even?\n\nAnswer Choices:\nA. Two\nC. Three")
+    prompt = """I am studying this question and want help understanding it.
+
+Please:
+1. Explain the core concept being tested in simple terms.
+2. Identify the correct answer.
+3. Explain why the correct answer is correct.
+4. Briefly explain why the other answer choices are not the best answer.
+5. Keep the explanation concise and beginner-friendly, and offer to go deeper if I ask.
+
+---
+
+Question
+---------------------
+""" + body + "\n\n" + expected
+    assert browser.evaluate("({copy: promptCopies, review: promptReviews})") == {
+        "copy": [prompt], "review": [prompt],
+    }
 
 
 def test_quiz_question_tools_share_prompt_and_preserve_attempt_state(browser_stack):
@@ -16443,6 +16760,87 @@ def test_library_post_move_waits_for_document_and_search_listener(browser_stack)
         b.evaluate, b.wait_for_page_ready, b._receive_text = evaluate, ready, receive
 
 
+@pytest.mark.parametrize('theme', ('light', 'dark'))
+def test_training_library_browsing(browser_stack, theme):
+    import uuid
+    from dlms.services import certifications as service
+
+    b, root = browser_stack.browser, browser_stack.data_root
+    base = browser_stack.base_url
+    b.context = b.command('browsingContext.create', {'type': 'tab'})['context']
+    b.navigate(base + '/settings/appearance')
+    _set_theme(b, theme)
+    b.set_viewport(360, 800)
+    b.navigate(base + '/certifications/training')
+    assert b.evaluate("document.querySelector('main').textContent.includes('No training recorded yet.')")
+    with sqlite3.connect(root / 'results.db') as conn:
+        conn.row_factory = sqlite3.Row
+        for name, provider, date, minutes in [
+                ('Winter', 'Pine', '2025-12-31', 45),
+                ('Alpine', 'Lake', '2026-01-01', 30),
+                ('Summit', 'Pine', '2026-01-02', 60),
+                ('Forest', 'Lake', '2026-01-02', 5)]:
+            service.apply(conn, dict(action='training', request_id=uuid.uuid4().hex,
+                data=dict(name=name, provider=provider, completed=date, duration_minutes=minutes),
+                **service.state(conn.cursor())))
+        before = list(conn.execute('SELECT * FROM certification_training ORDER BY id'))
+        state = service.state(conn.cursor())
+
+    def titles():
+        return b.evaluate("[...document.querySelectorAll('.cert-log-row h2')].map(n=>n.textContent)")
+
+    def check_width():
+        assert b.evaluate("""document.documentElement.scrollWidth <= innerWidth &&
+            [...document.querySelectorAll('.cert-browse :is(input,select,button,a)')].every(el=>{
+                const r=el.getBoundingClientRect();
+                return r.left>=0 && r.right<=innerWidth && r.height>=40 && el.scrollWidth<=el.clientWidth+1;
+            })""")
+
+    def tab_to(selector):
+        b.press_key('\ue004')
+        assert b.evaluate(f"document.activeElement.matches('{selector}:focus-visible')"), selector
+        assert b.evaluate("parseFloat(getComputedStyle(document.activeElement).outlineWidth) >= 2"), selector
+
+    b.navigate(base + '/certifications/training')
+    initial = ['Forest', 'Summit', 'Alpine', 'Winter']
+    assert titles() == initial
+    check_width()
+    assert b.evaluate("[...document.querySelector('[name=year]').options].map(o=>o.text)") == [
+        'All years', '2026', '2025']
+    b.activate()
+    b.evaluate("document.querySelector('#training-search').focus();true")
+    for key in 'pine':
+        b.press_key(key)
+    tab_to('[name=year]')
+    b.press_key('\ue015')  # Down to the newest completion year
+    tab_to('[name=sort]')
+    b.press_key('\ue015')  # Oldest first
+    tab_to('.cert-browse button')
+    b.press_key('\ue007')
+    b.wait_for_page_ready("location.search.includes('year=2026') && location.search.includes('sort=oldest')")
+    assert titles() == ['Alpine', 'Summit']
+    assert b.evaluate("document.querySelector('#training-search').value") == 'pine'
+    totals = b.evaluate("[...document.querySelectorAll('#training-results p')].map(n=>n.innerText)")
+    assert '1 h 30 min' in totals[0] and '2 saved courses' in totals[0]
+    assert '2 h 20 min' in totals[1] and '4 saved courses' in totals[1]
+    check_width()
+    b.evaluate("document.querySelector('.cert-browse button').focus();true")
+    tab_to('.cert-browse a')
+    b.press_key('\ue007')
+    b.wait_for_page_ready("location.search==='' && document.querySelector('#training-search')?.value===''")
+    assert titles() == initial
+    assert b.evaluate("document.querySelector('[name=year]').value==='' && document.querySelector('[name=sort]').value==='newest'")
+    b.set_viewport(1280, 900)
+    check_width()
+    b.navigate(base + '/certifications/training?q=missing')
+    assert titles() == []
+    assert b.evaluate("document.querySelector('main').textContent.includes('No courses match')")
+    with sqlite3.connect(root / 'results.db') as conn:
+        conn.row_factory = sqlite3.Row
+        assert list(conn.execute('SELECT * FROM certification_training ORDER BY id')) == before
+        assert service.state(conn.cursor()) == state
+
+
 @pytest.mark.parametrize('theme', ('light','dark','ethereal'))
 def test_certification_simple_minutes_multi_renewal_and_ai_launch(browser_stack, theme):
     """Actual LAN HTTP, exact duration, deliberate estimates and truthful launch fallback."""
@@ -18266,9 +18664,7 @@ def test_desktop_history_reference_link_at_matched_ethereal_viewport(browser_sta
     assert b.evaluate("getComputedStyle(document.activeElement).outlineWidth") == '3px'
 
 
-@pytest.mark.parametrize('browser_stack', [{'alwaysMatch': {'unhandledPromptBehavior': 'ignore'}}], indirect=True)
-def test_imported_hotspot_marks_rebuild_preserve_runtime_history_and_grading(browser_stack):
-    """The actual pack generator, durable marks and maintenance UI share one assessment."""
+def _generate_hotspot_quiz(browser_stack):
     browser, base = browser_stack.browser, _marked_http_base(browser_stack)
     fixture = ROOT / 'tests/fixtures/hotspot-preservation/synthetic-pack.zip'
     with zipfile.ZipFile(fixture) as archive:
@@ -18288,16 +18684,53 @@ def test_imported_hotspot_marks_rebuild_preserve_runtime_history_and_grading(bro
     raw = runtime.read_bytes()
     questions = json.loads(raw)
     assert {q['target']['type'] for q in questions} == {'circle','polygon'}
+    return entry, runtime, raw, questions
+
+
+def _click_hotspot_target(browser, question):
+    browser.wait_for("document.querySelector('.hotspot-image').complete && document.querySelector('.hotspot-image').naturalWidth>0")
+    browser.evaluate("document.querySelector('.hotspot-image').scrollIntoView({block:'center'});true")
+    point = browser.evaluate("(() => {const r=document.querySelector('.hotspot-image').getBoundingClientRect();return {x:r.x+r.width*" + ('.25' if question['target']['type']=='circle' else '.75') + ",y:r.y+r.height*.5};})()")
+    browser.command('input.performActions', {'context':browser.context, 'actions':[{
+        'type':'pointer','id':'hotspot','parameters':{'pointerType':'mouse'},'actions':[
+            {'type':'pointerMove','origin':'viewport','x':round(point['x']),'y':round(point['y'])},
+            {'type':'pointerDown','button':0},{'type':'pointerUp','button':0}]}]})
+
+
+def test_imported_hotspot_exam_saved_score_and_missed_review(browser_stack):
+    browser, base = browser_stack.browser, _marked_http_base(browser_stack)
+    entry, _, _, questions = _generate_hotspot_quiz(browser_stack)
+    browser.click('.exam-mode-btn')
+    _click_hotspot_target(browser, questions[0])
+    browser.wait_for("document.querySelector('.hotspot-click-marker') !== null")
+    browser.click('#nextBtn')
+    browser.wait_for("index === 1")
+    browser.evaluate("window.confirm = () => true; true")
+    browser.click('#submitBtn')
+    browser.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
+    assert 'Score: 1 / 2 (50%)' in browser.evaluate("document.getElementById('result').textContent")
+    with sqlite3.connect(browser_stack.data_root / 'results.db') as conn:
+        [(attempt, score, total, percent)] = conn.execute(
+            'SELECT id,score,total,percent FROM attempts WHERE quiz_id=?',
+            (entry['id'],)).fetchall()
+    assert (score, total, percent) == (1, 2, 50)
+    browser.navigate(base + '/review?attempt=' + str(attempt))
+    browser.wait_for("document.querySelector('.review-hotspot-no-answer') !== null")
+    assert browser.evaluate("document.querySelectorAll('.review-hotspot-block').length") == 1
+    assert questions[1]['target_label'] in browser.evaluate("document.querySelector('.review-hotspot-answer').textContent")
+    assert browser.evaluate("document.querySelector('.review-hotspot-marker.correct') !== null")
+
+
+@pytest.mark.parametrize('browser_stack', [{'alwaysMatch': {'unhandledPromptBehavior': 'ignore'}}], indirect=True)
+def test_imported_hotspot_marks_rebuild_preserve_runtime_history_and_grading(browser_stack):
+    """The actual pack generator, durable marks and maintenance UI share one assessment."""
+    browser, base = browser_stack.browser, _marked_http_base(browser_stack)
+    entry, runtime, raw, questions = _generate_hotspot_quiz(browser_stack)
+    qid = entry["id"]
     browser.click('.study-mode-btn')
     browser.wait_for('durableStudySession!==null && reviewMarkContext!==null')
     for ordinal, question in enumerate(questions):
-        browser.wait_for("document.querySelector('.hotspot-image').complete && document.querySelector('.hotspot-image').naturalWidth>0")
-        browser.evaluate("document.querySelector('.hotspot-image').scrollIntoView({block:'center'});true")
-        point = browser.evaluate("(() => {const r=document.querySelector('.hotspot-image').getBoundingClientRect();return {x:r.x+r.width*" + ('.25' if question['target']['type']=='circle' else '.75') + ",y:r.y+r.height*.5};})()")
-        browser.command('input.performActions', {'context':browser.context, 'actions':[{
-            'type':'pointer','id':'hotspot','parameters':{'pointerType':'mouse'},'actions':[
-                {'type':'pointerMove','origin':'viewport','x':round(point['x']),'y':round(point['y'])},
-                {'type':'pointerDown','button':0},{'type':'pointerUp','button':0}]}]})
+        _click_hotspot_target(browser, question)
         browser.wait_for("studyLearningEventSaves.size===0 && document.querySelector('.hotspot-click-marker.correct')!==null")
         browser.click('#studyAnkiBtn')
         browser.wait_for(f'reviewMarkContext.indexes.includes({ordinal}) && reviewMarkPending===null')
@@ -18558,6 +18991,44 @@ def test_marked_navigation_waits_for_sidebar_script(browser_stack):
         if state['interception']:
             b.command('network.removeIntercept', {'intercept': state['interception']})
         b.press_key, b.wait_for, b._receive_text = press, wait, receive
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+@pytest.mark.parametrize("question, correct, selected", [
+    ("What does $$15 mean next to $&?", "A. $$15 and $&", "B. $12.50"),
+    ("What is the price?", "A. $15", "B. $12.50"),
+], ids=["literal", "ordinary"])
+def test_missed_question_prompt_text(browser_stack, bulk, question, correct, selected):
+    b = browser_stack.browser
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        conn.execute("""UPDATE missed_questions SET question_text=?, correct_text=?, selected_text=?
+                        WHERE attempt_id='browser-anki-missed-attempt' AND attempt_question_number=1""",
+                     (question, correct, selected))
+    b.navigate(browser_stack.base_url + "/review?attempt=browser-anki-missed-attempt")
+    b.wait_for("missedCache.length === 2 && aiConfig !== null")
+    # Intercept both clipboard paths and the launch before activating any action.
+    b.evaluate(r"""
+        aiConfig = {ai_helper_enabled:true, ai_auto_copy_prompt:true, ai_provider:'local',
+                    ai_custom_url:location.origin, ai_prompt_template:'Start\n{{questions}}\nEnd'};
+        window.capturedPrompts = [];
+        copyTextToClipboard = async text => capturedPrompts.push(text);
+        copyTextToClipboardSynchronously = text => capturedPrompts.push(text);
+        window.open = () => null;
+        true
+    """)
+    label = "Question 1" if bulk else "Question"
+    block = f"{label}\n---------------------\n{question}\n\nCorrect Answer:\n{correct}\n\nMy Answer:\n{selected}"
+    if bulk:
+        block += ("\n\nQuestion 2\n---------------------\nBrowser question two?"
+                  "\n\nCorrect Answer:\nA. Correct\n\nMy Answer:\nB. Incorrect")
+        b.click('.ai-select[data-index="0"]')
+        b.click('.ai-select[data-index="1"]')
+        b.click('button[onclick="explainSelectedWithAI()"]')
+    else:
+        b.click('button[onclick="copyAIExplainPrompt(0, this)"]')
+        b.click('button[onclick="openAIExplain(0, this)"]')
+    expected = "Start\n" + block + "\nEnd"
+    assert b.evaluate("capturedPrompts") == ([expected] if bulk else [expected, expected])
 
 
 def test_selected_ai_exact_copy_event_and_denial_feedback(browser_stack):

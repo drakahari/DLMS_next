@@ -85,7 +85,30 @@ def verified_source(root=ROOT, expected_head=None):
     return source,patch
 
 
-def prepare(stage, inputs, cache, *, source=None, patch=None):
+def write_handoff(notices, source, candidate):
+    from desktop.build_info import application_version
+    from package_macos.preview_bundle import bundle_versions
+
+    version = application_version(ROOT)
+    short, build = bundle_versions(version, candidate['release'], candidate['bundle_build'])
+    commit = source['application_base']
+    if (candidate['application_version'] != version or candidate['bundle_short_version'] != short
+            or candidate['application_base'] != commit
+            or not re.fullmatch(commit + r'\+snapshot:[0-9a-f]{64}', candidate['source_commit'])):
+        raise ValueError('Mac handoff does not match the candidate source or version')
+    docs = ROOT / 'docs/macos-preview'
+    shutil.copyfile(docs / 'REDISTRIBUTION.md', notices / 'REDISTRIBUTION.md')
+    instructions = (docs / 'BUILD_AND_REPLACEMENT.md').read_text()
+    (notices / 'BUILD_AND_REPLACEMENT.md').write_text(instructions.format(**candidate))
+    (notices / 'RELEASE_PROPOSAL.md').write_text(
+        f"# DLMS Desktop {version} for Apple Silicon\n\n"
+        f"Candidate `{candidate['release']}` uses bundle version `{short}`, build `{build}`.\n\n"
+        f"Source and runtime snapshot `{candidate['source_commit']}`\n\n"
+        f"{candidate['target']}\n\n{candidate['support']}\n\n"
+        "See BUILD_AND_REPLACEMENT.md for the matching build and library replacement steps.\n")
+
+
+def prepare(stage, inputs, cache, *, candidate, source=None, patch=None):
     """Require native-source completion and collect exact notice/source bindings."""
     actual,actual_patch=verified_source()
     if source is None and patch is None:
@@ -165,8 +188,7 @@ def prepare(stage, inputs, cache, *, source=None, patch=None):
         shutil.copyfile(path,target)
     for name in ('LICENSE','desktop_assets/ICON_PROVENANCE.md'):
         shutil.copyfile(ROOT/name,notices/Path(name).name)
-    for name in ('REDISTRIBUTION.md','BUILD_AND_REPLACEMENT.md','RELEASE_PROPOSAL.md'):
-        shutil.copyfile(ROOT/('docs/releases/3.3.1-native-handoffs.md' if name == 'BUILD_AND_REPLACEMENT.md' and identity['clean_unmodified_build'] else 'docs/releases/3.3.1-candidate.md' if name == 'RELEASE_PROPOSAL.md' and identity['clean_unmodified_build'] else 'docs/macos-preview/'+name),notices/name)
+    write_handoff(notices, identity, candidate)
     (notices/'PACKAGING_CHANGES.patch').write_bytes(overlay)
     (notices/'PACKAGING_SOURCE.json').write_text(json.dumps(identity,sort_keys=True,indent=2)+'\n')
     exact={'format':1,'platform':'macos-arm64-preview',**identity,

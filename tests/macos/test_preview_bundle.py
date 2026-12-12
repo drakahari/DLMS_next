@@ -1,12 +1,17 @@
 """Packaging-only checks; no Qt import or installed application is required."""
 from pathlib import Path
 import hashlib
+import io
+import os
+import plistlib
+import sys
+from types import SimpleNamespace
 import json
 import tarfile
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from package_macos.preview_bundle import (
     FAMILIES, QML, OPTIONAL_PLUGINS, exclusion, needed, prune, verify_payload,
@@ -169,10 +174,96 @@ Load command 5
                 verify_payload(directory)
 
 
+class CandidateMetadataTests(unittest.TestCase):
+    def _recipe(self, version, release, build):
+        """Run the real spec through BUNDLE without collecting any native inputs."""
+        from desktop import build_info
+        from package_macos import build as builder
+        spec = builder.ROOT / 'package_macos/DLMS-Desktop.spec'
+        hooks = SimpleNamespace(collect_data_files=lambda _: [], collect_submodules=lambda _: [],
+                                copy_metadata=lambda _: [])
+        analysis = SimpleNamespace(datas=[], binaries=[], pure=[], scripts=[])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            info = root / 'desktop_assets/build-info.json'
+            info.parent.mkdir()
+            builder.write_build_info(info, dict(application_version=version, release=release,
+                                               source_commit='a'*40, target='arm64', support='test',
+                                               bundle_build=build))
+            with patch.object(sys, 'frozen', True, create=True), patch.object(sys, '_MEIPASS', directory, create=True):
+                about = build_info.information()
+            self.assertEqual((about['application_version'], about['release']), (version, release))
+            env = dict(DLMS_MACOS_BUILD_INFO=str(info), DLMS_MACOS_BUNDLE_BUILD=build,
+                       DLMS_MACOS_NOTICES=directory, DLMS_MACOS_EXCLUSIONS=str(root / 'excluded.json'))
+            bundle = Mock()
+            with patch.dict(os.environ, env), patch.object(sys, 'path', sys.path.copy()), \
+                    patch.dict(sys.modules, {'PyInstaller.utils.hooks': hooks}), \
+                    patch('tools.pyinstaller_ocr.collect_tesseract_bundle', return_value=([], [])):
+                exec(compile(spec.read_text(), str(spec), 'exec'),
+                     dict(SPEC=str(spec), Analysis=Mock(return_value=analysis),
+                          PYZ=Mock(), EXE=Mock(), BUNDLE=bundle))
+            return bundle.call_args.kwargs
+
+    def test_numeric_plist_and_display_label(self):
+        for label, release, build in [('8.7.6 RC2', 'macos-876-preview1-candidate2', '412'),
+                                      ('8.7.6', 'macos-876-preview1-candidate', '413')]:
+            with self.subTest(label=label):
+                recipe = self._recipe(label, release, build)
+                plist = plistlib.loads(plistlib.dumps(recipe['info_plist']))
+                self.assertEqual(recipe['version'], '8.7.6')
+                self.assertEqual(plist['CFBundleShortVersionString'], '8.7.6')
+                self.assertEqual(plist['CFBundleVersion'], build)
+                self.assertEqual(plist['CFBundleGetInfoString'], 'DLMS Desktop ' + label)
+
+    def test_invalid_versions_and_mismatched_release_are_refused(self):
+        release = 'macos-876-preview1-candidate2'
+        for version, name, build in [
+                ('8.7.6 RC2', 'macos-875-preview1-candidate2', '412'),
+                ('8.7.6', 'windows-876-preview1-candidate', '413'),
+                ('8.7.6', '', '413'), ('8.7.6', release, '3.4 RC2'),
+                ('8.7.6', release, '0'), ('8.7.6', release, '10000'),
+                ('8.7.6 RC0', release, '412'), ('8.7.6 RC256', release, '412'),
+                ('8.7.6 beta', release, '412'), ('8.7.6.1', release, '412'),
+                ('8.100.6', 'macos-81006-preview1-candidate', '412')]:
+            with self.subTest(version=version, release=name, build=build), self.assertRaises(ValueError):
+                self._recipe(version, name, build)
+
+    def test_release_is_required_before_native_work(self):
+        from package_macos import build
+        with patch.object(sys, 'argv', ['builder', '--expected-commit', 'a'*40, '--bundle-build', '412']), \
+                patch('sys.stderr', new_callable=io.StringIO) as errors, self.assertRaises(SystemExit) as exc:
+            build.main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn('required: --release', errors.getvalue())
+
+    def test_stale_release_rejected_before_native_work(self):
+        from package_macos import build
+        args = ['builder', '--expected-commit', 'a'*40, '--bundle-build', '412',
+                '--release', 'macos-875-preview1-candidate2']
+        with patch.object(sys, 'argv', args), patch('desktop.build_info.application_version', return_value='8.7.6 RC2'):
+            with self.assertRaisesRegex(ValueError, 'Mac release'):
+                build.main()
+
+
 class PackagingIdentityTests(unittest.TestCase):
     def test_prepare_preserves_application_identity_through_dependency_loops(self):
         from package_macos import preview_materials as materials
         identity, overlay = materials.verified_source()
+        self._check_materials(identity, overlay)
+
+    def test_candidate_handoff(self):
+        from package_macos import preview_materials as materials
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=materials.ROOT, text=True).strip()
+        identity = dict(application_base=head, clean_unmodified_build=True,
+                        source_state='Clean committed maintenance source',
+                        packaging_patch=dict(changed_files=[], sha256=hashlib.sha256(b'').hexdigest()))
+        for label in ('8.7.6', '8.7.6 RC2'):
+            with self.subTest(label=label), patch.object(materials, 'verified_source', return_value=(identity, b'')), \
+                    patch('desktop.build_info.application_version', return_value=label):
+                self._check_materials(identity, b'')
+
+    def _check_materials(self, identity, overlay):
+        from package_macos import preview_materials as materials
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); cache = root / 'cache'; stage = root / 'stage'; stage.mkdir()
             native = cache / 'sources/native'; native.mkdir(parents=True)
@@ -194,11 +285,39 @@ class PackagingIdentityTests(unittest.TestCase):
             archive = shared / 'DLMS-Desktop-3.3.0-preview1-notices.tar.zst'
             with tarfile.open(archive, 'w:zst'):
                 pass
+            from desktop.build_info import application_version
+            version = application_version()
+            short = version.split()[0]
+            release = 'macos-' + short.replace('.', '') + '-preview1-candidate2'
+            candidate = dict(application_version=version, release=release,
+                             bundle_short_version=short, bundle_build='412',
+                             application_base=identity['application_base'],
+                             source_commit=identity['application_base'] + '+snapshot:' + 'b'*64,
+                             target='Apple Silicon test target', support='Synthetic preview')
             with patch.object(materials, 'SHARED', {'upstream-source.tar': materials.digest(shared / 'upstream-source.tar')}), \
                     patch.object(materials, 'NOTICES_SHA', materials.digest(archive)):
                 notices, _ = materials.prepare(stage, {'wheels': {}, 'wheelhouse': str(root)}, cache,
-                                                source=identity, patch=overlay)
+                                                source=identity, patch=overlay, candidate=candidate)
                 materials.verify(notices)
+            handoff = (notices / 'BUILD_AND_REPLACEMENT.md').read_text()
+            proposal = (notices / 'RELEASE_PROPOSAL.md').read_text()
+            for document in (handoff, proposal):
+                self.assertNotIn('3.3.1', document)
+                self.assertNotIn('macos-331', document)
+                for field in (version, release, candidate['source_commit'], '412'):
+                    self.assertIn(field, document)
+            self.assertIn('--expected-commit ' + identity['application_base'], handoff)
+            self.assertIn('--release ' + release, handoff)
+            self.assertIn('--bundle-build 412', handoff)
+            self.assertIn('Qt/PySide', handoff)
+            self.assertIn('Gatekeeper', handoff)
+            self.assertIn(candidate['target'], handoff)
+            self.assertIn(candidate['target'], proposal)
+            self.assertIn(candidate['support'], proposal)
+            with self.assertRaisesRegex(ValueError, 'Mac release'):
+                materials.write_handoff(notices, identity, {**candidate, 'release': 'macos-111-preview1-candidate'})
+            with self.assertRaisesRegex(ValueError, 'Mac handoff'):
+                materials.write_handoff(notices, identity, {**candidate, 'source_commit': 'a'*40})
             self.assertEqual((notices / 'PACKAGING_CHANGES.patch').read_bytes(), overlay)
             for name in ('EXACT_INPUTS.json', 'SOURCE_MATERIALS.json', 'PACKAGING_SOURCE.json'):
                 record = json.loads((notices / name).read_text())

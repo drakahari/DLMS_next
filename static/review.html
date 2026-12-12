@@ -517,7 +517,7 @@ function applyPromptTemplate(questionBlock) {
         template += "\n\n---\n\n{{questions}}";
     }
 
-    return template.replace("{{questions}}", questionBlock.trim());
+    return template.replace("{{questions}}", () => questionBlock.trim());
 }
 
 function buildQuestionBlock(items) {

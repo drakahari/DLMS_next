@@ -233,16 +233,11 @@ def _hotspot_response(selected, *, study):
         value = selected[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise LearningPayloadError(f"selected hotspot {key} must be a number")
-        value = float(value)
-        if (
-            value != value
-            or value in (float("inf"), float("-inf"))
-            or not 0 <= value <= 1
-        ):
+        if not 0 <= value <= 1:
             raise LearningPayloadError(
                 f"selected hotspot {key} must be between 0 and 1"
             )
-        coordinates[key] = value
+        coordinates[key] = float(value)
     return coordinates
 
 
@@ -279,9 +274,8 @@ def _validate_question_response(
         )
     else:
         selected = hotspot_response(detail.get("selected"), study=study)
-        # Hotspot geometry is a runtime artifact, while the canonical DB row is
-        # intentionally a lightweight choice surrogate. Its strict boolean is
-        # therefore validated but cannot yet be independently recomputed here.
+        # Study and completed attempts verify the point against their runtime
+        # assessment. DB-only legacy rows have no target to recompute.
         computed_correctness = False if selected is None else submitted_correctness
 
     if submitted_correctness is not computed_correctness:
@@ -399,7 +393,7 @@ def _validate_missed_details(
                 )
             try:
                 cleaned_shape = validate_hotspot_shape(hotspot.get("target"))
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise LearningPayloadError(
                     f"{field}.hotspot target is invalid"
                 ) from exc
@@ -429,6 +423,41 @@ def _validate_missed_details(
     return normalized
 
 
+def _grade_exam_hotspots(responses, hotspots):
+    from .study_sessions import hotspot_result
+
+    for number, item in hotspots.items():
+        response = responses[number]
+        if response["questionType"] != "hotspot":
+            raise LearningPayloadError("Question type does not match the saved hotspot")
+        point = response["selected"]
+        correct = point is not None and hotspot_result(point, item["target"])
+        if response["wasCorrect"] is not correct:
+            raise LearningPayloadError("Hotspot correctness disagrees with the submitted position")
+        response["wasCorrect"] = correct
+
+
+def _hotspot_misses(responses, hotspots):
+    """Snapshot the same unrounded geometry used for grading, even on a blank."""
+    for number, item in hotspots.items():
+        response = responses[number]
+        if response["wasCorrect"]:
+            continue
+        point = response["selected"]
+        label = item["target_label"]
+        yield {
+            **response, "correctLetters": ["A"], "selectedLetters": [],
+            "correctText": [label],
+            "selectedText": ["Image location selected" if point is not None else "[No answer]"],
+            "hotspot": {
+                "selected": point, "target": item["target"], "targetLabel": label,
+                "imageUrl": item.get("image_url") or "", "imageAlt": item.get("image_alt") or "Study image",
+                "imageEdits": item.get("image_edits") or [], "imageSource": item.get("image_source") or {},
+                "explanation": item.get("explanation") or "", "verification": item.get("verification") or {},
+            },
+        }
+
+
 def _validate_attempt_payload(
     cur,
     data,
@@ -440,6 +469,7 @@ def _validate_attempt_payload(
     attempt_percent=_attempt_percent,
     attempt_timestamp=_attempt_timestamp,
     validate_missed_details,
+    exam_hotspots,
     learning_modes=LEARNING_MODES,
 ):
     if not isinstance(data, dict):
@@ -515,6 +545,19 @@ def _validate_attempt_payload(
     if set(responses) != set(questions):
         raise LearningPayloadError("responseDetails must cover every quiz question")
 
+    hotspots = {}
+    prior = None
+    if any(str(row["question_text"]).endswith(" [Image hotspot]") for row in rows):
+        # A retry must match the durable attempt below, never today's geometry.
+        columns = {row[1] for row in cur.execute("PRAGMA table_info(attempts)")}
+        identity = "attempt_id" if "attempt_id" in columns else "id"
+        prior = cur.execute(
+            f"SELECT 1 FROM attempts WHERE CAST({identity} AS TEXT) = ?", (attempt_id,)
+        ).fetchone()
+        if not prior:
+            hotspots = exam_hotspots(cur, quiz_id)
+            _grade_exam_hotspots(responses, hotspots)
+
     computed_score = sum(
         1 for detail in responses.values() if detail["wasCorrect"]
     )
@@ -545,7 +588,11 @@ def _validate_attempt_payload(
     missed_details = validate_missed_details(
         cur, data.get("missedDetails", []), questions, responses
     )
-    return {
+    if hotspots:
+        missed_details = [d for d in missed_details if d["attemptQuestionNumber"] not in hotspots]
+        missed_details.extend(_hotspot_misses(responses, hotspots))
+        missed_details.sort(key=lambda d: d["attemptQuestionNumber"])
+    validated = {
         "quiz_id": quiz_id,
         "attempt_id": attempt_id,
         "session_id": session_id,
@@ -559,6 +606,9 @@ def _validate_attempt_payload(
         "response_details": [responses[number] for number in sorted(responses)],
         "missed_details": missed_details,
     }
+    if prior is not None:
+        validated["retry_only"] = True
+    return validated
 
 
 def _attempt_retry_matches_existing(
@@ -576,6 +626,8 @@ def _attempt_retry_matches_existing(
         (validated["attempt_id"],),
     ).fetchall()
     if not rows:
+        if validated.get("retry_only"):
+            raise LearningPayloadError("The saved attempt changed during retry")
         return False
     if len(rows) != 1:
         raise LearningPayloadError("attemptId is not unique in saved attempt history")
@@ -660,7 +712,12 @@ def _attempt_retry_matches_existing(
         detail["attemptQuestionNumber"] for detail in validated["missed_details"]
     )
     if durable_missed != expected_missed:
-        raise LearningPayloadError("attemptId already identifies a different attempt")
+        # New attempts derive all hotspot misses even if omitted on the wire.
+        # Older attempts retain exactly the review rows they originally saved.
+        derived = {r["attemptQuestionNumber"] for r in validated["response_details"]
+                   if r["questionType"] == "hotspot" and not r["wasCorrect"]}
+        if durable_missed != sorted(derived.union(expected_missed)):
+            raise LearningPayloadError("attemptId already identifies a different attempt")
     return True
 
 

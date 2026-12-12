@@ -26,6 +26,26 @@ LOAD_COMMANDS = {
 }
 
 
+def bundle_versions(version, release, build):
+    """Keep the display label in About and reserve numeric values for macOS."""
+    from desktop.install_manifest import release_id
+
+    match = re.fullmatch(
+        r'([1-9][0-9]{0,3}\.(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]?))(?: RC([1-9][0-9]{0,2}))?',
+        version)
+    if not match or int(match[2] or 0) > 255:
+        raise ValueError('Expected a numeric application version with optional RC1 through RC255')
+    short = match[1]
+    # Preview revision and application RC are independent. Match the platform
+    # and the entire version component, including its trailing delimiter.
+    prefix = 'macos-' + short.replace('.', '') + '-preview1-candidate'
+    if not re.fullmatch(prefix + r'(?:[1-9][0-9]*)?', release_id(release)):
+        raise ValueError('Mac release does not match the application version and preview channel')
+    if not re.fullmatch(r'[1-9][0-9]{0,3}', build):
+        raise ValueError('Use a numeric Mac bundle build from 1 through 9999')
+    return short, build
+
+
 def _normalized(name):
     return str(name).replace('\\', '/').removeprefix('_internal/')
 

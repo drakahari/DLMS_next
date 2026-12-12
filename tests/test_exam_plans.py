@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from tests import test_study_sessions as foundation
@@ -251,12 +251,36 @@ class ExamPlanTests(unittest.TestCase):
         self.assertEqual(after['stats']['full'],0)
         self.assertGreater(after['shortfall'],0)
 
+    def use_plan_reference_time(self):
+        # The generation endpoint recomputes the report after the client preview.
+        # Anchor both reads and session completion to the existing October fixture.
+        now = datetime(2026, 10, 16, 18, tzinfo=timezone.utc)
+        clock = self.enterContext(mock.patch.object(plans, 'datetime', wraps=datetime))
+        clock.now.return_value = now
+        self.enterContext(mock.patch('dlms.services.study_sessions.utc_now', return_value=now.isoformat()))
+        return now
+
+    def test_missed_window_includes_day_30_and_excludes_day_31(self):
+        now = self.use_plan_reference_time()
+        pid = self.create()
+        self.study_questions(self.quiz_id, count=1, wrong=(1,), stamp=now.isoformat(), prefix='boundary')
+        for age, eligible in ((timedelta(days=30), True),
+                              (timedelta(days=31, seconds=-1), True),
+                              (timedelta(days=31), False)):
+            with self.subTest(age=age):
+                report = self.report(pid, now + age)
+                candidate = next(c for c in report['candidates']
+                                 if c['quiz_id'] == self.quiz_id and c['question_number'] == 1)
+                self.assertEqual(candidate['days_since_miss'], age.days)
+                self.assertEqual(candidate['question_id'] in report['missed'], eligible)
+
     def test_oversubscribed_first_mistakes_rank_and_generated_lineage(self):
+        self.use_plan_reference_time()
         questions = [{**self.choice(), 'number':i+1, 'question':f'Equivalent item {i+1}'} for i in range(8)]
         qid,_ = self.publish(title='Oversubscribed bank',questions=questions,kind=None)
         self.study_questions(qid,count=8,wrong=(1,2,3,4),stamp='2026-10-15T15:00:00+00:00',prefix='ranking')
         pid = self.create()
-        r = self.report(pid,datetime(2026,10,16,18,tzinfo=timezone.utc))
+        r = self.report(pid)
         candidates = [c for c in r['candidates'] if c['quiz_id']==qid]
         chosen = plans.learning._adaptive_study_select_candidates(candidates,3)
         self.assertEqual(len(chosen),3)
@@ -458,6 +482,7 @@ class ExamPlanTests(unittest.TestCase):
         return response.json['session']
 
     def test_fifty_question_corrections_completion_and_focused_lineage(self):
+        self.use_plan_reference_time()
         questions = [{**self.choice(), 'number': n, 'question': f'CISM review {n}'} for n in range(1,51)]
         qid, _ = self.publish(title='CISM whole review', questions=questions, kind=None)
         pid = self.create()

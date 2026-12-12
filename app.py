@@ -5103,6 +5103,22 @@ def _validate_missed_details(cur, raw_details, questions, responses):
     )
 
 
+def _exam_hotspots(cur, quiz_id):
+    from dlms.services.hotspot_artifacts import exam_hotspots
+
+    try:
+        entry = _quiz_registry_entry(load_registry(), quiz_id)
+        if entry is None:
+            return {}  # DB-only legacy assessment
+        _, name = _quiz_artifact_names(entry)
+        return exam_hotspots(cur.connection, quiz_id, os.path.join(DATA_FOLDER, name),
+                             validate_shape=_validate_hotspot_shape)
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        raise LearningPayloadError(
+            "The saved hotspot assessment cannot be verified. Check the quiz before retrying."
+        ) from exc
+
+
 def _validate_attempt_payload(cur, data):
     return _attempt_service._validate_attempt_payload(
         cur,
@@ -5114,6 +5130,7 @@ def _validate_attempt_payload(cur, data):
         attempt_percent=_attempt_percent,
         attempt_timestamp=_attempt_timestamp,
         validate_missed_details=_validate_missed_details,
+        exam_hotspots=_exam_hotspots,
         learning_modes=LEARNING_MODES,
     )
 

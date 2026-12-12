@@ -102,8 +102,10 @@ def create_certification_blueprint(deps):
                 for period in detail['cycles']:
                     for allocation in period['allocations']:
                         uses[allocation['training_id']].append(dict(certification=record,period=period,allocation=allocation))
-            total=duration.number(sum((duration.minutes(a['data']) for a in activities),Decimal(0)))
-            return page(conn,'training',training=activities,uses=uses,total_duration=duration.label({'duration_minutes':total}))
+            library = certification_display.training_library(
+                activities, query=request.args.get('q', ''), year=request.args.get('year', ''),
+                order=request.args.get('sort', 'newest'))
+            return page(conn, 'training', uses=uses, **library)
 
     @bp.route('/certifications/training/<training_id>/renewals',methods=['GET','POST'])
     def use_training(training_id):

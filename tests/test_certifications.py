@@ -722,6 +722,73 @@ finally:c.close()
             cert.validate_restored(c)
         self.assertIn('not recorded',self.client.get('/certifications/'+cid).get_data(as_text=True))
 
+    def test_training_library_browsing(self):
+        import re
+
+        def library(**query):
+            response = self.client.get('/certifications/training', query_string=query)
+            self.assertEqual(response.status_code, 200)
+            return response.get_data(as_text=True)
+
+        def titles(html):
+            return re.findall(r'<article class="cert-log-row"><h2>(.*?)</h2>', html)
+
+        def snapshot():
+            with closing(dlms.get_db()) as conn:
+                return {table: [tuple(row) for row in conn.execute('SELECT * FROM ' + table + ' ORDER BY 1')]
+                        for table in (*cert.TABLES, 'certification_state', 'certification_actions',
+                                      'certification_attachments', 'learning_events')}
+
+        self.assertIn('No training recorded yet.', library())
+        with self.assertRaisesRegex(ValueError, 'Completion date'):
+            cert.normalize('training', dict(name='No completion'))
+
+        def course(name, provider, completed, **fields):
+            return self.apply(self.request('training', dict(name=name, provider=provider,
+                              completed=completed, notes='Hidden search text', **fields)))['id']
+
+        winter = course('Midwinter', 'Pine Studio', '2025-12-31', hours=1.25)
+        course('Zulu', 'Pine Studio', '2026-01-01', duration_minutes=20)
+        shared = course('alpine', 'Other', '2026-01-01', duration_minutes=62.5)
+        course('Delta', '', '2026-01-02', duration_minutes=15)
+        for name in ('Example North', 'Example South'):
+            cid = self.apply(self.request('certification', dict(name=name, issuer='Fictional guild',
+                tracking=dict(reporting_start='2025-07-01', reporting_end='2026-06-30',
+                              year_basis='anniversary', year_anchor='2025-07-01'))))['id']
+            self.apply(self.request('allocation', dict(hours=1, proposed=2, submitted=1, accepted=1),
+                                    cycle_id=self.cycle(cid)['id'], training_id=shared))
+
+        before = snapshot()
+        page = library()
+        newest = ['Delta', 'alpine', 'Zulu', 'Midwinter']
+        self.assertEqual(titles(page), newest)
+        self.assertEqual(titles(library(sort='oldest')), ['Midwinter', 'alpine', 'Zulu', 'Delta'])
+        self.assertEqual(titles(library(sort='title')), ['alpine', 'Delta', 'Midwinter', 'Zulu'])
+        self.assertEqual(titles(library(sort='unsupported')), newest)
+        self.assertEqual(titles(library(year='2025')), ['Midwinter'])
+        self.assertEqual(titles(library(q=' pine ')), ['alpine', 'Zulu', 'Midwinter'])
+        filtered = library(q='PiNe', year='2026', sort='oldest')
+        self.assertEqual(titles(filtered), ['alpine', 'Zulu'])
+        self.assertIn('1 h 22.5 min', filtered)
+        self.assertIn('2 saved courses.', filtered)
+        self.assertIn('2 h 52.5 min', filtered)
+        self.assertIn('4 saved courses.', filtered)
+        self.assertNotIn('Undated', filtered)
+        self.assertIn('Example North', filtered)
+        self.assertIn('Example South', filtered)
+        self.assertIn('/certifications/training/'+shared+'/renewals', filtered)
+        self.assertIn('/certifications/training/'+shared+'/edit', filtered)
+        self.assertIn('/certifications/training/new', filtered)
+        self.assertIn('/certifications/matches', filtered)
+        self.assertNotIn(winter, filtered)
+        empty = library(q='Hidden search text', year='2026')
+        self.assertIn('No courses match', empty)
+        self.assertNotIn('No training recorded yet.', empty)
+        self.assertIn('0 h 0 min', empty)
+        self.assertIn('2 h 52.5 min', empty)
+        self.assertEqual(titles(library()), newest)
+        self.assertEqual(snapshot(), before)
+
     def test_unknown_annual_amount_and_singular_library_copy(self):
         cid=self.apply(self.request('certification',dict(name='Custom',issuer='Any issuer',tracking={})))['id']
         form=self.client.get('/certifications/'+cid+'/cycles/'+self.cycle(cid)['id']+'/requirements').get_data(as_text=True)
