@@ -23,7 +23,9 @@ software.
 
 ## Product-quality history
 
-Current pre-release review records:
+* [December 12, 2026 DLMS 3.3.2 post-release experience audit](2026-12-12/README.md) — Astra High scored product quality **9.41/10** and maturity **9.07/10** for Original and shared workflows; Desktop evidence is reported separately.
+
+Earlier pre-release review records:
 
 * [September 23, 2026 DLMS 3.2.1 historical-rubric assessment](2026-09-23-historical-product-quality-assessment.md)
 * [September 23, 2026 DLMS 3.2.1 mature-product assessment](2026-09-23-mature-product-assessment.md)
