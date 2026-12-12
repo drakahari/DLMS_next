@@ -1,6 +1,6 @@
 # DLMS User Manual
 
-The canonical user guide for **DLMS 3.3.1** covers installation, importing your
+The canonical user guide for **DLMS 3.3.2** covers installation, importing your
 material, studying, timed assessments, learning-guided review, and keeping your
 data portable. Start with [Introduction](01-introduction.md), then
 [Installation and First Launch](02-installation-and-first-launch.md), or choose
@@ -255,10 +255,11 @@ GitHub releases or retained in a versioned documentation archive.
 
 ## Release boundary
 
-This manual covers the shared learning workflows retained in original **3.3.1 stable**
-and **Desktop 3.3.1 Preview 1**, with edition-specific steps. Many workflows and
-screenshots predate this maintenance release; they are not all new in 3.3.1.
-See [Choose your DLMS](../choose-your-dlms.md) for current downloads and platform
-opening steps, and [3.3.1 guidance](../releases/3.3.1.md) for changes and qualification
-limits. Public documentation updates do not rewrite Help bundled in existing binaries.
-Historical release/acceptance records keep their original version context.
+This manual covers the shared learning workflows in stable **Original DLMS 3.3.2**
+and **DLMS Desktop 3.3.2**, with edition-specific steps. Many workflows and
+screenshots predate 3.3.2. See [Choose your DLMS](../choose-your-dlms.md) for
+platform downloads and opening steps, and the [3.3.2 release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.2)
+for changes and qualification limits. The published packages are pinned to
+their release source, not to the latest default branch. Public documentation
+updates do not rewrite Help bundled in existing binaries. Historical release
+and acceptance records keep their original version context.
