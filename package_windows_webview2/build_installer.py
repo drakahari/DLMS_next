@@ -47,9 +47,10 @@ def main():
         from .preview_materials import verify
         verify(payload/'_internal/notices/distribution')
         version=info.get('backend_version', '')
-        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version):
-            raise ValueError('Preview backend version must be an exact numeric release')
-        command.extend(['/DPublicPreview=1','/DBackendVersion='+version])
+        from .versioning import windows_numeric_version
+        numeric_version=windows_numeric_version(version)
+        command.extend(['/DPublicPreview=1','/DBackendVersion='+version,
+                        '/DBackendNumericVersion='+numeric_version])
     elif args.candidate == 'windows-332-stable1':
         raise ValueError('Stable installer requires the matching public payload')
     command.append(str(ROOT/"package_windows_webview2/installer.iss"))

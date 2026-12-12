@@ -24,6 +24,7 @@ AppName=DLMS Desktop
 AppVerName=DLMS Desktop {#BackendVersion} ({#Release}) (unsigned)
 AppPublisher=DLMS project
 AppVersion={#BackendVersion}
+VersionInfoVersion={#BackendNumericVersion}
 #else
 AppName=DLMS Desktop WebView2 Candidate
 AppVerName=DLMS Desktop WebView2 Candidate {#Release}
