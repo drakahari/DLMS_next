@@ -1,6 +1,7 @@
 # DLMS 3.3.2 | Post-release experience audit
 
-**Product quality: 9.41/10 · Mature product: 9.07/10**  
+**Product quality: 9.41/10 · Mature product: 9.07/10**
+
 December 12, 2026 · Original and the shared learning application · Desktop evidence reported separately
 
 **Verdict: The learning workflow is ready for everyday use. The clearest problem is finding the right download.** Someone following the stable release links gets 3.3.2. Someone starting at the repository home page can reasonably choose an older build. The packaged Fedora walkthrough found no blocking failure, wrong grade or lost answer. That result is narrower than a guarantee about all nine packages.
