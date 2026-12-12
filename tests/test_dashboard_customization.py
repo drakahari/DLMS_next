@@ -26,6 +26,7 @@ def dashboard(tmp_path, monkeypatch):
         "CONFIG_FOLDER": tmp_path / "config", "DATA_FOLDER": tmp_path / "data",
         "QUIZ_FOLDER": tmp_path / "quizzes", "QUIZ_ASSET_FOLDER": tmp_path / "quiz_assets",
         "LOGO_FOLDER": tmp_path / "static/logos",
+        "CONTENT_PACK_FOLDER": tmp_path / "content_packs",
     }
     for name, path in paths.items():
         monkeypatch.setattr(dlms, name, str(path))

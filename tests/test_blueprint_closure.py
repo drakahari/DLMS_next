@@ -81,7 +81,7 @@ class BlueprintClosureTests(unittest.TestCase):
         "dlms.routes.admin_images.AdminImageRouteDependencies": 6,
         "dlms.routes.anki.AnkiRouteDependencies": 22,
         "dlms.routes.content_packs.ContentPackRouteDependencies": 20,
-        "dlms.routes.core.CoreRouteDependencies": 17,
+        "dlms.routes.core.CoreRouteDependencies": 18,
         "dlms.routes.exam_plans.ExamPlanDependencies": 4,
         "dlms.routes.certifications.CertificationDependencies": 5,
         "dlms.routes.review_marks.ReviewMarkDependencies": 6,
