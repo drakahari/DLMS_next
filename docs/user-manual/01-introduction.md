@@ -12,10 +12,10 @@ does not copy or synchronize datasets. Your Local quizzes, results and settings
 stay in the selected edition/profile's application-data directory unless you
 deliberately export or transfer them.
 
-This manual covers shared DLMS 3.3.0 workflows and identifies Desktop-specific
-steps where the host differs. Browser-based DLMS 3.3.0 is stable; Desktop is
-published separately as platform previews. See
-[Choose your DLMS](../choose-your-dlms.md) for downloads and qualification limits.
+This manual covers shared DLMS workflows and identifies Desktop-specific steps
+where the host differs. Original and Desktop are released separately. See
+[Choose your DLMS](../choose-your-dlms.md) for the current stable downloads and
+what was tested on each platform.
 Source corrections do not alter the Help bundled in an already published package;
 check your edition and build before comparing controls. Historical
 [manual coverage notes](UPDATE-COVERAGE-3.3.0.md) retain their original baseline.

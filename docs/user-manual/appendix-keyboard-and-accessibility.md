@@ -111,8 +111,9 @@ and the existing adapted Ethereal. The in-app Appearance Help draws the complete
 reference and light/dark classifications from the theme registry.
 
 Purple & Gold remains the default. Ethereal is optional and does not require
-Omarchy. Its release validation and outstanding accessibility checks are recorded
-in the [3.3.0 review checklist](../releases/3.3.0-RELEASE-CHECKLIST.md).
+Omarchy. The [3.3.0 review checklist](../releases/3.3.0-RELEASE-CHECKLIST.md)
+records historical theme checks, not current platform coverage. For current
+release notes, see [Choose your DLMS](../choose-your-dlms.md).
 
 Shared semantic styles keep text, controls, focus outlines, badges, notices,
 tables, and surfaces readable across these themes. Choose the theme that is
