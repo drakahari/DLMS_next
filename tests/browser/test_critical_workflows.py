@@ -15110,7 +15110,11 @@ def test_marked_http_paging_selection_and_full_download(browser_stack,browser_se
     first=browser.evaluate("[...document.querySelectorAll('[data-mark-id]:checked')].map(n=>n.dataset.markId)")
     # Rows precede the script that restores the saved cross-page selection.
     # Read the restored state only after the destination document has loaded.
-    browser.click('nav[aria-label="Marked question pages"] a');browser.wait_for_page_ready("document.querySelectorAll('[data-mark-id]').length===3")
+    # Eligibility replaces a status line above the rows and can move pagination
+    # while Firefox resolves the real pointer origin. Wait for the settled result.
+    browser.wait_for("document.getElementById('markEligibility').textContent.includes('Anki: 25 included · 0 excluded.')")
+    browser.click('nav[aria-label="Marked question pages"] a')
+    browser.wait_for_page_ready("document.querySelectorAll('[data-mark-id]').length===3")
     assert browser.evaluate("document.getElementById('markSelectionCount').textContent")=='25 questions selected across pages · 0 on this page.'
     browser.click('#selectPageMarks');browser.wait_for("document.getElementById('markEligibility').textContent.includes('Anki: 28 included · 0 excluded.')")
     second=browser.evaluate("[...document.querySelectorAll('[data-mark-id]:checked')].map(n=>n.dataset.markId)")
