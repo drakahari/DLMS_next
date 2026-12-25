@@ -49,3 +49,19 @@ Before changing a public download link or release note:
 4. Confirm each published artifact against its independent checksum and source
    record. Keep the existing download links until the coordinated set is
    qualified and available.
+
+### Direct managed Fedora Desktop upgrade
+
+Before approving a replacement, qualify a direct upgrade from Desktop 3.3.0
+(`linux-330-combined-20261019`) to the candidate with no intermediate update.
+Use a separate test installation of the managed one-folder package and a
+fresh synthetic Desktop Local profile. Keep the same package format, profile
+type, isolated launcher and data location throughout. Never open or copy a
+live profile. The AppImage and Original have separate upgrade paths.
+
+In 3.3.0, create a quiz, save a partial Study session and a scored Exam with
+a missed answer, and back up the test profile. Quit cleanly. Upgrade through
+the managed replacement workflow, launch, and verify the library, Study
+progress, score and original answer text. Save new progress, quit, and reopen
+through the same test launcher. Verify that both old and new work persist.
+Record the two build identities, hashes and reopen results with native QA.

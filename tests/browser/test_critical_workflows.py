@@ -1022,6 +1022,22 @@ def test_appearance_help_readability_reference_and_keyboard(browser_stack, theme
         assert browser.evaluate("document.querySelector('#appearanceTheme').value") == theme
 
 
+def _assert_study_history_navigation(browser):
+    # The missed-question shortcut is an additional destination. Check the
+    # ordered labels and URLs so a duplicate link cannot satisfy a count.
+    expected = [
+        ["Dashboard", "/"],
+        ["Exam History", "/history"],
+        ["Quiz Library", "/library"],
+        ["Review missed Study questions", "/quiz-composer/study-mistakes"],
+        ["Study Help", "/help/quizzes#study-history"],
+    ]
+    links = """[...document.querySelectorAll('[aria-label="History navigation"] a')]"""
+    browser.wait_for_page_ready(f"{links}.some(a => a.classList.contains('dlms-action-control'))")
+    assert browser.evaluate(f"{links}.map(a => [a.textContent.trim(), a.getAttribute('href')])") == expected
+    assert browser.evaluate(f"{links}.every(a => a.classList.contains('dlms-action-control'))")
+
+
 @pytest.mark.parametrize('theme', sorted(THEME_IDS))
 def test_manual_theme_rendered_states_and_generated_compatibility(browser_stack, theme, tmp_path):
     """All entries use real selectors, pages, answers, and narrow layouts."""
@@ -1135,7 +1151,7 @@ def test_manual_theme_rendered_states_and_generated_compatibility(browser_stack,
             if route == '/history':
                 browser.wait_for("document.querySelector('.history-quiz-cell strong')")
             if route == '/study-history':
-                browser.wait_for("document.querySelectorAll('[aria-label=\"History navigation\"] .dlms-action-control').length===4")
+                _assert_study_history_navigation(browser)
                 assert browser.evaluate("[...document.querySelectorAll('[aria-label=\"History navigation\"] a')].every(n=>n.getBoundingClientRect().height>=44 && n.querySelector('svg[aria-hidden=true][focusable=false]'))")
             if route.startswith('/exam-plans') or route == '/learning-profile':
                 browser.wait_for("document.querySelector('[data-action-controls] .dlms-action-control')")
@@ -15828,14 +15844,18 @@ def test_marked_http_real_actions_and_download(browser_stack,browser_server,coun
         assert len(lineage)==count and lineage<=source
 
 
-def _seed_marked_http_pages(browser_server):
+def _seed_marked_http_pages(browser_server, *, mixed=False):
     """Publish and mark only synthetic questions in the isolated server profile."""
-    script="""import app,json,hashlib,uuid
+    script="""import app,json,hashlib,uuid,sys
 from pathlib import Path
 client=app.app.test_client();client.get('/');headers={'X-CSRFToken':client.get_cookie('dlms_csrf_token').value}
 result=[]
 for title,count in [('Risk',26),('Governance',2)]:
  questions=[{'number':i+1,'type':'choice','question':title+' question '+str(i+1)+'?','choices':[{'label':'A','text':'Accountable owner','is_correct':True},{'label':'B','text':'Vendor','is_correct':False}]} for i in range(count)]
+ if sys.argv[1]=='mixed' and title=='Risk':
+  for i in range(5):
+   questions[i]={'number':i+1,'type':'matching','question':f'Match risk roles {i+1}',
+                 'pairs':[{'left':'Owner','right':'Accept risk'},{'left':'Auditor','right':'Assess controls'}]}
  qid,html=app._publish_quiz(title,questions,filename_prefix='marked_http')
  entry=next(e for e in app.load_registry() if e['id']==qid);_,name=app._quiz_artifact_names(entry);raw=Path(app.DATA_FOLDER,name).read_text()
  identity='\\0'.join(('quiz-recovery-v1','1',str(qid),'/data/'+name,str(entry.get('exam_minutes') or 90),raw))
@@ -15846,9 +15866,81 @@ for title,count in [('Risk',26),('Governance',2)]:
  result.append(dict(id=qid,html=html,title=title,count=count))
 print(json.dumps(result))
 """
-    seeded=subprocess.run([sys.executable,'-c',script],cwd=ROOT,env={**os.environ,'QUIZAPP_DATA_DIR':str(browser_server.data_root),'DLMS_NO_BROWSER':'1','PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=20)
+    seeded=subprocess.run([sys.executable,'-c',script,'mixed' if mixed else 'choice'],cwd=ROOT,env={**os.environ,'QUIZAPP_DATA_DIR':str(browser_server.data_root),'DLMS_NO_BROWSER':'1','PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=20)
     assert seeded.returncode==0,seeded.stdout+seeded.stderr
     return json.loads(seeded.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize("width,action", [
+    (1280, "pointer"), (360, "pointer"), (320, "mixed"), (360, "keyboard"),
+])
+def test_marked_paging_during_eligibility_preview(browser_stack, browser_server, width, action):
+    """The link a learner aims at must survive the asynchronous selection check."""
+    _seed_marked_http_pages(browser_server, mixed=action == "mixed")
+    b = browser_stack.browser
+    b.context = b.command("browsingContext.create", {"type": "tab"})["context"]
+    b.set_viewport(1280, 850)
+    b.navigate(_marked_http_base(browser_stack) + "/library")
+    b.activate()
+    b.wait_for_page_ready("""document.hasFocus() && document.querySelector('#dashboardSidebar a[href="/marked-questions"]')""")
+    b.click('#dashboardSidebar a[href="/marked-questions"]')
+    b.wait_for_page_ready("document.querySelectorAll('[data-mark-id]').length === 25")
+    b.set_viewport(width, 850)
+
+    # Hold only delivery of the real preview. The pointer must move before the
+    # response changes the page, and the click must use that original position.
+    b.evaluate("""(() => {
+        const send = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+            const response = await send(...args);
+            if (String(args[0]).endsWith('/review-marks/preview'))
+                await new Promise(resolve => { window.releasePreview = resolve; });
+            return response;
+        };
+        return true;
+    })()""")
+    b.click("#selectPageMarks")
+    b.wait_for("window.releasePreview && markEligibility.textContent.includes('Checking')")
+    link = 'nav[aria-label="Marked question pages"] a'
+    b.evaluate(f"window.nextLink = document.querySelector({json.dumps(link)}); nextLink.scrollIntoView({{block:'center'}}); true")
+    b.wait_for_pointer_target(link)
+    assert b.evaluate("nextLink.textContent") == "Next page"
+    if action == "keyboard":
+        b.evaluate("document.querySelectorAll('[data-unmark]')[24].focus(); true")
+        b.press_key("\ue004")  # Tab from the last question to the native page link.
+        assert b.evaluate("document.activeElement === nextLink && nextLink.matches(':focus-visible')")
+    else:
+        x, y = b.evaluate("""(() => {
+            const r = nextLink.getBoundingClientRect();
+            return [Math.floor(r.x + r.width / 2), Math.floor(r.y + r.height / 2)];
+        })()""")
+
+        def pointer(*actions):
+            b.command("input.performActions", {"context": b.context, "actions": [{
+                "type": "pointer", "id": "paging", "parameters": {"pointerType": "mouse"},
+                "actions": list(actions),
+            }]})
+
+        pointer({"type": "pointerMove", "origin": "viewport", "duration": 0, "x": x, "y": y})
+        assert b.evaluate(f"document.elementFromPoint({x}, {y}) === nextLink")
+
+    b.evaluate("releasePreview(); true")
+    if action == "mixed":
+        # Matching questions add an explanation for the Anki exclusion.
+        b.wait_for("markEligibility.querySelector('details') && !practiceMarks.disabled && exportMarks.disabled")
+    else:
+        b.wait_for("markEligibility.textContent.includes('Anki: 25 included · 0 excluded.')")
+    if action == "keyboard":
+        assert b.evaluate("document.activeElement === nextLink && nextLink.matches(':focus-visible')")
+        b.press_key("\ue007")
+    else:
+        # No element lookup or scrolling in the click. A moved link would hit
+        # the preceding question, exactly as in the original Firefox trace.
+        pointer({"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0})
+        b.command("input.releaseActions", {"context": b.context})
+    b.wait_for_page_ready("location.search === '?page=2' && document.querySelectorAll('[data-mark-id]').length === 3")
+    assert b.evaluate("""document.querySelector('nav[aria-label="Marked question pages"] span').textContent""") == "Page 2 of 2"
+    assert b.evaluate("markSelectionCount.textContent") == "25 questions selected across pages · 0 on this page."
 
 
 def test_marked_http_paging_selection_and_full_download(browser_stack,browser_server):
@@ -16491,8 +16583,8 @@ def test_dashboard_and_study_history_action_controls(browser_stack, theme):
     browser.evaluate('document.querySelector('+json.dumps(view)+').focus();true'); browser.press_key('\ue007')
     browser.wait_for('location.pathname==='+json.dumps(destination))
     with sqlite3.connect(browser_stack.data_root/'results.db') as conn: assert list(conn.iterdump())==before
-    browser.navigate(base+'/study-history'); browser.wait_for("document.querySelectorAll('[aria-label=\"History navigation\"] .dlms-action-control').length===4")
-    assert browser.evaluate("[...document.querySelectorAll('[aria-label=\"History navigation\"] a')].map(n=>[n.textContent,n.getAttribute('href')])") == [['Dashboard','/'],['Exam History','/history'],['Quiz Library','/library'],['Study Help','/help/quizzes#study-history']]
+    browser.navigate(base + "/study-history")
+    _assert_study_history_navigation(browser)
     assert not browser.evaluate("performance.getEntriesByType('resource').some(e=>e.name.includes('/study-history/session/'))")
     for width in (1440,390,320):
         browser.set_viewport(width,1000)

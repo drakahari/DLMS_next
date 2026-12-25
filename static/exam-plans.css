@@ -34,3 +34,8 @@
 #markedQuestions .plan-links button { width: auto; min-height: 44px; margin: 0; box-shadow: none; }
 #markedQuestions #practiceMarks { font-weight: 700; border: 2px solid var(--theme-accent); }
 #markedQuestions .marked-question .plan-links { margin-block: .5rem; }
+
+/* Reserve the two eligibility totals while the server checks a selection.
+   A late response must not move the page link out from under the pointer. */
+#markEligibility { display: flow-root; line-height: 1.6; min-block-size: 3.2em; }
+#markEligibility > p { margin-block: 0; }
