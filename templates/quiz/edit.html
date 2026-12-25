@@ -83,6 +83,17 @@
         {% endwith %}
 
         {% if readiness and not readiness.ready %}<section class="portable-bundle-error" aria-label="Content needs review"><strong>Needs review before graded Study or Exam.</strong><p>Portable export preserves this content. Edit only the details you intend to correct; saved history is retained.</p><details><summary>Question issues ({{ readiness.issues|length }})</summary><ul>{% for issue in readiness.issues %}<li>{% if issue.position %}Question {{ issue.position }}: {% endif %}{{ issue.reason }}</li>{% endfor %}</ul></details></section>{% endif %}
+        {% if play_url %}
+        <section class="dashboard-panel build-section" aria-label="Start this quiz">
+            <h2>Ready to practice?</h2>
+            <p>Start the saved version, or stay here to edit. Save any changes before starting.</p>
+            <div class="mixed-builder-bulk-actions">
+                <a class="library-primary-action" href="{{ play_url }}" data-dlms-quick-start="study">Start Study</a>
+                <a class="library-secondary-action" href="{{ play_url }}" data-dlms-quick-start="exam">Start Exam</a>
+                <a class="library-secondary-action" href="#edit-quiz-form">Edit questions</a>
+            </div>
+        </section>
+        {% endif %}
         <form id="edit-quiz-form"
               class="build-workspace"
               method="POST"
@@ -360,5 +371,6 @@ if (shutdownBtn) {
 </script>
 
 <script src="/static/nav-normalize.js"></script>
+<script src="/static/quiz-quick-start.js" defer></script>
 </body>
 </html>

@@ -96,12 +96,15 @@
             return section;
         }
         const anchor = data.anchor;
+        const optionalNext = data.state === "changed" ? data.optional_next : null;
         const shared = anchor && continuationFor({quiz_id: anchor.quiz_id, quiz_url: anchor.url});
         const messages = {
             empty: "Save a Study answer in a regular quiz to start a sequence.",
             unfinished: "Finish your current regular review before moving to the next quiz.",
             incomplete_saves: "Your current review needs attention before the sequence can continue. Check its saves in Study History.",
-            changed: "Your regular quiz has changed. Finish a new review of the current content before continuing.",
+            changed: optionalNext?.quiz_url
+                ? "Your regular quiz has changed. Your earlier review is saved; the updated quiz still needs review."
+                : "Your regular quiz has changed. Finish a new review of the current content before continuing.",
             unavailable: "Your last regular quiz is unavailable. Choose a quiz to start another sequence.",
             hidden: "Your regular quiz or folder is hidden in Quiz Library. Choose a quiz or change its visibility there.",
             excluded: "This folder is excluded by Learning Scope. The sequence will not select work outside your included material.",
@@ -132,13 +135,19 @@
                 open.className = "dashboard-sequence-link";
                 section.append(open);
             }
+            // This is only a navigation link. The primary action still opens
+            // the current version for a fresh review.
+            if (optionalNext?.quiz_url) {
+                quizDetails(optionalNext, section);
+                section.append(link("Continue to next quiz", optionalNext.quiz_url));
+            }
             if (data.state === "incomplete_saves") section.append(link("Check Study History", "/study-history"));
             if (["excluded", "next_excluded"].includes(data.state)) section.append(link("Manage Learning Scope", "/learning-scope"));
             if (!["unfinished", "incomplete_saves", "changed"].includes(data.state)) section.append(link("Choose another quiz", "/library"));
         }
         const details = element("details", null, "dashboard-activity-context");
         details.append(element("summary", "About the quiz sequence"));
-        details.append(element("p", "Uses the saved quiz order in this folder’s Quiz Library. Change the order with drag-and-drop or Up and Down. Generated focused practice is left out; reviewed quizzes are not skipped. Only a saved Finish Review for the current regular quiz content advances the sequence. Opening a quiz earns no review credit."));
+        details.append(element("p", "Uses the saved quiz order in this folder’s Quiz Library. Change the order with drag-and-drop or Up and Down. Generated focused practice is left out; reviewed quizzes are not skipped. Only a saved Finish Review for the current regular quiz content advances the sequence. After a completed review, you may open the next eligible quiz even if the earlier quiz has been updated. Opening a quiz earns no review credit."));
         if (anchor) details.append(timeLabel("Anchor’s last response saved", anchor.saved_at));
         section.append(details);
         return section;

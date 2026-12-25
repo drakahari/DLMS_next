@@ -3,13 +3,15 @@ from contextlib import closing
 import copy
 import json
 from pathlib import Path
+
+import pytest
 from unittest import mock
 import unittest
 
 from tests import test_study_sessions as foundation
 from tests import test_generated_practice_lifecycle as lifecycle
 from tests.csrf_test_utils import csrf_headers
-from dlms.rendering.quiz_artifacts import equivalent_quiz_json_bytes
+from dlms.rendering.quiz_artifacts import equivalent_quiz_json_bytes, same_playable_quiz_json
 
 dlms = foundation.dlms
 
@@ -309,3 +311,28 @@ class RebuildCurrentIdentityTests(unittest.TestCase):
             raise
         with self.assertRaisesRegex(ValueError, 'not a regular file'):
             equivalent_quiz_json_bytes(path, canonical)
+
+
+
+@pytest.mark.parametrize(("original", "staged", "unchanged"), [
+    (b'[{"type":"choice","answers":[1,2]}]', b'[{"answers":[1,2], "type":"choice"}]', True),
+    (b'[{"answers":[1,2]}]', b'[{"answers":[2,1]}]', False),
+    (b'[{"correct":true}]', b'[{"correct":1}]', False),
+    (b'[{"value":1}]', b'[{"value":1.0}]', False),
+    (b'[{"correct":["A"],"question":"Before"}]', b'[{"correct":["A"],"question":"After"}]', False),
+    (b'[{"correct":["A"]}]', b'[{"correct":["B"]}]', False),
+    (b'[{"value":1,"value":2}]', b'[{"value":2}]', False),
+    (b'[{"value":NaN}]', b'[{"value":NaN}]', False),
+    (b'[{"value":null}]', b'[{}]', False),
+    (b'{"value":1}', b'{"value":1}', False),
+    (b'not JSON', b'not JSON', False),
+])
+def test_quiz_editor_compares_full_json_with_only_serialization_ignored(
+    tmp_path, original, staged, unchanged
+):
+    """Presentation equality never aliases types, omitted fields or ordered arrays."""
+    current = tmp_path / "old.json"
+    current.write_bytes(original)
+    candidate = tmp_path / "new.json"
+    candidate.write_bytes(staged)
+    assert same_playable_quiz_json(current, candidate) is unchanged

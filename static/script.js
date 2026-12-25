@@ -533,7 +533,22 @@ function loadQuizRecoveryRuntime() {
     });
 }
 
+function takeQuickStartIntent() {
+    // Consume the same-tab gesture once, and don't let stale or pasted quiz URLs start sessions.
+    try {
+        const entry = sessionStorage.getItem("dlms.quick-start");
+        sessionStorage.removeItem("dlms.quick-start");
+        const intent = JSON.parse(entry);
+        const age = Date.now() - intent?.at;
+        if (intent?.path === location.pathname && ["study", "exam"].includes(intent.mode)
+            && age >= 0 && age < 30000) return intent.mode;
+    } catch (_error) { /* Leave the mode picker available. */ }
+    return null;
+}
+
 async function loadQuiz() {
+    const quickStart = takeQuickStartIntent();
+    let freshStartVerified = false;
     setQuizModeButtonsEnabled(false);
     try {
         const file = (typeof QUIZ_FILE !== "undefined") ? QUIZ_FILE : "quiz.json";
@@ -570,7 +585,10 @@ async function loadQuiz() {
                 ? await recovery.reconcileCompletedStudy({quizId: window.QUIZ_ID, limit: 1}) : new Set();
             if (completedStudy.size) showQuizRecoveryNotice("This Study review is already finished. Select Study Mode to start a new review.");
             let savedStudy = null;
-            try { savedStudy = await loadDurableStudy(); } catch (error) { showQuizRecoveryNotice(error.message); }
+            try {
+                savedStudy = await loadDurableStudy();
+                freshStartVerified = durableStudySupported && !savedStudy;
+            } catch (error) { showQuizRecoveryNotice(error.message); }
             quizRecoveryController = recovery.createController({
                 quizId: window.QUIZ_ID,
                 quizFile: file,
@@ -599,6 +617,10 @@ async function loadQuiz() {
             if (await desktopRecoveryEnabled() && (desktopRecoveryPending > 0 || desktopRecoveryWarnings.length > 0)) {
                 setQuizModeButtonsEnabled(false);
                 showQuizRecoveryNotice(`${desktopRecoveryPending} accepted Desktop action(s) still need reconciliation. ${desktopRecoveryWarnings.length} recovery warning(s) need inspection. Reopen this profile or inspect its recovery evidence before starting new work.`);
+            } else if (quickStart && freshStartVerified && quizRecoveryReady
+                       && !quizRecoveryController.savedSessionSummary) {
+                // A direct link is a convenience, not permission to replace browser or server recovery.
+                await startQuiz(quickStart === "exam", {preserveExisting: true});
             }
         } catch (error) {
             setQuizModeButtonsEnabled(false);
@@ -2065,7 +2087,7 @@ async function restoreQuizRecoveryState(record) {
 /* =====================================================
    START QUIZ (Study or Exam)
 ===================================================== */
-async function startQuiz(isExam) {
+async function startQuiz(isExam, {preserveExisting = false} = {}) {
     if (paused || !quiz.length) return;
     // Loading verifies readiness before enabling mode controls. Durable claims
     // and every save independently recheck the current server assessment.
@@ -2117,7 +2139,7 @@ async function startQuiz(isExam) {
     }
     examStartTime = new Date().toISOString();
     renderQuestion();
-    if (quizRecoveryReady) quizRecoveryController.claimNew();
+    if (quizRecoveryReady) quizRecoveryController.claimNew({preserveExisting});
 }
 
 

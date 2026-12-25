@@ -114,7 +114,9 @@ def pool(cur, selected_scope, opts):
             return
         qid = source['id']
         matched.add(qid)
+        # Folder is presentation only; eligibility and the pool fingerprint still use source identity.
         label = dict(question_id=qid, quiz_id=source['quiz_id'], title=entries[source['quiz_id']]['title'],
+                     folder=entries[source['quiz_id']]['folder'],
                      number=source['question_number'], question=source['question_text'])
         reason = ''
         try:

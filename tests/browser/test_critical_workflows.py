@@ -14155,6 +14155,70 @@ def _open_dashboard_layout_from_settings(browser):
     browser.wait_for("location.pathname==='/settings/layout'")
 
 
+@pytest.mark.parametrize("edit", ["unchanged", "title", "prompt", "answer"])
+def test_dashboard_study_sequence_after_quiz_editor_save(browser_stack, edit):
+    """Only a changed playable revision should block the next regular quiz."""
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id = browser_stack.metadata["critical_id"]
+    quiz_html = browser_stack.metadata["critical_html"]
+    next_html = browser_stack.metadata["companion_html"]
+    artifact = browser_stack.data_root / "data" / Path(quiz_html).with_suffix(".json").name
+    # Freshly published and regenerated artifacts can key the same objects
+    # differently. Prove this save preserves the actual active fingerprint.
+    original = json.dumps(json.loads(artifact.read_bytes()), sort_keys=True).encode("utf-8")
+    artifact.write_bytes(original)
+
+    browser.navigate(base + "/quizzes/" + quiz_html)
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null")
+    for position, choice in enumerate((0, 1)):
+        browser.click(f'#choices .choice[data-index="{choice}"]')
+        browser.wait_for("studyLearningEventSaves.size === 0")
+        if position == 0:
+            browser.click("#nextBtn")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("durableStudySession.completed_at !== null")
+
+    # Verify the same folder has an available next quiz before editing.
+    next_link = "#recentActivity .dashboard-sequence-link"
+    browser.navigate(base + "/")
+    browser.wait_for(f"document.querySelector({json.dumps(next_link)})?.textContent === 'Open next quiz'")
+
+    browser.navigate(base + f"/edit_quiz/{quiz_id}")
+    browser.wait_for("document.querySelector('[name=quiz_title]') && window.dlmsCsrfToken")
+    if edit == "title":
+        browser.evaluate("document.querySelector('[name=quiz_title]').value='Renamed browser quiz';true")
+    elif edit == "prompt":
+        browser.evaluate("document.querySelector('.question-text').value='New first question?';true")
+    elif edit == "answer":
+        browser.evaluate("""(() => {
+            const [first, second] = document.querySelectorAll('input[name^=correct_]');
+            first.checked = false; second.checked = true; return true;
+        })()""")
+    browser.evaluate("window.continuityEditDocument = true")
+    browser.click("#edit-quiz-form .build-primary-button")
+    browser.wait_for_page_ready("!window.continuityEditDocument && location.pathname.startsWith('/edit_quiz/')")
+    assert "could not be saved" not in browser.evaluate("document.body.innerText")
+    browser.navigate(base + "/")
+    browser.wait_for("document.getElementById('recentActivity')?.getAttribute('aria-busy') === 'false'")
+    if edit in {"unchanged", "title"}:
+        browser.wait_for(f"document.querySelector({json.dumps(next_link)})?.textContent === 'Open next quiz'")
+        assert browser.evaluate(f"document.querySelector({json.dumps(next_link)}).getAttribute('href')") == "/quizzes/" + next_html
+        assert artifact.read_bytes() == original
+        if edit == "title":
+            browser.navigate(base + "/quizzes/" + quiz_html)
+            _wait_for_quiz_mode_controls(browser)
+            assert browser.evaluate("document.title === 'Renamed browser quiz'")
+    else:
+        assert not browser.evaluate(f"document.querySelector({json.dumps(next_link)})?.textContent === 'Open next quiz'")
+        assert browser.evaluate("document.getElementById('recentActivity').innerText.includes('quiz has changed')")
+        assert artifact.read_bytes() != original
+        # Historical completion remains saved even when the current revision differs.
+        browser.navigate(base + "/study-history")
+        assert browser.evaluate("document.body.innerText.includes('Finished · 2 / 2 reviewed')")
+
+
 def test_dashboard_activity_consolidation_order_identity_and_error(browser_stack):
     """Sequence uses its own completion DTO and works in either load order."""
     browser, base = browser_stack.browser, browser_stack.base_url
@@ -14452,6 +14516,50 @@ def test_dashboard_card_customization_and_all_hidden_requests(browser_stack, the
     screenshot = browser.command("browsingContext.captureScreenshot", {"context": browser.context, "origin": "viewport"})
     (tmp_path / f"dashboard-activity-{theme}.png").write_bytes(base64.b64decode(screenshot["data"]))
     assert browser.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_dashboard_genuine_edit_offers_optional_next_without_new_credit(browser_stack):
+    """Review is due for the changed quiz even after opening its successor."""
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id = browser_stack.metadata["critical_id"]
+    quiz_html = browser_stack.metadata["critical_html"]
+    next_html = browser_stack.metadata["companion_html"]
+    browser.navigate(base + "/quizzes/" + quiz_html)
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null")
+    for position, choice in enumerate((0, 1)):
+        browser.click(f'#choices .choice[data-index="{choice}"]')
+        browser.wait_for("studyLearningEventSaves.size === 0")
+        if position == 0:
+            browser.click("#nextBtn")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("durableStudySession.completed_at !== null")
+
+    browser.navigate(base + f"/edit_quiz/{quiz_id}")
+    browser.wait_for("document.querySelector('.question-text') && window.dlmsCsrfToken")
+    browser.evaluate("""document.querySelector('.question-text').value='A substantively revised question?';
+        window.beforeSequenceEdit = true; true""")
+    browser.click("#edit-quiz-form .build-primary-button")
+    browser.wait_for_page_ready("!window.beforeSequenceEdit && location.pathname.startsWith('/edit_quiz/')")
+    assert "could not be saved" not in browser.evaluate("document.body.innerText")
+
+    browser.navigate(base + "/")
+    section = "#recentActivity .dashboard-quiz-sequence"
+    next_url = "/quizzes/" + next_html
+    selector = section + " a[href=" + json.dumps(next_url) + "]"
+    browser.wait_for("document.querySelector(" + json.dumps(selector) + ")?.textContent === 'Continue to next quiz'")
+    assert browser.evaluate("document.querySelector(" + json.dumps(section) + ").textContent.includes('updated quiz still needs review')")
+    browser.wait_for("document.querySelector('#regularStudyContinuity')?.textContent.includes('previous coverage is historical')")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        before = list(conn.iterdump())
+    browser.click(selector)
+    browser.wait_for("quizRecoveryReady && location.pathname === " + json.dumps(next_url))
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        assert list(conn.iterdump()) == before
+
+    browser.navigate(base + "/study-history")
+    assert browser.evaluate("document.body.innerText.includes('Finished · 2 / 2 reviewed')")
 
 
 def test_dashboard_activity_saved_responses_exam_and_retry(browser_stack):
@@ -18954,6 +19062,40 @@ def test_attempt_missed_selected_apkg_content_and_repeat(browser_stack, browser_
     previous=set(browser_server.work_root.glob('firefox-session-*/downloads/*.apkg'))
     b.click('button[onclick="exportMissedAnkiApkg()"]');second,again=downloaded(previous)
     assert first!=second and again==notes
+
+
+def test_closed_narrow_sidebar_does_not_intercept_tab_focus(browser_stack):
+    """A fresh visit must not tab through links off-screen in a closed drawer."""
+    browser = browser_stack.browser
+    base = browser_stack.base_url
+    browser.context = browser.command('browsingContext.create', {'type': 'tab'})['context']
+    browser.activate()
+    browser.set_viewport(760, 620)
+    for path in ('/', '/upload', '/history', '/settings'):
+        browser.navigate(base + path)
+        browser.wait_for("document.hasFocus() && document.querySelector('#dashboardSidebar a')")
+        browser.press_key('\ue004')
+        assert browser.evaluate("document.activeElement.matches('.dashboard-menu-button')"), path
+        browser.press_key('\ue007')
+        browser.wait_for("""(() => {
+            const sidebar = document.querySelector('#dashboardSidebar');
+            return sidebar.getBoundingClientRect().left >= 0 && sidebar.contains(document.activeElement);
+        })()""")
+        first = browser.evaluate("document.activeElement.getAttribute('href')")
+        browser.press_key('\ue004')
+        assert browser.evaluate("document.activeElement.closest('#dashboardSidebar') !== null"), path
+        assert browser.evaluate("document.activeElement.getAttribute('href')") != first, path
+        browser.press_key('\ue00c')
+        browser.wait_for("document.activeElement.matches('.dashboard-menu-button[aria-expanded=false]')")
+        browser.press_key('\ue004')
+        assert browser.evaluate("document.activeElement.closest('#dashboardSidebar') === null"), path
+
+    # Crossing the breakpoint restores the regular sidebar tab order.
+    browser.set_viewport(821, 620)
+    browser.navigate(base + '/')
+    browser.wait_for("document.hasFocus() && document.querySelector('#dashboardSidebar a')")
+    browser.press_key('\ue004')
+    assert browser.evaluate("""document.activeElement.matches('#dashboardSidebar a[href="/"]')""")
 
 
 def test_bundle_sidebar_narrow_keyboard_and_wide_selection(browser_stack):

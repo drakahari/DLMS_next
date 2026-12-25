@@ -18,6 +18,10 @@ _PDF_ANSWER_LABEL_LIST = (
     r"[A-Z](?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)[A-Z])*"
 )
 
+# Treat A. and A) as explicit option labels only when followed by choice text.
+_PDF_CHOICE_LINE = re.compile(r"^([A-Z])[.)]\s+(.+)$", re.ASCII)
+_PDF_SHORT_ANSWER_LINE = re.compile(r"^Answer\s*:\s*([A-Z])\s*$", re.I | re.ASCII)
+
 
 class PDFResourceLimitError(ValueError):
     pass
@@ -353,6 +357,42 @@ def _pdf_extract_pages(
         pages.append(page_record)
     return pages
 
+def _pdf_question_answer_markers(lines):
+    """Find answer declarations without mistaking ordinary 'Answer:' prose for a key."""
+    markers = []
+    expected = ord("A")
+    for index, line in enumerate(lines):
+        explicit = _pdf_match_correct_answer_line(line)
+        # The short form requires an exact letter and a preceding A/B choice run.
+        # Requiring the run protects instructional prose and non-question sources.
+        shorthand = _PDF_SHORT_ANSWER_LINE.fullmatch(line) if expected >= ord("C") else None
+        if shorthand and not markers:
+            # An apparent key inside an option is really content if the very next
+            # structural line still extends the ordered choice run.
+            for later in lines[index + 1:]:
+                if _PDF_SHORT_ANSWER_LINE.fullmatch(later) or _pdf_match_correct_answer_line(later):
+                    break
+                following_choice = _PDF_CHOICE_LINE.match(later)
+                if following_choice:
+                    if ord(following_choice.group(1)) == expected:
+                        shorthand = None
+                    break
+        if explicit is not None:
+            markers.append((index, explicit))
+        elif shorthand:
+            markers.append((index, {
+                "labels": [shorthand.group(1).upper()],
+                "declared_answer_text": "",
+                "valid": True,
+                "issues": [],
+            }))
+        if not markers:
+            choice = _PDF_CHOICE_LINE.match(line)
+            if choice and ord(choice.group(1)) == expected:
+                expected += 1
+    return markers
+
+
 def _pdf_suppress_repeated_margins(pages):
     """
     Suppress likely repeated headers/footers/watermarks before semantic parsing.
@@ -372,11 +412,12 @@ def _pdf_suppress_repeated_margins(pages):
     def _is_structural(line):
         return bool(
             re.match(
-                r"^(?:question\s*#?\s*\d+|[A-Z]\.\s+|why\s+the\s+other\s+options)",
+                r"^(?:question\s*#?\s*\d+|[A-Z][.)]\s+|why\s+the\s+other\s+options)",
                 line,
                 re.I,
             )
             or _pdf_match_correct_answer_line(line) is not None
+            or _PDF_SHORT_ANSWER_LINE.fullmatch(line) is not None
         )
 
     for page in pages:
@@ -472,7 +513,7 @@ def _pdf_join_wrapped(lines):
         return ""
     out = ""
     structural = re.compile(
-        r"^(?:Question\s*#?\s*\d+|[A-Z]\.\s+|Why The Other Options Are Incorrect)",
+        r"^(?:Question\s*#?\s*\d+|[A-Z][.)]\s+|Why The Other Options Are Incorrect)",
         re.I,
     )
     for raw in lines:
@@ -496,24 +537,22 @@ def _pdf_parse_question_chunk(number, records):
     if not lines:
         return None
 
-    answer_idx = None
-    answer_match = None
-    for i, line in enumerate(lines):
-        m = _pdf_match_correct_answer_line(line)
-        if m:
-            answer_idx = i
-            answer_match = m
-            break
+    markers = _pdf_question_answer_markers(lines)
+    answer_idx, answer_match = markers[0] if markers else (None, None)
+    # Even a valid first key cannot settle an additional contradictory or malformed declaration.
+    # Withhold all guessed selections and require a person to choose and confirm the key.
+    repeated_answer_marker = len(markers) > 1
 
     choice_scan_end = answer_idx if answer_idx is not None else len(lines)
     choice_starts = []
     for i in range(choice_scan_end):
-        m = re.match(r"^([A-Z])\.\s+(.+)$", lines[i])
+        m = _PDF_CHOICE_LINE.match(lines[i])
         if m:
             choice_starts.append((i, m.group(1).upper(), m.group(2).strip()))
 
     # Keep a contiguous A/B/C... option run. Explanatory A./B. lines occur after the answer marker.
     choices = []
+    run = []
     if choice_starts:
         run = [choice_starts[0]]
         for item in choice_starts[1:]:
@@ -531,14 +570,14 @@ def _pdf_parse_question_chunk(number, records):
                 text = _pdf_join_wrapped([first_text] + extra)
                 choices.append({"label": label, "text": text})
 
-    first_choice_index = choice_starts[0][0] if choices else choice_scan_end
+    first_choice_index = run[0][0] if choices else choice_scan_end
     stem_lines = lines[:first_choice_index]
     question_text = _pdf_join_wrapped(stem_lines)
     is_fill_in = any(_pdf_is_fill_in_marker(line) for line in stem_lines)
 
     parsed_correct_answers = (
         list(answer_match.get("labels") or [])
-        if answer_match and answer_match.get("valid")
+        if answer_match and answer_match.get("valid") and not repeated_answer_marker
         else []
     )
     correct_label = (
@@ -588,7 +627,12 @@ def _pdf_parse_question_chunk(number, records):
     explanation = ""
     feedback = {}
     if answer_idx is not None:
-        after = lines[answer_idx + 1 + answer_continuation_count:]
+        conflicting_indices = {index for index, _ in markers[1:]}
+        after = [
+            line for index, line in enumerate(lines)
+            if index >= answer_idx + 1 + answer_continuation_count
+            and index not in conflicting_indices
+        ]
         why_idx = next(
             (i for i, line in enumerate(after) if re.match(r"^Why The Other Options Are Incorrect", line, re.I)),
             None,
@@ -613,6 +657,15 @@ def _pdf_parse_question_chunk(number, records):
             feedback[current] = _pdf_join_wrapped(buffer)
 
     issues = list(answer_match.get("issues") or []) if answer_match else []
+    if repeated_answer_marker:
+        # Keep bounded source evidence visible in the review warning, not in teaching feedback.
+        shown = "; ".join(lines[index][:160] for index, _ in markers[:4])
+        if len(markers) > 4:
+            shown += f"; plus {len(markers) - 4} more"
+        issues.append(
+            f"Multiple correct-answer declarations were found ({shown}). "
+            "Resolve them against the source and confirm the complete correct-answer set."
+        )
     status = "complete"
     labels = {c["label"] for c in choices}
     invalid_correct_answers = [
@@ -650,7 +703,7 @@ def _pdf_parse_question_chunk(number, records):
             + ", ".join(invalid_correct_answers)
             + " do not match the detected choices; review required."
         )
-    elif not correct_answers:
+    elif not correct_answers and not repeated_answer_marker:
         if not any("malformed or ambiguous" in issue for issue in issues):
             issues.append("A usable correct-answer list was not detected.")
     if is_fill_in:
@@ -751,6 +804,9 @@ def _pdf_parse_question_chunk(number, records):
         "issues": issues,
         "keep": True,
     }
+    if repeated_answer_marker:
+        result["correctness_confirmation_required"] = True
+        result["correctness_confirmed"] = False
     if is_fill_in:
         result["source_question_type"] = "fill_in"
     return result
@@ -1193,7 +1249,7 @@ def _pdf_question_chunk_structure(records):
     lines = [_pdf_clean_line(r.get("text")) for r in records if _pdf_clean_line(r.get("text"))]
     labels = []
     for line in lines:
-        m = re.match(r"^([A-Z])\.\s+.+$", line)
+        m = _PDF_CHOICE_LINE.match(line)
         if m:
             labels.append(m.group(1).upper())
     contiguous = 0
@@ -1206,12 +1262,11 @@ def _pdf_question_chunk_structure(records):
                 contiguous = max(contiguous, run)
             else:
                 run = 1
-    answer_marker = any(
-        _pdf_match_correct_answer_line(line) is not None for line in lines
-    )
+    answer_marker = bool(_pdf_question_answer_markers(lines))
     fill_in_marker = any(_pdf_is_fill_in_marker(line) for line in lines)
     return {
         "choice_run": contiguous,
+        "first_choice_label": labels[0] if labels else None,
         "answer_marker": answer_marker,
         "fill_in_marker": fill_in_marker,
     }
@@ -1228,6 +1283,21 @@ def _pdf_validated_question_starts(
             raw_starts.append((idx, match))
     raw_starts = _pdf_filter_trusted_extended_starts(raw_starts)
 
+    # Numbered prompts without keys need substantially stronger evidence than prose
+    # numbering: an entire sequential run of actual questions with A/B/C choices.
+    keyless_numbered = len(raw_starts) >= 2 and all(
+        match.get("kind") == "numbered" and match["inline_stem"].endswith("?")
+        and (pos == 0 or match["number"] == raw_starts[pos - 1][1]["number"] + 1)
+        for pos, (_, match) in enumerate(raw_starts)
+    )
+    if keyless_numbered:
+        for pos, (start_idx, _match) in enumerate(raw_starts):
+            end_idx = raw_starts[pos + 1][0] if pos + 1 < len(raw_starts) else len(stream)
+            evidence = question_chunk_structure(stream[start_idx + 1:end_idx])
+            if evidence.get("first_choice_label") != "A" or evidence["choice_run"] < 3:
+                keyless_numbered = False
+                break
+
     starts = []
     for pos, (start_idx, match) in enumerate(raw_starts):
         end_idx = raw_starts[pos + 1][0] if pos + 1 < len(raw_starts) else len(stream)
@@ -1242,7 +1312,7 @@ def _pdf_validated_question_starts(
                 if not prior_structure["answer_marker"]:
                     continue
             evidence = question_chunk_structure(stream[start_idx + 1:end_idx])
-            if evidence["choice_run"] < 2 or not evidence["answer_marker"]:
+            if evidence["choice_run"] < 2 or not (evidence["answer_marker"] or keyless_numbered):
                 continue
         starts.append((start_idx, match))
     return starts
@@ -1255,7 +1325,7 @@ def _pdf_no_answer_question_bank_evidence(
     headings = [
         item
         for item in starts
-        if item[1].get("kind") in {"heading", "extended_heading"}
+        if item[1].get("kind") in {"heading", "extended_heading", "numbered"}
     ]
     sequential = len(headings) >= 2 and all(
         current[1]["number"] == previous[1]["number"] + 1
@@ -1297,7 +1367,7 @@ def _pdf_page_looks_like_final_matter(records):
         return False
     if any(_pdf_question_start_match(line) for line in lines):
         return False
-    if any(re.match(r"^[A-Z]\.\s+.+$", line) for line in lines):
+    if any(re.match(r"^[A-Z][.)]\s+.+$", line) for line in lines):
         return False
     if any(_pdf_match_correct_answer_line(line) is not None for line in lines):
         return False
@@ -1466,6 +1536,13 @@ def _pdf_detect_document_type(pages, question_result=None, glossary_result=None)
     answer_markers = sum(
         1 for r in stream if _pdf_match_correct_answer_line(r["text"]) is not None
     )
+    if not answer_markers:
+        answer_markers = sum(
+            _pdf_question_chunk_structure(
+                stream[start_idx + 1:starts[pos + 1][0] if pos + 1 < len(starts) else len(stream)]
+            )["answer_marker"]
+            for pos, (start_idx, _) in enumerate(starts)
+        )
     q_detected = int((question_result.get("summary") or {}).get("detected") or 0)
     g_detected = int((glossary_result.get("summary") or {}).get("detected") or 0)
 

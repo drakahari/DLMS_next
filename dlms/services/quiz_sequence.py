@@ -15,7 +15,7 @@ def quiz_sequence(cur, registry, *, configured_folders, hidden_folders, scope,
     """
     anchor = regular_continuity(cur, registry, data_folder=data_folder,
                                 quiz_folder=quiz_folder, artifact_names=artifact_names)
-    result = {"state": "empty", "anchor": anchor, "next": None, "folder": None}
+    result = {"state": "empty", "anchor": anchor, "next": None, "optional_next": None, "folder": None}
     if not anchor:
         return result
     entries = {entry.get("id"): entry for entry in registry}
@@ -30,9 +30,13 @@ def quiz_sequence(cur, registry, *, configured_folders, hidden_folders, scope,
         return {**result, "state": "hidden"}
     if scope is not None and folder_key in scope.excluded_folder_keys:
         return {**result, "state": "excluded"}
-    if not anchor["unchanged"]:
+    changed = not anchor["unchanged"]
+    incomplete = not anchor["sequence_complete"] or anchor["coverage_incomplete"]
+    # Changed content never becomes current completion. Only a fully saved
+    # earlier Finish Review can offer optional navigation to the next quiz.
+    if changed and (incomplete or not anchor["completed_at"]):
         return {**result, "state": "changed"}
-    if not anchor["sequence_complete"] or anchor["coverage_incomplete"]:
+    if incomplete:
         return {**result, "state": "incomplete_saves"}
     if not anchor["completed_at"]:
         return {**result, "state": "unfinished"}
@@ -57,17 +61,24 @@ def quiz_sequence(cur, registry, *, configured_folders, hidden_folders, scope,
             continue
         target = dict(context(candidate.get("id"), quiz["title"] if quiz else None))
         target["folder"] = folder
-        result["next"] = target
+        blocked = None
         if candidate.get("hidden"):
-            return {**result, "state": "next_hidden"}
-        if scope is not None and identity.key(candidate.get("folder")) in scope.excluded_folder_keys:
-            return {**result, "state": "next_excluded"}
-        if not target["quiz_url"]:
-            return {**result, "state": "next_unavailable"}
-        if not cur.execute("SELECT 1 FROM questions WHERE quiz_id = ? LIMIT 1", (quiz["id"],)).fetchone():
+            blocked = "next_hidden"
+        elif scope is not None and identity.key(candidate.get("folder")) in scope.excluded_folder_keys:
+            blocked = "next_excluded"
+        elif not quiz or not target["quiz_url"]:
+            blocked = "next_unavailable"
+        elif not cur.execute("SELECT 1 FROM questions WHERE quiz_id = ? LIMIT 1", (quiz["id"],)).fetchone():
             target["quiz_url"] = None
             target["availability"] = "Quiz has no current questions"
-            return {**result, "state": "next_unavailable"}
+            blocked = "next_unavailable"
+        if changed:
+            # The same gates apply to both actions. Never bypass a blocked
+            # next quiz or let this link stand in for a new Finish Review.
+            return {**result, "state": "changed", "optional_next": None if blocked else target}
+        result["next"] = target
+        if blocked:
+            return {**result, "state": blocked}
         row = cur.execute("""SELECT * FROM study_sessions
             WHERE quiz_id = ? AND purpose = 'regular' AND last_activity_at IS NOT NULL
             ORDER BY last_activity_at DESC, rowid DESC LIMIT 1""", (quiz["id"],)).fetchone()
@@ -93,4 +104,4 @@ def quiz_sequence(cur, registry, *, configured_folders, hidden_folders, scope,
             else:
                 target["review_status"] = "Tracked review unfinished"
         return {**result, "state": "next"}
-    return {**result, "state": "end"}
+    return {**result, "state": "changed" if changed else "end"}

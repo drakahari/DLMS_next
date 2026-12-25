@@ -2521,12 +2521,15 @@ body.dashboard-home {
         bottom: 0;
         width: min(310px, 88vw);
         min-height: 100vh;
+        /* Moving the drawer offscreen alone leaves its controls in the Tab order. */
+        visibility: hidden;
         transform: translateX(-105%);
         transition: transform .20s ease;
         box-shadow: 20px 0 55px rgba(0,0,0,.55);
     }
 
     .dashboard-sidebar.open {
+        visibility: visible;
         transform: translateX(0);
     }
 

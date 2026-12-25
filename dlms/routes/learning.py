@@ -176,6 +176,26 @@ def smart_review_preview_api(dependencies):
         conn.close()
 
 
+def _review_action_wants_json():
+    # Interactive review forms preserve the active page on success and failure.
+    # Ordinary form submissions retain the existing redirect contract.
+    return request.accept_mimetypes["application/json"] > request.accept_mimetypes["text/html"]
+
+
+def _review_action_unavailable(message, category="info"):
+    if _review_action_wants_json():
+        return jsonify(error=message), 422
+    flash(message, category)
+    return redirect("/learning-intelligence")
+
+
+def _review_action_destination(html_name, quiz_title):
+    destination = f"/quizzes/{html_name}"
+    if _review_action_wants_json():
+        return jsonify(url=destination, title=quiz_title)
+    return redirect(destination)
+
+
 # Generate questions from tagged source content only when the weak topics have enough evidence to qualify.
 def smart_review_generate(dependencies):
     try:
@@ -189,19 +209,16 @@ def smart_review_generate(dependencies):
     try:
         candidates, weak = dependencies.smart_review_candidates(cur)
         if not weak:
-            flash(
+            return _review_action_unavailable(
                 "No weak areas currently meet the evidence threshold. "
-                "Keep practicing to build evidence.",
-                "info",
+                "Practice tagged questions to build more evidence."
             )
-            return redirect("/learning-intelligence")
         if not candidates:
-            flash(
+            return _review_action_unavailable(
                 "Weak areas were detected, but no tagged source questions "
                 "are available for review.",
                 "error",
             )
-            return redirect("/learning-intelligence")
         selected = dependencies.smart_review_select_candidates(
             candidates, weak, requested
         )
@@ -218,8 +235,7 @@ def smart_review_generate(dependencies):
         conn.close()
 
     if not quiz_data:
-        flash("No usable source questions were available for Smart Review.", "error")
-        return redirect("/learning-intelligence")
+        return _review_action_unavailable("No usable source questions were available for Smart Review.", "error")
 
     topic_names = [topic["name"] for topic in weak[:3]]
     suffix = ", ".join(topic_names)
@@ -234,7 +250,7 @@ def smart_review_generate(dependencies):
         exam_minutes=90,
         snapshot_existing_assets=True,
     )
-    return redirect(f"/quizzes/{html_name}")
+    return _review_action_destination(html_name, quiz_title)
 
 
 def adaptive_study_generate(dependencies):
@@ -301,8 +317,7 @@ def concept_review_generate(dependencies):
     requested = max(1, min(requested, 50))
 
     if concept_id < 1:
-        flash("Choose a valid concept for focused review.", "error")
-        return redirect("/learning-intelligence")
+        return _review_action_unavailable("Choose a valid concept for focused review.", "error")
 
     conn = dependencies.get_db()
     cur = conn.cursor()
@@ -317,16 +332,11 @@ def concept_review_generate(dependencies):
             None,
         )
         if topic is None:
-            flash("That concept is no longer available.", "error")
-            return redirect("/learning-intelligence")
+            return _review_action_unavailable("That concept is no longer available.", "error")
 
         candidates = dependencies.review_candidates_for_topics(cur, [topic])
         if not candidates:
-            flash(
-                "No tagged source questions are available for that concept.",
-                "info",
-            )
-            return redirect("/learning-intelligence")
+            return _review_action_unavailable("No tagged source questions are available for that concept.")
 
         selected = dependencies.review_select_candidates(
             candidates, [topic], requested
@@ -345,8 +355,7 @@ def concept_review_generate(dependencies):
         conn.close()
 
     if not quiz_data:
-        flash("No usable source questions were available for Concept Review.", "error")
-        return redirect("/learning-intelligence")
+        return _review_action_unavailable("No usable source questions were available for Concept Review.", "error")
 
     quiz_title = f"Concept Review — {topic_name}"
     _quiz_id, html_name = dependencies.publish_quiz(
@@ -357,7 +366,7 @@ def concept_review_generate(dependencies):
         exam_minutes=90,
         snapshot_existing_assets=True,
     )
-    return redirect(f"/quizzes/{html_name}")
+    return _review_action_destination(html_name, quiz_title)
 
 
 def review_schedule_page(dependencies):

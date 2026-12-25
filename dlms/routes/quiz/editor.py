@@ -172,7 +172,18 @@ def edit_quiz(dependencies, quiz_id):
     quiz_entry = next((q for q in registry if str(q.get("id")) == str(quiz_id)), {})
     exam_minutes = normalize_exam_minutes(quiz_entry.get("exam_minutes", 90))
 
-    return render_template("quiz/edit.html", quiz=quiz, questions=question_list, exam_minutes=exam_minutes, app_version=APP_VERSION, readiness=readiness)
+    # Start only a saved, playable quiz; the editor must never launch unsaved form changes.
+    quiz_file = quiz_entry.get("html")
+    play_url = None
+    if (
+        readiness["ready"] and isinstance(quiz_file, str)
+        and os.path.basename(quiz_file) == quiz_file and quiz_file.lower().endswith(".html")
+        and os.path.isfile(os.path.join(dependencies.quiz_folder(), quiz_file))
+    ):
+        play_url = url_for("quiz.serve_quiz", filename=quiz_file)
+    return render_template("quiz/edit.html", quiz=quiz, questions=question_list,
+                           exam_minutes=exam_minutes, app_version=APP_VERSION,
+                           readiness=readiness, play_url=play_url)
 
 def rebuild_all_quiz_html(dependencies):
     confirmation = request.get_json(silent=True) or {}

@@ -101,7 +101,7 @@
             if (!values.length) p.append(document.createTextNode('None'));
             for (const value of values) {
                 const source = type === 'quiz' ? options.find(o => o.id === value) : null;
-                const text = type === 'quiz' ? (source ? source.title : `Unavailable source (ID ${value})`) : value;
+                const text = type === 'quiz' ? (source ? `${source.title} · ${source.folder}` : `Unavailable source (ID ${value})`) : value;
                 const item = document.createElement('span'); item.className = 'study-mistakes-selection';
                 const name = document.createElement('span'); name.textContent = text; item.append(name);
                 const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'dlms-action-control'; remove.textContent = 'Remove'; remove.setAttribute('aria-label', `Remove ${text} from selected ${type === 'quiz' ? 'individual quizzes' : 'folders'}`);
@@ -245,6 +245,15 @@
         // A known acknowledgement is never turned into a failed publication by a display-refresh error.
         status.textContent = `${result.title} is saved in Quiz Library as a Mixed Quiz.`;
         open.href = result.url; open.hidden = false;
+        // A retry reports its own immutable source selection, not the latest browse filter.
+        const mixScope = document.getElementById('mistakeMixScope');
+        const sourceNames = pending.scope.quizzes.map(id => {
+            const quiz = options.find(source => source.id === id);
+            return quiz ? `${quiz.title} · ${quiz.folder}` : `Unavailable source (ID ${id})`;
+        });
+        const scopeLabels = [...pending.scope.folders.map(folder => `Folder: ${folder}`), ...sourceNames];
+        mixScope.textContent = `Sources: ${scopeLabels.join('; ')}.`;
+        mixScope.hidden = false;
         if (recoveryCleared) {
             pending = null;
             try { localStorage.removeItem(key); } catch (_error) { recoveryCleared = false; }

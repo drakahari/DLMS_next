@@ -419,7 +419,7 @@ class StudyMistakeTests(unittest.TestCase):
                 conn.execute('INSERT INTO study_responses VALUES(?,?,?,?,?,?,?,?,?)', (payload['eventId'], event['sessionId'], seq, row['id'], row['question_number'], 'response', 0, study.encode(payload), study.utc_now()))
         scope = self.selection([qid]); self.assertEqual(len(self.pool(scope)['eligible']), 230)
         html = self.client.get('/quiz-composer/study-mistakes?quizzes='+str(qid)).get_data(as_text=True)
-        self.assertEqual(html.count('<th scope="row" data-label="Source quiz">Large pool</th>'), 20)
+        self.assertEqual(html.count('<th scope="row" data-label="Source quiz">Large pool · Uncategorized</th>'), 20)
         pid = self.start(scope)
         for count, remaining in [(100,130),(100,30),(30,0)]:
             result = self.create(self.create_data(pid, count=count, scope=scope))
@@ -640,7 +640,7 @@ class StudyMistakeTests(unittest.TestCase):
         self.assertEqual(self.save(self.claim_quiz(qid)).status_code,200)
         html=self.client.get('/quiz-composer/study-mistakes?quizzes='+str(qid)).get_data(as_text=True)
         preview=html.split('<table class="study-mistakes-preview">',1)[1].split('</table>',1)[0]
-        self.assertIn('<th scope="row" data-label="Source quiz">Review &lt;script&gt;alert(1)&lt;/script&gt;</th>',preview)
+        self.assertIn('<th scope="row" data-label="Source quiz">Review &lt;script&gt;alert(1)&lt;/script&gt; · Uncategorized</th>',preview)
         self.assertIn('<td data-label="Question text">Which text? &lt;img src=x onerror=alert(1)&gt;</td>',preview)
         self.assertNotIn('<script>',preview)
         self.assertNotIn('<img',preview)
@@ -649,6 +649,36 @@ class StudyMistakeTests(unittest.TestCase):
             question_row=conn.execute('SELECT question_text FROM questions WHERE quiz_id=?',(qid,)).fetchone()
         self.assertEqual(row['title'],title)
         self.assertEqual(question_row['question_text'],question)
+
+    def test_unselected_sources_are_distinct_from_checked_empty_sources(self):
+        # Keep the direct Library link scoped to one selected quiz even before it has an answer.
+        path = '/quiz-composer/study-mistakes'
+        empty = self.client.get(path).get_data(as_text=True)
+        checked = self.client.get(f'{path}?quizzes={self.quiz_id}').get_data(as_text=True)
+        self.assertIn('id="mistakeScopeEmpty"', empty)
+        self.assertNotIn('id="mistakeEligibleEmpty"', empty)
+        self.assertIn('id="mistakeEligibleEmpty"', checked)
+        self.assertNotIn('id="mistakeScopeEmpty"', checked)
+        library = self.client.get('/library').get_data(as_text=True)
+        self.assertIn(f'{path}?quizzes={self.quiz_id}', library)
+        self.assertIn('href="/study-history"', library)
+
+    def test_folder_identity_remains_visible_for_same_title_sources(self):
+        one, _ = self.publish(title='Shared title', kind=None)
+        two, _ = self.publish(title='Shared title', kind=None)
+        registry = dlms.load_registry()
+        for entry in registry:
+            if entry['id'] in (one, two):
+                entry['folder'] = 'Alpha' if entry['id'] == one else 'Beta'
+        dlms.save_registry(registry)
+        self.assertEqual(self.save(self.claim_quiz(one)).status_code, 200)
+        self.assertEqual(self.save(self.claim_quiz(two)).status_code, 200)
+        scope = self.selection([one, two], ['Alpha'])
+        self.assertEqual({item['folder'] for item in self.pool(scope)['eligible']}, {'Alpha', 'Beta'})
+        self.assertEqual(len(self.pool(scope)['eligible']), 2)
+        html = self.client.get(f'/quiz-composer/study-mistakes?folders=Alpha&quizzes={one}&quizzes={two}').get_data(as_text=True)
+        for folder in ('Alpha', 'Beta'):
+            self.assertIn(f'data-label="Source quiz">Shared title · {folder}</th>', html)
 
     def test_legacy_exclusion_table_groups_reasons_and_bounds_every_page(self):
         questions=[dict(self.choice(),number=n,question='Legacy exclusion '+str(n)) for n in range(1,26)]

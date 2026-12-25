@@ -89,12 +89,99 @@ class QuizSequenceTests(unittest.TestCase):
             conn.execute("UPDATE questions SET question_text='Substantively revised' WHERE quiz_id=?", (earlier,))
         self.assertEqual(self.sequence()['next']['review_status'], 'Content changed since its saved review')
 
-    def test_changed_content_and_gapped_completion_never_advance(self):
-        self.publish('Next', kind=None)
-        self.complete()
+    def _revise_anchor(self):
         with closing(dlms.get_db()) as conn, conn:
             conn.execute('UPDATE questions SET question_text=? WHERE quiz_id=?', ('Edited', self.quiz_id))
+
+    def test_changed_quiz_keeps_history_and_offers_read_only_next_link(self):
+        self.publish('Focused practice', kind='adaptive_study')
+        next_id, html = self.publish('Next', kind=None)
+        self.complete()
+        finished_at = self.sequence()['anchor']['completed_at']
+        self._revise_anchor()
+        with closing(dlms.get_db()) as conn, conn:
+            before = list(conn.iterdump())
+
+        changed = self.sequence()
+        self.assertEqual(changed['state'], 'changed')
+        self.assertIsNone(changed['next'])
+        self.assertFalse(changed['anchor']['unchanged'])
+        self.assertEqual(changed['anchor']['completed_at'], finished_at)
+        self.assertEqual(changed['optional_next']['quiz_id'], next_id)
+        self.assertEqual(changed['optional_next']['quiz_url'], '/quizzes/' + html)
+
+        self.assertEqual(self.client.get(changed['optional_next']['quiz_url']).status_code, 200)
+        self.assertEqual(self.sequence(), changed)
+        with closing(dlms.get_db()) as conn, conn:
+            self.assertEqual(list(conn.iterdump()), before)
+
+    def test_changed_quiz_with_coverage_or_gaps_but_no_verified_finish_has_no_optional_next(self):
+        self.publish('Next', kind=None)
+        self.save(self.payload(1, correct=False))
+        self._revise_anchor()
+        changed = self.sequence()
+        self.assertEqual(changed['state'], 'changed')
+        self.assertIsNone(changed['anchor']['completed_at'])
+        self.assertIsNone(changed['optional_next'])
+
+        # A legacy or inconsistent Finish Review marker cannot conceal no
+        # actual saved answer or invent eligibility for the optional action.
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("DELETE FROM study_responses WHERE session_id='session-one'")
+            conn.execute("UPDATE study_sessions SET completed_at='2026-01-01T00:00:00Z' WHERE id='session-one'")
+        changed = self.sequence()
+        self.assertTrue(changed['anchor']['coverage_incomplete'])
+        self.assertIsNone(changed['optional_next'])
+
+    def test_changed_quiz_cannot_use_older_finish_instead_of_latest_partial(self):
+        self.publish('Next', kind=None)
+        self.complete()
+        claim = {**self.claim_data, 'sessionId': 'new-review'}
+        review = self.client.post('/api/study/session', headers=self.headers, json=claim).json['session']
+        self.save({**self.payload(1), 'sessionId': 'new-review', 'eventId': 'new-response',
+                   'assessmentRevision': review['assessment_revision']})
+        self._revise_anchor()
+        changed = self.sequence()
+        self.assertEqual(changed['anchor']['session_id'], 'new-review')
+        self.assertEqual(changed['state'], 'changed')
+        self.assertIsNone(changed['optional_next'])
+
+    def test_changed_quiz_optional_link_never_bypasses_blocked_next_or_scope(self):
+        next_id, html = self.publish('Next', kind=None)
+        self.publish('Later', kind=None)
+        self.complete()
+        self._revise_anchor()
+        registry = dlms.load_registry()
+        next_entry = next(e for e in registry if e['id'] == next_id)
+
+        next_entry['hidden'] = True
+        dlms.save_registry(registry)
+        self.assertIsNone(self.sequence()['optional_next'])
+        next_entry['hidden'] = False
+        dlms.save_registry(registry)
+
+        config = dlms.load_portal_config()
+        config['excluded_learning_folders'] = ['Uncategorized']
+        dlms._write_settings_portal_config(config)
+        self.assertEqual(self.sequence()['state'], 'excluded')
+        self.assertIsNone(self.sequence()['optional_next'])
+        config['excluded_learning_folders'] = []
+        dlms._write_settings_portal_config(config)
+
+        quiz_file = Path(dlms.QUIZ_FOLDER) / html
+        original = quiz_file.read_bytes()
+        quiz_file.unlink()
+        self.assertIsNone(self.sequence()['optional_next'])
+        quiz_file.write_bytes(original)
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute('DELETE FROM questions WHERE quiz_id=?', (next_id,))
+        self.assertIsNone(self.sequence()['optional_next'])
+
+        # A moved anchor must not reach into its former folder.
+        next(e for e in registry if e['id'] == self.quiz_id)['folder'] = 'Other folder'
+        dlms.save_registry(registry)
         self.assertEqual(self.sequence()['state'], 'changed')
+        self.assertIsNone(self.sequence()['optional_next'])
 
     def test_missing_saves_and_artifact_changes_are_explicit(self):
         self.publish('Next', kind=None)

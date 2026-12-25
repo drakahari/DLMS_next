@@ -62,16 +62,8 @@ def validate_rebuild_images(payload, *, resolve_image, validate_image):
             checked.add(path)
 
 
-def equivalent_quiz_json_bytes(path, canonical):
-    """Preserve a current assessment's bytes during a no-op Rebuild only.
-
-    Fingerprints remain byte-bound. Compare the *whole* ordered assessment,
-    filling only absent player defaults; never compare just grading keys or
-    rewrite a session. Hotspots have a separate authoritative-content guard.
-    A missing/broken derived ordinary file can still be regenerated from DB.
-    Unknown fields cannot be proved reconstructible, so refuse rather than
-    silently dropping them. This is not a legacy-checkpoint compatibility path.
-    """
+def _read_regular_quiz_json_bytes(path):
+    """Read an existing local artifact without following a replacement link."""
     try:
         metadata = os.lstat(path)
     except FileNotFoundError:
@@ -83,7 +75,56 @@ def equivalent_quiz_json_bytes(path, canonical):
         opened = os.fstat(source.fileno())
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino):
             raise ValueError('Playable content changed while opening')
-        raw = source.read()
+        return source.read()
+
+
+def same_playable_quiz_json(current_path, staged_path):
+    """Ignore serialization only, not question values, types, or list order."""
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON object key")
+            result[key] = value
+        return result
+
+    def ordered_shape(raw):
+        if raw is None:
+            return None
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+        if not isinstance(payload, list) or not payload or not all(
+            isinstance(question, dict) for question in payload
+        ):
+            return None
+        # Sorting object keys leaves question/answer order alone and, unlike
+        # Python equality, distinguishes JSON true, 1, and 1.0.
+        return json.dumps(payload, sort_keys=True, allow_nan=False)
+
+    current_raw = _read_regular_quiz_json_bytes(current_path)
+    if current_raw is None:
+        return False
+    staged_raw = _read_regular_quiz_json_bytes(staged_path)
+    try:
+        current = ordered_shape(current_raw)
+        return current is not None and current == ordered_shape(staged_raw)
+    except (ValueError, RecursionError):
+        # Invalid or ambiguous JSON cannot prove that a review is still current.
+        return False
+
+
+def equivalent_quiz_json_bytes(path, canonical):
+    """Preserve a current assessment's bytes during a no-op Rebuild only.
+
+    Fingerprints remain byte-bound. Compare the *whole* ordered assessment,
+    filling only absent player defaults; never compare just grading keys or
+    rewrite a session. Hotspots have a separate authoritative-content guard.
+    A missing/broken derived ordinary file can still be regenerated from DB.
+    Unknown fields cannot be proved reconstructible, so refuse rather than
+    silently dropping them. This is not a legacy-checkpoint compatibility path.
+    """
+    raw = _read_regular_quiz_json_bytes(path)
+    if raw is None:
+        return None
     try:
         payload = json.loads(raw)
     except (ValueError, UnicodeError):

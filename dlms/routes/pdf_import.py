@@ -575,7 +575,7 @@ def pdf_import_analyze(dependencies):
                 1
                 for page in pages
                 for line in page.get("lines", [])
-                if re.match(r"^[A-Z]\.\s+", line)
+                if re.match(r"^[A-Z][.)]\s+", line)
             )
             if answer_markers or choice_lines >= 2:
                 document_type = "question_bank"
@@ -715,6 +715,23 @@ def pdf_import_analyze(dependencies):
                 "No selectable text could be recovered from this PDF. OCR is not enabled."
             )
 
+        # Both text parsers already ran against the same selectable text. Keep their
+        # bounded drafts together so switching views never needs a second upload.
+        # OCR drafts use their separate staging and preview lifecycle above.
+        alternate_type = "glossary" if document_type == "question_bank" else "question_bank"
+        if alternate_type == "glossary":
+            alternate = glossary_result if glossary_result.get("terms") else dependencies.recover_pdf_glossary(pages)
+        else:
+            alternate = question_result if question_result.get("questions") else dependencies.recover_pdf_questions(pages)
+            alternate = {
+                **alternate,
+                "questions": [
+                    dependencies.add_pdf_question_review_slots(question)
+                    for question in alternate.get("questions") or []
+                ],
+            }
+        alternate_records = alternate.get("terms") or alternate.get("questions")
+
         draft = {
             "id": draft_id,
             "created_at": dependencies.timestamp_now(),
@@ -732,6 +749,8 @@ def pdf_import_analyze(dependencies):
             "removed_margin_text": removed_margins,
             **result,
         }
+        if alternate_records:
+            draft["alternate_review"] = {"document_type": alternate_type, **alternate}
         dependencies.save_pdf_import_draft(draft)
     except Exception as exc:
         if pdf_ocr_staged:
@@ -1735,10 +1754,45 @@ def _render_pdf_glossary_review(draft):
     return render_template("pdf_import/review-glossary.html", draft=draft)
 
 
+def _pdf_draft_review_view(draft, requested_type):
+    """Select a saved text interpretation without rewriting the original draft."""
+    if not requested_type or requested_type == draft.get("document_type"):
+        return draft
+    alternate = draft.get("alternate_review")
+    if (
+        draft.get("source_kind") != "user-provided-pdf"
+        or not isinstance(alternate, dict)
+        or requested_type != alternate.get("document_type")
+        or requested_type not in {"question_bank", "glossary"}
+    ):
+        raise ValueError("This review does not have the requested interpretation.")
+    original_type = draft["document_type"]
+    return {
+        key: value for key, value in draft.items()
+        if key not in {"questions", "terms", "summary", "recovery_mode", "unassigned_text", "unassigned_pages"}
+    } | {
+        **alternate,
+        "detection": {"forced": True},
+        "alternate_review": {"document_type": original_type},
+        "review_as": requested_type,
+    }
+
+
+def _pdf_review_redirect(draft_id):
+    """A validation error must reopen the interpretation that was being edited."""
+    requested_type = request.args.get("review_as")
+    return redirect(url_for(
+        "pdf_import.pdf_import_review",
+        draft_id=draft_id,
+        **({"review_as": requested_type} if requested_type else {}),
+    ))
+
+
 # Route terminology drafts to their own review form; question drafts keep their source-specific review metadata.
 def pdf_import_review(dependencies, draft_id):
     try:
         draft = dependencies.load_pdf_import_draft(draft_id)
+        draft = _pdf_draft_review_view(draft, request.args.get("review_as"))
     except Exception as exc:
         print(f"[PDF REVIEW LOAD ERROR] {type(exc).__name__}: {exc}")
         flash("The PDF review session is unavailable or expired.", "error")
@@ -1804,7 +1858,7 @@ def _save_pdf_glossary_draft(dependencies, draft, draft_id):
     bank_title = (request.form.get("quiz_title") or "").strip()
     if not bank_title:
         flash("Terminology bank title is required.", "error")
-        return redirect(f"/pdf-import/review/{draft_id}")
+        return _pdf_review_redirect(draft_id)
 
     raw_payload = (request.form.get("term_review_payload") or "").strip()
     try:
@@ -1842,7 +1896,7 @@ def _save_pdf_glossary_draft(dependencies, draft, draft_id):
                 f"Term {original.get('number')} needs both a term and definition. Repair it or exclude it.",
                 "error",
             )
-            return redirect(f"/pdf-import/review/{draft_id}")
+            return _pdf_review_redirect(draft_id)
         bank_terms.append(
             {
                 "number": index + 1,
@@ -1858,7 +1912,7 @@ def _save_pdf_glossary_draft(dependencies, draft, draft_id):
 
     if not bank_terms:
         flash("No terminology records were available to save.", "error")
-        return redirect(f"/pdf-import/review/{draft_id}")
+        return _pdf_review_redirect(draft_id)
 
     bank_id = (
         "pdfterms_"
@@ -1906,7 +1960,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
     )
     if not bank_title:
         flash("Question bank title is required.", "error")
-        return redirect(f"/pdf-import/review/{draft_id}")
+        return _pdf_review_redirect(draft_id)
 
     submitted_items = None
     raw_payload = (request.form.get("review_payload") or "").strip()
@@ -1937,7 +1991,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
                     f"{PDF_QUESTION_MAX_CHOICES} answer choices. Delete choices before saving.",
                     "error",
                 )
-                return redirect(f"/pdf-import/review/{draft_id}")
+                return _pdf_review_redirect(draft_id)
             # Carry answer keys and feedback through the old labels when the reviewed choices are relabeled.
             choices = []
             original_labels = []
@@ -1978,9 +2032,11 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
             confirmation_required = bool(
                 original.get("correctness_confirmation_required", False)
             )
-            correctness_confirmed = bool(
-                submitted.get("correctness_confirmed", not confirmation_required)
-            )
+            # Only an explicit JSON boolean acknowledges a flagged key; strings such as
+            # "false" must not satisfy the confirmation gate through Python truthiness.
+            correctness_confirmed = submitted.get(
+                "correctness_confirmed", not confirmation_required
+            ) is True
         else:
             normalized_original = _normalize_pdf_question_for_review(original)
             excluded = bool(request.form.get(f"delete_{index}"))
@@ -2061,7 +2117,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
                 f"{', '.join(missing)}. Repair it or mark it for deletion/exclusion.",
                 "error",
             )
-            return redirect(f"/pdf-import/review/{draft_id}")
+            return _pdf_review_redirect(draft_id)
 
         feedback_parts = []
         for choice in choices:
@@ -2096,7 +2152,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
 
     if not bank_questions:
         flash("No parsed questions were available to save.", "error")
-        return redirect(f"/pdf-import/review/{draft_id}")
+        return _pdf_review_redirect(draft_id)
 
     bank_id = (
         "pdfbank_"
@@ -2146,6 +2202,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
 def pdf_import_save(dependencies, draft_id):
     try:
         draft = dependencies.load_pdf_import_draft(draft_id)
+        draft = _pdf_draft_review_view(draft, request.args.get("review_as"))
     except Exception as exc:
         print(f"[PDF REVIEW SAVE ERROR] {type(exc).__name__}: {exc}")
         flash("The PDF review session is unavailable or expired.", "error")
