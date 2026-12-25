@@ -78,8 +78,28 @@ def _read_regular_quiz_json_bytes(path):
         return source.read()
 
 
+def _fill_study_defaults(question):
+    """Fill only omitted player defaults produced by ordinary authoring."""
+    # The editor exports these fields even on the first title-only Save.
+    # Work on parsed JSON only. Never alter the bytes bound to a Study session
+    # or replace an explicit value (including null) with an assumed default.
+    # Plain-text imports supply choices but leave the player to infer type.
+    if isinstance(question.get("choices"), list) and question["choices"]:
+        question.setdefault("type", "choice")
+    if question.get("type") not in ("choice", "matching"):
+        return
+    question.setdefault("explanation", "")
+    question.setdefault("concepts", [])
+    if question["type"] == "matching" and isinstance(question.get("pairs"), list):
+        for pair in question["pairs"]:
+            if isinstance(pair, dict):
+                pair.setdefault("category", "")
+                pair.setdefault("explanation", "")
+                pair.setdefault("verification", {})
+
+
 def same_playable_quiz_json(current_path, staged_path):
-    """Ignore serialization only, not question values, types, or list order."""
+    """Compare ordered JSON including value types, allowing omitted Study defaults."""
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
@@ -96,6 +116,8 @@ def same_playable_quiz_json(current_path, staged_path):
             isinstance(question, dict) for question in payload
         ):
             return None
+        for question in payload:
+            _fill_study_defaults(question)
         # Sorting object keys leaves question/answer order alone and, unlike
         # Python equality, distinguishes JSON true, 1, and 1.0.
         return json.dumps(payload, sort_keys=True, allow_nan=False)
@@ -161,8 +183,6 @@ def equivalent_quiz_json_bytes(path, canonical):
             raise UnreconstructibleQuizContent('Playable content contains fields not reconstructible from saved records')
         item = dict(original)
         item.setdefault('type', 'choice')
-        item.setdefault('explanation', '')
-        item.setdefault('concepts', [])
         if isinstance(item.get('source'), dict):
             source = dict(item['source'])
             if set(source) - {'organization', 'dataset', 'version', 'url', 'license'}:
@@ -175,18 +195,11 @@ def equivalent_quiz_json_bytes(path, canonical):
             item.setdefault('direction', 'term_to_definition')
             if not isinstance(item.get('pairs'), list):
                 return None
-            pairs = []
             for original_pair in item['pairs']:
                 if not isinstance(original_pair, dict):
                     return None
                 if set(original_pair) - {'left', 'right', 'category', 'explanation', 'verification'}:
                     raise UnreconstructibleQuizContent('Matching content contains fields not reconstructible from saved records')
-                pair = dict(original_pair)
-                pair.setdefault('category', '')
-                pair.setdefault('explanation', '')
-                pair.setdefault('verification', {})
-                pairs.append(pair)
-            item['pairs'] = pairs
         elif item['type'] != 'choice':
             raise UnreconstructibleQuizContent('Unsupported playable question type')
         elif isinstance(item.get('choices'), list):
@@ -195,6 +208,7 @@ def equivalent_quiz_json_bytes(path, canonical):
                     return None
                 if set(choice) - {'label', 'text', 'is_correct'}:
                     raise UnreconstructibleQuizContent('Choice content contains fields not reconstructible from saved records')
+        _fill_study_defaults(item)
         normalized.append(item)
     # JSON comparison distinguishes false from 0, retains list order, and
     # includes all source/media/answer metadata. Object key order is irrelevant.

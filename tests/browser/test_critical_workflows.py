@@ -10310,16 +10310,11 @@ def test_selective_scanned_pdf_ocr_offer_merge_preview_and_theme_flow(browser_st
     assert not (browser_stack.data_root / "uploads" / "ocr_pdfs" / draft_id).exists()
 
 
-def test_pdf_parenthesized_feedback_survives_review_and_save(browser_stack, tmp_path):
+def _open_text_pdf_review(browser_stack, tmp_path, lines):
     from tests.fixtures.ocr.generate_pdf_fixtures import digital_pdf
 
     fixture = tmp_path / "choice-notes.pdf"
-    fixture.write_bytes(digital_pdf([
-        "Question 1", "Which instrument measures temperature?",
-        "A) Thermometer", "B) Wind vane", "C) Rain gauge", "Answer: A",
-        "A thermometer measures temperature.", "Why The Other Options Are Incorrect",
-        "B) Measures wind direction.", "C) Measures rainfall.",
-    ]))
+    fixture.write_bytes(digital_pdf(lines))
     browser = browser_stack.browser
     browser.navigate(browser_stack.base_url + "/pdf-import")
     form = 'form[action="/pdf-import/analyze"]'
@@ -10333,6 +10328,16 @@ def test_pdf_parenthesized_feedback_survives_review_and_save(browser_stack, tmp_
     })()""")
     browser.click(form + " button[type=submit]")
     browser.wait_for_page_ready("location.pathname.startsWith('/pdf-import/review/') && document.getElementById('pdfReviewForm')")
+
+
+def test_pdf_parenthesized_feedback_survives_review_and_save(browser_stack, tmp_path):
+    browser = browser_stack.browser
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "Which instrument measures temperature?",
+        "A) Thermometer", "B) Wind vane", "C) Rain gauge", "Answer: A",
+        "A thermometer measures temperature.", "Why The Other Options Are Incorrect",
+        "B) Measures wind direction.", "C) Measures rainfall.",
+    ])
     expected = {"B": "Measures wind direction.", "C": "Measures rainfall."}
     browser.click(".pdf-feedback-details summary")
     assert browser.evaluate("""Object.fromEntries(
@@ -10346,6 +10351,99 @@ def test_pdf_parenthesized_feedback_survives_review_and_save(browser_stack, tmp_
     assert question["correct_answers"] == ["A"]
     assert question["choice_feedback"] == expected
     assert "B: Measures wind direction. | C: Measures rainfall." in question["explanation"]
+
+
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_pdf_signed_answer_requires_repair_before_exam(browser_stack, tmp_path):
+    b = browser_stack.browser
+    b.context = b.command("browsingContext.create", {"type": "tab"})["context"]
+    b.activate()
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "What is two minus four?", "A) -2", "B) 2", "Correct Answer: B - -2",
+        "Subtract four from two and check the sign.",
+    ])
+    assert b.evaluate("document.querySelector('.pdf-import-question-card').dataset.status") == "review"
+    assert b.evaluate("document.querySelector('[data-pdf-role=single-correct]:checked') === null")
+    b.wait_for("document.hasFocus()")
+    for selector in ("[data-pdf-role=single-correct][value=A]", "[data-pdf-role=correctness-confirmed]"):
+        b.evaluate(f"document.querySelector({json.dumps(selector)}).focus();true")
+        assert b.evaluate(f"document.activeElement.matches({json.dumps(selector)})")
+        b.press_key("\ue00d")  # WebDriver Space
+        assert b.evaluate(f"document.querySelector({json.dumps(selector)}).checked")
+    _submit_reviewed_pdf_bank(browser_stack)
+    b.click(".pdf-bank-generator-form button[type=submit]")
+    b.wait_for("location.pathname.startsWith('/edit_quiz/') && document.querySelector('[data-dlms-quick-start=exam]')")
+    b.click("[data-dlms-quick-start=exam]")
+    b.wait_for("examMode && document.querySelector('#choices .choice')")
+    assert "-2" in b.evaluate("document.querySelector('#choices .choice').textContent")
+    b.click("#choices .choice[data-index='0']")
+    assert b.click_with_prompt("#submitBtn", accept=True)
+    b.wait_for("result.textContent.includes('saved successfully')")
+    assert "Score: 1 / 1 (100%)" in b.evaluate("result.textContent")
+
+
+def test_pdf_failed_save_keeps_other_repairs(browser_stack, tmp_path):
+    b = browser_stack.browser
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "Which planet is red?", "A) Mars", "B) Earth", "Answer: A", "Correct Answer: B",
+        "Question 2", "Choose the even values.", "A) One", "B) Two", "C) Four", "Correct Answer: A",
+        "Why The Other Options Are Incorrect", "B) Original note.",
+        "Question 3", "Keep this row?", "A) Yes", "B) No", "Answer: B",
+    ])
+    b.evaluate("""(() => {
+        const form = document.getElementById('pdfReviewForm');
+        form.elements.quiz_title.value = 'Repaired bank';
+        form.elements.exam_minutes.value = '37';
+        form.elements.question_0.value = 'Which planet is known as the red planet?';
+        form.elements.correct_0.value = 'A';
+        const second = document.querySelector('[data-question-index="1"]');
+        second.querySelector('[data-pdf-role=feedback]').value = 'Edited note.';
+        second.querySelector('[data-pdf-role=explanation]').value = 'Two and four are even.';
+        second.querySelector('[data-choice-label=B] [data-pdf-action=choice-up]').click();
+        const mode = second.querySelector('[data-pdf-role=answer-mode]');
+        mode.value = 'multiple';
+        mode.dispatchEvent(new Event('change', {bubbles:true}));
+        second.querySelectorAll('[data-pdf-role=multiple-correct]').forEach(el => el.checked = ['A', 'C'].includes(el.value));
+        form.elements.delete_2.checked = true;
+        window.originalReview = true;
+        return true;
+    })()""")
+    # Q1 lacks confirmation. Every row, including excluded Q3, must survive the round trip.
+    b.click("#pdfReviewForm button[type=submit]:not([formaction])")
+    b.wait_for_page_ready("!window.originalReview && location.pathname.startsWith('/pdf-import/review/')")
+    assert "confirm" in b.evaluate("document.body.innerText").lower()
+    assert b.evaluate("document.querySelector('#pdfReviewForm [name=quiz_title]').value") == "Repaired bank"
+    assert b.evaluate("document.querySelector('[name=correct_0]:checked').value") == "A"
+    assert not b.evaluate("document.querySelector('[data-pdf-role=correctness-confirmed]').checked")
+    b.click("[data-pdf-role=correctness-confirmed]")
+    _submit_reviewed_pdf_bank(browser_stack)
+    bank_id = b.evaluate("location.pathname.split('/').pop()")
+    bank = json.loads((browser_stack.data_root / "pdf_question_banks" / f"{bank_id}.json").read_text())
+    assert bank["default_exam_minutes"] == 37
+    first, second, third = bank["questions"]
+    assert first["question"] == "Which planet is known as the red planet?"
+    assert first["correct_answers"] == ["A"] and first["correctness_confirmed"]
+    assert [row["text"] for row in second["choices"]] == ["Two", "One", "Four"]
+    assert second["answer_mode"] == "multiple" and second["correct_answers"] == ["A", "C"]
+    assert second["choice_feedback"] == {"A": "Edited note."}
+    assert "Two and four are even." in second["explanation"]
+    assert not third["active"]
+
+
+def test_pdf_duplicate_choice_edit_blocks_bank_save(browser_stack, tmp_path):
+    b = browser_stack.browser
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "Which value is even?", "A) Two", "B) Three", "Correct Answer: A",
+        "An even integer is divisible by two. Three leaves a remainder of one when divided by two.",
+    ])
+    b.evaluate("document.querySelector('[name=choice_0_B]').value='Two';window.beforeSave=true")
+    b.click("#pdfReviewForm button[type=submit]:not([formaction])")
+    b.wait_for_page_ready("!window.beforeSave")
+    assert b.evaluate("location.pathname.startsWith('/pdf-import/review/')")
+    assert "duplicate" in b.evaluate("document.body.innerText").lower()
+    assert b.evaluate("document.querySelector('[name=choice_0_B]').value") == "Two"
+    b.evaluate("document.querySelector('[name=choice_0_B]').value='Five';true")
+    _submit_reviewed_pdf_bank(browser_stack)
 
 
 def test_pdf_review_large_bulk_confirmation_status_stays_compact(browser_stack):
@@ -14191,6 +14289,102 @@ def _open_dashboard_layout_from_settings(browser):
     browser.wait_for("location.pathname==='/settings'")
     browser.click('main a[href="/settings/layout"]')
     browser.wait_for("location.pathname==='/settings/layout'")
+
+
+def _save_browser_edit(stack, quiz_id, change):
+    b = stack.browser
+    b.navigate(stack.base_url + f"/edit_quiz/{quiz_id}")
+    b.wait_for("window.dlmsCsrfToken && document.querySelector('#edit-quiz-form')")
+    b.evaluate("window.editingOriginal = true;" + change + ";true")
+    b.click("#edit-quiz-form .build-primary-button")
+    b.wait_for_page_ready("!window.editingOriginal && location.pathname.startsWith('/edit_quiz/')")
+    assert "could not be saved" not in b.evaluate("document.body.innerText")
+
+
+def test_first_short_quiz_rename_keeps_partial_study(browser_stack):
+    # Use the real builder: its initial JSON omits optional empty fields.
+    b = browser_stack.browser
+    quiz_id, name = _new_regular_study_quiz(browser_stack, 2)
+    b.click(".study-mode-btn")
+    b.wait_for("!!durableStudySession")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size === 0")
+    session_id = b.evaluate("learningSessionId")
+    _save_browser_edit(browser_stack, quiz_id, "document.querySelector('[name=quiz_title]').value='Renamed'")
+    b.navigate(browser_stack.base_url + "/quizzes/" + name)
+    b.wait_for("quizRecoveryReady && document.querySelector('.quiz-recovery-resume, #durableStudyResume button')")
+    assert b.evaluate("document.title") == "Renamed"
+    b.click(".quiz-recovery-resume, #durableStudyResume button")
+    b.wait_for("!!durableStudySession || document.body.innerText.includes('older assessment')")
+    assert b.evaluate("durableStudySession?.id") == session_id
+    b.wait_for("!!document.querySelector('#choices .correct-choice')")
+    b.click("#nextBtn")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size === 0")
+    b.click("#finishReviewBtn")
+    b.wait_for("!!durableStudySession.completed_at")
+    assert _database_value(browser_stack.data_root / "results.db",
+                           "SELECT count(*) FROM study_responses WHERE session_id=? AND kind='response'",
+                           (session_id,)) == 2
+
+
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_exam_diagnostics_do_not_relabel_past_answers(browser_stack):
+    b = browser_stack.browser
+    quiz_id, name = _new_regular_study_quiz(browser_stack, 1)
+    db = browser_stack.data_root / "results.db"
+    for _ in range(2):
+        b.navigate(browser_stack.base_url + "/quizzes/" + name)
+        _wait_for_quiz_mode_controls(b, 1)
+        b.click(".exam-mode-btn")
+        b.click("#choices .choice[data-index='1']")
+        assert b.click_with_prompt("#submitBtn", accept=True)
+        b.wait_for("result.textContent.includes('saved successfully')")
+    diagnostics = "fetch('/api/learning-diagnostics').then(r=>r.json()).then(d=>d.confusions)"
+    assert any(p["selected_text"] == "Option B" and p["correct_text"] == "Option A" and p["count"] == 2
+               for p in b.evaluate(diagnostics))
+    _save_browser_edit(browser_stack, quiz_id, """
+        document.querySelector('.question-text').value='Different question?';
+        document.querySelectorAll('input[name^="choice_"][type=text]').forEach((input, i) => {
+            input.value = 'Replacement ' + i;
+        })
+    """)
+    assert b.evaluate("document.querySelector('input[name^=choice_][type=text]').value") == "Replacement 0"
+    assert all("Replacement" not in p["selected_text"] + p["correct_text"] for p in b.evaluate(diagnostics))
+    with sqlite3.connect(db) as conn:
+        saved = conn.execute("""SELECT a.score, m.question_text, m.selected_text, m.correct_text
+                               FROM attempts a JOIN missed_questions m ON m.attempt_id = a.id
+                               WHERE a.quiz_id = ?""", (quiz_id,)).fetchall()
+    assert saved == [(0, "Completion question 1?", "B — Option B", "A — Option A")] * 2
+    b.navigate(browser_stack.base_url + "/learning-diagnostics")
+    b.wait_for_page_ready("document.querySelector('#examEvidenceNotice:not([hidden])')")
+    assert "2 Exam answers" in b.evaluate("document.querySelector('#examEvidenceNotice').innerText")
+    assert b.evaluate("document.querySelector('#examEvidenceNotice a').pathname") == "/history"
+
+
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_open_exam_rejects_second_tab_edit_before_writes(browser_stack):
+    b = browser_stack.browser
+    quiz_id, _ = _new_regular_study_quiz(browser_stack, 1)
+    b.click(".exam-mode-btn")
+    b.click("#choices .choice[data-index='1']")
+    original = b.context
+    b.context = b.command("browsingContext.create", {"type": "tab"})["context"]
+    b.activate()
+    _save_browser_edit(browser_stack, quiz_id, "document.querySelector('.question-text').value='Different question?'")
+    assert b.evaluate("document.querySelector('.question-text').value") == "Different question?"
+    b.context = original
+    b.activate()
+    assert "Completion question 1?" in b.evaluate("qText.textContent")
+    assert b.click_with_prompt("#submitBtn", accept=True)
+    b.wait_for("!examAttemptSaveInProgress && result.querySelector('[role=alert], [role=status]')")
+    assert "changed" in b.evaluate("result.innerText").lower()
+    pending = b.evaluate("JSON.parse(localStorage.getItem(quizRecoveryController.storageKey)).pendingAttempt")
+    assert pending["attemptId"] == b.evaluate("pendingExamAttempt.attemptId")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        for table in ("attempts", "learning_events"):
+            assert conn.execute(f"SELECT count(*) FROM {table} WHERE quiz_id=?", (quiz_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM missed_questions WHERE question_text='Different question?'").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("edit", ["unchanged", "title", "prompt", "answer"])

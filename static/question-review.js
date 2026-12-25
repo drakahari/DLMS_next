@@ -84,9 +84,13 @@
     if (rows.length < 2 || rows.length > 26) {
       return { valid: false, reason: "needs 2–26 choices" };
     }
-    const choiceTexts = rows.map((row) =>
-      normalizedReviewText(row.querySelector('[data-pdf-role="choice"]')?.value),
-    );
+    const choiceTexts = rows.map((row) => {
+      const text = row.querySelector('[data-pdf-role="choice"]')?.value || "";
+      // PDF choices may differ only by a unit, sign or significant punctuation.
+      return reviewForm?.dataset.reviewExactChoices === "true"
+        ? text.normalize("NFC").trim().replace(/\s+/g, " ")
+        : normalizedReviewText(text);
+    });
     if (choiceTexts.some((value) => !value)) {
       return { valid: false, reason: "has an empty choice" };
     }

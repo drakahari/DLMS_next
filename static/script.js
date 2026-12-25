@@ -74,6 +74,11 @@ async function persistDesktopOrWebAction(kind, payload, webUrl, webFetch) {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)
     });
     if (!quizContentFingerprint) throw new Error("Quiz source identity is unavailable. This action has not been retained.");
+    // Desktop already binds the fingerprint in its envelope. Preserve its journal payload.
+    if (kind === "exam") {
+        payload = {...payload};
+        delete payload.fingerprint;
+    }
     return fetch("/_desktop/recovery/action", {
         method: "POST", headers: {"Content-Type": "application/json", "X-DLMS-Recovery-Client": "1"},
         body: JSON.stringify({kind, payload, fingerprint: quizContentFingerprint})
@@ -609,7 +614,9 @@ async function loadQuiz() {
             renderDurableStudyResume(savedStudy);
         } catch (recoveryError) {
             console.warn("Quiz recovery unavailable; continuing without it:", recoveryError);
-            showQuizRecoveryNotice("Quiz recovery is unavailable in this browser. The quiz will continue normally.");
+            showQuizRecoveryNotice(quizContentFingerprint
+                ? "Quiz recovery is unavailable in this browser. The quiz will continue normally."
+                : "DLMS could not verify this quiz. Reload the page before starting an Exam.");
         }
         console.log("Quiz loaded. Questions:", quiz.length);
         setQuizModeButtonsEnabled(true);
@@ -2089,6 +2096,10 @@ async function restoreQuizRecoveryState(record) {
 ===================================================== */
 async function startQuiz(isExam, {preserveExisting = false} = {}) {
     if (paused || !quiz.length) return;
+    if (isExam && !quizContentFingerprint) {
+        showQuizRecoveryNotice("DLMS could not verify this quiz. Reload the page before starting an Exam.");
+        return;
+    }
     // Loading verifies readiness before enabling mode controls. Durable claims
     // and every save independently recheck the current server assessment.
     setQuizModeButtonsEnabled(false);
@@ -2230,6 +2241,8 @@ function renderExamResult(pending, state) {
         ? `<p role="status">Your attempt was saved successfully.</p>${pending.cleanupPending ? '<p role="alert">Desktop recovery-record cleanup is pending and will retry on restart.</p>' : ''}`
         : saving
             ? `<p role="status">Saving your attempt…</p>`
+            : pending.sourceChanged
+                ? `<p role="alert">The quiz changed or could not be verified. This attempt was not saved. Keep this tab open and retry after restoring the original quiz. Your answers are still pending here.</p>`
             : uncertainExisting
                 ? `<p role="alert">This Exam attempt may already have been saved. Check History for this attempt before taking another action. Keep the pending recovery record until you confirm the result.</p>`
             : uncertainValidation
@@ -2288,6 +2301,7 @@ async function savePendingExamAttempt() {
             "/record_attempt", fetch);
         const data = await response.json().catch(() => ({}));
         pending.retained = data.retained === true;
+        pending.sourceChanged = data.code === "exam_source_changed";
         pending.uncertainExisting = data.code === "exam_existing_unverifiable";
         pending.uncertainValidation = data.code === "exam_validation_unconfirmed";
         if (
@@ -2584,6 +2598,7 @@ async function submitQuiz(force = false, recoveredAttempt = null) {
     const submittedTimeRemaining = recoveredAttempt?.timeRemaining ?? timeRemaining;
 
     const attemptPayload = {
+            fingerprint: quizContentFingerprint,
             quizTitle: window.quiz_title || QUIZ_FILE || "Unknown Quiz",
             quizId: window.QUIZ_ID,
             answerEncoding: CHOICE_ANSWER_ENCODING,

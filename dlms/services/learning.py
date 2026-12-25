@@ -1474,6 +1474,44 @@ def _response_selected_labels(value):
     return out
 
 
+def _legacy_exam_snapshots(cur):
+    """Index old Exam misses once, retaining only unambiguous attempt/ordinal pairs."""
+    has_public_id = any(row[1] == "attempt_id" for row in cur.execute("PRAGMA table_info(attempts)"))
+    public_id = "COALESCE(a.attempt_id, a.id)" if has_public_id else "a.id"
+    match_public = "OR m.attempt_id = a.attempt_id" if has_public_id else ""
+    snapshots = {}
+    for row in cur.execute(f"""
+        SELECT a.quiz_id, {public_id} AS public_id, m.attempt_question_number,
+               m.question_text, m.choices_text, m.correct_letters, m.selected_letters
+        FROM missed_questions m JOIN attempts a ON m.attempt_id = a.id {match_public}
+        WHERE m.question_type = 'choice' AND lower(a.mode) = 'exam'
+    """):
+        key = (row["quiz_id"], str(row["public_id"]), row["attempt_question_number"])
+        snapshots[key] = None if key in snapshots else row
+    return snapshots
+
+
+def _matches_legacy_exam_miss(event, payload, group, snapshots):
+    """Unversioned labels alone cannot identify the wording a learner saw."""
+    ordinal = payload.get("question_number")
+    selected = payload.get("selected")
+    if (event["was_correct"] or group["question_type"] != "choice"
+            or payload.get("question_type") != "choice" or type(ordinal) is not int
+            or not isinstance(selected, list) or not all(isinstance(x, str) for x in selected)):
+        return False
+    snapshot = snapshots.get((event["quiz_id"], event["attempt_id"], ordinal))
+    if snapshot is None:
+        return False
+    choices = group["choice_map"]
+    correct = [label for label in choices if label in group["correct_labels"]]
+    return (bool(correct) and snapshot["question_text"] == group["question_text"]
+            and snapshot["choices_text"] == "\n".join(f"{label} — {text}" for label, text in choices.items())
+            and snapshot["correct_letters"] == ",".join(correct)
+            and snapshot["selected_letters"] == ",".join(selected)
+            and len(set(selected)) == len(selected)
+            and set(selected) <= choices.keys() and set(selected) != set(correct))
+
+
 def _question_diagnostics_payload(
     cur,
     *,
@@ -1499,7 +1537,13 @@ def _question_diagnostics_payload(
         if scope is not None and not scope.allows_question(q):
             continue
         qtype = (q['question_type'] or 'choice').lower()
-        key = canonical_learning_identity(q)
+        # An edited source and an older generated copy can share lineage but
+        # have different wording or keys. Never merge their option dictionaries.
+        choices = tuple(tuple(row) for row in cur.execute(
+            "SELECT label,text,is_correct FROM choices WHERE question_id=? ORDER BY choice_order,label,id",
+            (q['id'],)
+        )) if qtype == 'choice' else ()
+        key = (canonical_learning_identity(q), qtype, q['question_text'], choices)
         question_to_key[q['id']] = key
         g = groups.setdefault(key, {
             'question_type': qtype, 'question_text': q['question_text'] or '',
@@ -1512,19 +1556,44 @@ def _question_diagnostics_payload(
             g['source_question_ids'].append(q['id'])
         for concept in question_concepts(cur, q['id']):
             g['concepts'].add(concept)
-        if qtype == 'choice':
-            for choice in cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=? ORDER BY choice_order, label, id", (q['id'],)).fetchall():
-                label = str(choice['label'] or '').upper()
-                if label and label not in g['choice_map']:
-                    g['choice_map'][label] = choice['text'] or ''
-                if choice['is_correct']:
-                    g['correct_labels'].add(label)
+        for label, text, is_correct in choices:
+            label = str(label or '').upper()
+            if label:
+                g['choice_map'][label] = text or ''
+            if is_correct:
+                g['correct_labels'].add(label)
 
+    from .study_sessions import question_revision
     evidence_by_group = {}
+    revisions = {}
+    legacy_snapshots = None
+    excluded_exam_answers = 0
     for event in _deduplicated_learning_answer_events(cur):
-        key = question_to_key.get(event['question_id'])
-        if key in groups:
-            evidence_by_group.setdefault(key, []).append(event)
+        qid = event['question_id']
+        key = question_to_key.get(qid)
+        if key not in groups:
+            continue
+        if event['event_type'] == 'exam_answer':
+            # Keep the learner informed even if every old response is unverified.
+            excluded_exam_answers += 1
+            try:
+                payload = json.loads(event['response_json'] or '{}')
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if 'question_revision' in payload:
+                if qid not in revisions:
+                    revisions[qid] = question_revision(cur, qid)
+                if not revisions[qid] or payload['question_revision'] != revisions[qid]:
+                    continue
+            else:
+                if legacy_snapshots is None:
+                    legacy_snapshots = _legacy_exam_snapshots(cur)
+                if not _matches_legacy_exam_miss(event, payload, groups[key], legacy_snapshots):
+                    continue
+            excluded_exam_answers -= 1
+        evidence_by_group.setdefault(key, []).append(event)
 
     question_rows = []
     confusion = {}
@@ -1603,11 +1672,12 @@ def _question_diagnostics_payload(
             'questions_measurable': len(measurable),
             'review_suggested': sum(1 for question in question_rows if question['status'] == 'review'),
             'confusion_pairs': len(confusions),
+            'excluded_exam_answers': excluded_exam_answers,
         },
         'confusions': confusions[:50], 'questions': question_rows,
         'model': {
             'confusion_rule': 'Repeated incorrect selected-answer → correct-answer pair, minimum 2 occurrences.',
             'quality_rule': 'Signals are review prompts, not proof a question is bad. Minimum 5 responses for general quality classification; distractor signals require at least 8.',
-            'clone_handling': 'Generated review copies are grouped with identical source question text so practice contributes evidence without creating duplicate rows.'
+            'clone_handling': 'Generated review copies can share evidence with their source when the question wording, choice texts and answer key match.'
         }
     }

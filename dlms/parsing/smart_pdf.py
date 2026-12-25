@@ -1,6 +1,7 @@
 """Smart PDF text extraction and parsing engine."""
 
 import re
+import unicodedata
 
 from dlms.parsing.question_wording import question_wording_selects_multiple
 
@@ -20,7 +21,24 @@ _PDF_ANSWER_LABEL_LIST = (
 
 # Treat A. and A) as explicit option labels only when followed by choice text.
 _PDF_CHOICE_LINE = re.compile(r"^([A-Z])[.)]\s+(.+)$", re.ASCII)
-_PDF_SHORT_ANSWER_LINE = re.compile(r"^Answer\s*:\s*([A-Z])\s*$", re.I | re.ASCII)
+_PDF_SHORT_ANSWER_LINE = re.compile(
+    rf"^Answers?\s*:\s*{_PDF_ANSWER_LABEL_LIST}(?:\s*[—–-]\s*.+)?\s*$",
+    re.I | re.ASCII,
+)
+
+
+def pdf_choice_text_key(text):
+    """Ignore layout whitespace without losing signs, decimals, case or units."""
+    return unicodedata.normalize("NFC", " ".join(text.split()))
+
+
+def pdf_has_duplicate_choices(choices):
+    """Compare filled options only. Empty review slots are not answers."""
+    keys = [
+        pdf_choice_text_key(choice["text"])
+        for choice in choices if choice["text"].strip()
+    ]
+    return len(set(keys)) != len(keys)
 
 
 class PDFResourceLimitError(ValueError):
@@ -121,8 +139,16 @@ def _pdf_match_correct_answer_line(line):
             + ", ".join(duplicate_labels)
             + "; duplicates were removed and review is required."
         )
-    if declared_answer_text and len(labels) != 1:
-        return _invalid_result()
+    # In "B -2" the hyphen could be a minus sign or the separator before 2.
+    # Keep the source evidence and mode, but do not assign ambiguous text to a label.
+    suffix = payload[answer.end("labels"):].strip()
+    attached_sign = re.match(r"[-–](?:\d|\.\d)", suffix)
+    if declared_answer_text and (len(labels) != 1 or attached_sign):
+        return {
+            **_invalid_result(),
+            "labels": labels,
+            "declared_answer_text": suffix if attached_sign else declared_answer_text,
+        }
 
     return {
         "labels": labels,
@@ -363,7 +389,7 @@ def _pdf_question_answer_markers(lines):
     expected = ord("A")
     for index, line in enumerate(lines):
         explicit = _pdf_match_correct_answer_line(line)
-        # The short form requires an exact letter and a preceding A/B choice run.
+        # Shorthand requires a bounded label list and a preceding A/B choice run.
         # Requiring the run protects instructional prose and non-question sources.
         shorthand = _PDF_SHORT_ANSWER_LINE.fullmatch(line) if expected >= ord("C") else None
         if shorthand and not markers:
@@ -380,12 +406,7 @@ def _pdf_question_answer_markers(lines):
         if explicit is not None:
             markers.append((index, explicit))
         elif shorthand:
-            markers.append((index, {
-                "labels": [shorthand.group(1).upper()],
-                "declared_answer_text": "",
-                "valid": True,
-                "issues": [],
-            }))
+            markers.append((index, _pdf_match_correct_answer_line(f"Correct {line}")))
         if not markers:
             choice = _PDF_CHOICE_LINE.match(line)
             if choice and ord(choice.group(1)) == expected:
@@ -585,7 +606,7 @@ def _pdf_parse_question_chunk(number, records):
     )
     declared_answer_text = (
         str(answer_match.get("declared_answer_text") or "")
-        if answer_match and answer_match.get("valid")
+        if answer_match
         else ""
     )
 
@@ -598,11 +619,8 @@ def _pdf_parse_question_chunk(number, records):
             "",
         )
 
-        def _answer_cmp(value):
-            return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
-
-        selected_norm = _answer_cmp(selected_choice_text)
-        declared_norm = _answer_cmp(declared_answer_text)
+        selected_norm = pdf_choice_text_key(selected_choice_text)
+        declared_norm = pdf_choice_text_key(declared_answer_text)
 
         if selected_norm and declared_norm and selected_norm.startswith(declared_norm):
             candidate = declared_answer_text
@@ -610,7 +628,7 @@ def _pdf_parse_question_chunk(number, records):
                 if re.match(r"^Why The Other Options Are Incorrect", next_line, re.I):
                     break
                 candidate_next = _pdf_join_wrapped([candidate, next_line])
-                candidate_norm = _answer_cmp(candidate_next)
+                candidate_norm = pdf_choice_text_key(candidate_next)
 
                 # Consume only lines that continue to be a prefix of the already-detected
                 # correct choice. This prevents explanation prose from being swallowed.
@@ -667,6 +685,9 @@ def _pdf_parse_question_chunk(number, records):
             f"Multiple correct-answer declarations were found ({shown}). "
             "Resolve them against the source and confirm the complete correct-answer set."
         )
+    ambiguous_key = repeated_answer_marker or bool(answer_match and not answer_match["valid"])
+    if ambiguous_key and not repeated_answer_marker:
+        issues.append(f"Check the answer declaration against the source: {lines[answer_idx][:160]}")
     status = "complete"
     labels = {c["label"] for c in choices}
     invalid_correct_answers = [
@@ -676,11 +697,9 @@ def _pdf_parse_question_chunk(number, records):
         parsed_correct_answers if parsed_correct_answers and not invalid_correct_answers else []
     )
     multiple_wording = question_wording_selects_multiple(question_text)
-    answer_mode = (
-        "multiple"
-        if multiple_wording or len(parsed_correct_answers) > 1
-        else "single"
-    )
+    # Contradictory declarations can still establish that multiple answers were intended.
+    multiple_labels = any(len(marker["labels"]) > 1 for _, marker in markers)
+    answer_mode = "multiple" if multiple_wording or multiple_labels else "single"
     if multiple_wording:
         answer_mode_evidence = "explicit_instruction"
     elif len(parsed_correct_answers) > 1:
@@ -699,6 +718,7 @@ def _pdf_parse_question_chunk(number, records):
     if answer_match is None:
         issues.append("A correct-answer marker was not detected.")
     elif invalid_correct_answers:
+        ambiguous_key = True
         issues.append(
             "Correct answer label(s) "
             + ", ".join(invalid_correct_answers)
@@ -714,10 +734,25 @@ def _pdf_parse_question_chunk(number, records):
         )
     if declared_answer_text and correct_label in labels:
         selected = next((c["text"] for c in choices if c["label"] == correct_label), "")
-        a = re.sub(r"\W+", "", selected).casefold()
-        b = re.sub(r"\W+", "", declared_answer_text).casefold()
-        if a and b and a != b:
-            issues.append("Correct-answer text does not exactly match the selected choice; review recommended.")
+        if pdf_choice_text_key(selected) != pdf_choice_text_key(declared_answer_text):
+            ambiguous_key = True
+            issues.append(
+                f"Correct-answer text does not match choice {correct_label}. "
+                "Check the source, then select and confirm the correct answer."
+            )
+    if multiple_wording and len(correct_answers) == 1:
+        ambiguous_key = True
+        issues.append(
+            f"The question requests multiple answers but lists only one ({lines[answer_idx][:160]}). "
+            "Verify the answer mode and confirm the complete correct-answer set."
+        )
+    if pdf_has_duplicate_choices(choices):
+        ambiguous_key = True
+        issues.append("Duplicate answer choices detected. Repair or exclude this question.")
+    if ambiguous_key:
+        correct_label = ""
+        correct_answers = []
+        answer_mode_evidence = "explicit_instruction" if multiple_wording else "unknown"
 
     embedded_cue = re.search(
         r"""(?ix)
@@ -805,7 +840,7 @@ def _pdf_parse_question_chunk(number, records):
         "issues": issues,
         "keep": True,
     }
-    if repeated_answer_marker:
+    if ambiguous_key:
         result["correctness_confirmation_required"] = True
         result["correctness_confirmed"] = False
     if is_fill_in:
@@ -1555,7 +1590,13 @@ def _pdf_detect_document_type(pages, question_result=None, glossary_result=None)
         and question_markers >= 1
         and answer_markers >= 1
         and len(question_result.get("questions") or []) == 1
-        and (question_result.get("questions") or [{}])[0].get("status") == "complete"
+        and (
+            question_result["questions"][0].get("status") == "complete"
+            or (
+                question_result["questions"][0].get("status") == "review"
+                and question_result["questions"][0].get("correctness_confirmation_required")
+            )
+        )
     )
     no_answer_evidence = _pdf_no_answer_question_bank_evidence(
         stream, starts, _pdf_question_chunk_structure

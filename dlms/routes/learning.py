@@ -7,6 +7,7 @@ from typing import Any
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, send_from_directory
 
+from dlms.services.attempts import ExamSourceChanged
 from dlms.services.study_sessions import StudyConflict
 
 from dlms.services.daily_review import (
@@ -66,6 +67,9 @@ def record_attempt(dependencies):
     try:
         acknowledgement = dependencies.persist_attempt(conn, cur, data)
         return jsonify(acknowledgement), 200
+    except ExamSourceChanged as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc), "code": "exam_source_changed"}), 409
     except dependencies.learning_payload_error() as exc:
         conn.rollback()
         return jsonify({"error": str(exc)}), 400

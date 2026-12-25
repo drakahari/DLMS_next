@@ -6,6 +6,7 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class LearningDiagnosticsTests(unittest.TestCase):
@@ -29,7 +30,8 @@ class LearningDiagnosticsTests(unittest.TestCase):
         conn=dlms.get_db(); cur=conn.cursor()
         dlms._record_learning_event(cur,event_type='exam_answer',quiz_id=quiz_id,question_id=qid,
                                     attempt_id=f'diag-{i}-{uuid.uuid4()}',mode='Exam',was_correct=correct,
-                                    response={'selected':selected,'question_type':'choice'})
+                                    response={'selected':selected,'question_type':'choice',
+                                              'question_revision':question_revision(cur, qid)})
         conn.commit(); conn.close()
 
     def test_confusion_pair_detects_repeated_wrong_to_correct(self):

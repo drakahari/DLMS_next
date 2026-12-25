@@ -93,6 +93,190 @@ class SmartPDFReviewContractTests(unittest.TestCase):
         bank_id = response.headers["Location"].rsplit("/", 1)[-1]
         return dlms._load_pdf_question_bank(bank_id)
 
+    def test_import_preserves_grading_symbols_and_stops_contradictory_keys(self):
+        for declared, selected in (("-2", "2"), ("2.5", "25"), ("5%", "5"),
+                                   ("C++", "C"), ("Saturn", "Earth"), ("<", ">")):
+            for heading in ("Correct Answer", "Answer"):
+                with self.subTest(declared=declared, heading=heading):
+                    lines = ["Question 1", "Which value?", f"A) {declared}", f"B) {selected}",
+                             f"{heading}: B - {declared}"]
+                    question, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                    self.assertEqual("review", question["status"])
+                    self.assertEqual([], question["correct_answers"])
+                    self.assertEqual("", question["correct"])
+                    self.assertTrue(question["correctness_confirmation_required"])
+                    self.assertFalse(question["correctness_confirmed"])
+                    self.assertEqual(declared, question["declared_answer_text"])
+                    self.assertEqual(selected, question["choices"][1]["text"])
+                    lines[-1] = f"Correct Answer: A - {declared}"
+                    matched, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                    self.assertEqual(["A"], matched["correct_answers"])
+                    self.assertEqual("complete", matched["status"])
+
+    def test_multiple_instruction_with_one_key_needs_review(self):
+        lines = ["Question 1", "Select two even numbers.", "A. 2", "B. 3", "C. 4", "Answer: A"]
+        question, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+        self.assertEqual("review", question["status"])
+        self.assertEqual("multiple", question["answer_mode"])
+        self.assertEqual([], question["correct_answers"])
+        self.assertTrue(question["correctness_confirmation_required"])
+        self.assertIn("Answer: A", " ".join(question["issues"]))
+
+    def test_multiple_key_conflicts_require_an_explicit_set_not_a_guess(self):
+        for declarations in (
+            ["Correct Answers: A, B", "Answer: C"],
+            ["Answers: A and C", "Correct Answer: B"],
+            ["Answer: A, C", "Answer: B"],
+            ["Correct Answers: A and C - One and two"],
+        ):
+            with self.subTest(keys=declarations):
+                lines = ["Question 1", "Which numbers?", "A. One", "B. Two", "C. Three",
+                         *declarations, "Check the arithmetic."]
+                question, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                self.assertEqual("review", question["status"])
+                self.assertTrue(question["correctness_confirmation_required"])
+                self.assertEqual([], question["correct_answers"])
+                self.assertEqual("multiple", question["answer_mode"])
+                self.assertEqual("Check the arithmetic.", question["explanation"])
+                self.assertTrue(all(key in " ".join(question["issues"]) for key in declarations))
+
+    def test_duplicate_choice_rejected_in_normal_and_fallback_saves(self):
+        choices = [{"label": "A", "text": "Two words"}, {"label": "B", "text": " Two  words "}]
+        draft = self._draft("dupes", choices)
+        response = self.client.post("/pdf-import/save/dupes", data={
+            "quiz_title": "Duplicate", "csrf_token": csrf_token(self.client),
+        })
+        self.assertEqual("/pdf-import/review/dupes", response.location)
+        self.assertIn("duplicate", self.client.get(response.location).get_data(as_text=True))
+        response = self._save("dupes", choices, ["A"])
+        self.assertEqual("/pdf-import/review/dupes", response.location)
+        self.assertFalse(list(self.banks.glob("*.json")))
+        response = self._save("dupes", choices, ["A"], delete=True)
+        self.assertFalse(self._saved_bank(response)["questions"][0]["active"])
+        self.assertEqual(draft["questions"][0]["choices"], choices)
+
+    def test_validation_retains_earlier_and_later_repairs_until_corrected(self):
+        draft = self._draft("repairs", self._choices(3), correctness_confirmation_required=True)
+        draft["questions"] = [dict(draft["questions"][0], number=n) for n in (1, 2, 3)]
+        dlms._save_pdf_import_draft(draft)
+        rows = [{
+            "index": n, "delete": n == 2, "question": f"Repaired question {n}?",
+            "choices": list(reversed(self._choices(3))), "answer_mode": "multiple",
+            "correct_answers": ["C", "B"], "correctness_confirmed": n != 1,
+            "feedback": {"C": "Moved note"}, "explanation": f"Reviewed {n}",
+        } for n in range(3)]
+        def submit():
+            return self.client.post("/pdf-import/save/repairs", data={
+                "quiz_title": "Edited title", "exam_minutes": "17", "csrf_token": csrf_token(self.client),
+                "review_payload": json.dumps(rows),
+            })
+        response = submit()
+        self.assertEqual("/pdf-import/review/repairs", response.location)
+        html = self.client.get(response.location).get_data(as_text=True)
+        self.assertIn('value="Edited title"', html)
+        self.assertIn('value="17"', html)
+        self.assertEqual(3, html.count('value="multiple" selected'))
+        self.assertEqual(2, html.count('data-pdf-role="correctness-confirmed" checked'))
+        self.assertIn('data-pdf-role="delete" checked', html)
+        for i in range(3):
+            self.assertIn(f"Repaired question {i}?", html)
+            self.assertIn(f"Reviewed {i}", html)
+            self.assertIn(f'name="choice_{i}_A" value="Choice 3"', html)
+            self.assertIn(f'name="feedback_{i}_A"', html)
+        self.assertEqual(3, html.count('value="A" checked data-pdf-role="multiple-correct"'))
+        self.assertEqual(3, html.count('value="B" checked data-pdf-role="multiple-correct"'))
+        self.assertEqual(3, html.count('data-choice-label="A">Moved note</textarea>'))
+        self.assertFalse(list(self.banks.glob("*.json")))
+        rows[1]["correctness_confirmed"] = True
+        bank = self._saved_bank(submit())
+        self.assertEqual([True, True, False], [q["active"] for q in bank["questions"]])
+        for question in bank["questions"]:
+            self.assertEqual(["A", "B"], question["correct_answers"])
+            self.assertEqual({"A": "Moved note"}, question["choice_feedback"])
+            self.assertEqual(1, question["explanation"].count("Moved note"))
+
+    def test_sign_attached_to_numeric_key_is_not_mistaken_for_a_separator(self):
+        for key in ("Correct Answer: B -2", "Answer: B -.25"):
+            with self.subTest(key=key):
+                value = key.split()[-1]
+                lines = ["Question 1", "Which value?", f"A) {value}", f"B) {value[1:]}", key]
+                question, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                self.assertEqual("review", question["status"])
+                self.assertEqual([], question["correct_answers"])
+                self.assertTrue(question["correctness_confirmation_required"])
+                self.assertIn(key, " ".join(question["issues"]))
+
+    def test_duplicate_import_starts_unconfirmed_but_distinct_symbols_are_valid(self):
+        lines = ["Question 1", "Which value?", "A) Two", "B) Two", "Correct Answer: A"]
+        question, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+        self.assertEqual("review", question["status"])
+        self.assertEqual([], question["correct_answers"])
+        self.assertTrue(question["correctness_confirmation_required"])
+        self.assertIn("duplicate", " ".join(question["issues"]).lower())
+        choices = [{"label": label, "text": text} for label, text in zip("ABCDEFGH", (
+            "2", "-2", "2.5", "25", "m", "M", "C", "C++",
+        ))]
+        self._draft("symbols", choices)
+        self.assertEqual(choices, self._saved_bank(self._save("symbols", choices, ["A"]))["questions"][0]["choices"])
+
+    def test_ordinary_form_retry_preserves_alternate_question_edits_not_glossary(self):
+        draft = self._draft("alternate", self._choices(3), correctness_confirmation_required=True,
+                            choice_feedback={"B": "Original note"})
+        original = dict(draft, document_type="glossary", source_kind="user-provided-pdf", terms=[],
+                        alternate_review={"document_type": "question_bank", "questions": draft["questions"],
+                                          "summary": draft["summary"]})
+        del original["questions"]
+        dlms._save_pdf_import_draft(original)
+        url = "/pdf-import/save/alternate?review_as=question_bank"
+        form = {
+            "quiz_title": "Changed", "exam_minutes": "23", "question_0": "Updated?",
+            "choice_0_B": "Corrected", "choice_0_C": "Corrected", "feedback_0_B": "",
+            "correct_0": ["A", "C"], "answer_mode_0": "multiple", "explanation_0": "",
+            "confirmed_0": "1", "csrf_token": csrf_token(self.client),
+        }
+        response = self.client.post(url, data=form)
+        self.assertEqual("/pdf-import/review/alternate?review_as=question_bank", response.location)
+        page = self.client.get(response.location).get_data(as_text=True)
+        self.assertIn("Updated?", page)
+        self.assertIn('name="feedback_0_B"', page)
+        self.assertNotIn("Original note", page)
+        self.assertIn('data-pdf-role="correctness-confirmed" checked', page)
+        self.assertIn('value="multiple" selected', page)
+        glossary = self.client.get("/pdf-import/review/alternate").get_data(as_text=True)
+        self.assertIn('value="Review Contract"', glossary)
+        self.assertNotIn("Updated?", glossary)
+        self.assertEqual(original["alternate_review"], dlms._load_pdf_import_draft("alternate")["alternate_review"])
+        form["choice_0_C"] = "Other"
+        form.pop("confirmed_0")
+        self.assertEqual(response.location, self.client.post(url, data=form).location)
+        form["confirmed_0"] = "1"
+        question, = self._saved_bank(self.client.post(url, data=form))["questions"]
+        self.assertEqual(["A", "C"], question["correct_answers"])
+        self.assertEqual("", question["explanation"])
+        self.assertEqual({}, question["choice_feedback"])
+
+    def test_retry_preserves_ocr_metadata_and_explicit_reconfirmation(self):
+        draft = self._draft("ocr_retry", self._choices(3), correctness_confirmation_required=True,
+                            ocr_metadata={"page_number": 2, "source_type": "pdf_page",
+                                          "source_id": "page2", "label_origin": "source"})
+        draft.update(source_kind="user-provided-pdf-ocr", ocr_batch={
+            "sources": [{"id": "page2", "status": "processed", "page": 2}], "total": 1,
+        })
+        dlms._save_pdf_import_draft(draft)
+        response = self._save("ocr_retry", self._choices(3), ["B"], question="Edited OCR?",
+                              correctness_confirmed=False, feedback={"A": "Check OCR"})
+        self.assertEqual("/pdf-import/review/ocr_retry", response.location)
+        stored = dlms._load_pdf_import_draft("ocr_retry")
+        self.assertEqual(draft["questions"], stored["questions"])
+        self.assertEqual(draft["ocr_batch"], stored["ocr_batch"])
+        with mock.patch.object(dlms, "_pdf_ocr_page_preview_path", return_value=Path(self.temp.name)):
+            page = self.client.get(response.location).get_data(as_text=True)
+        self.assertIn("Temporary preview of PDF page 2", page)
+        self.assertIn("Edited OCR?", page)
+        self.assertIn("Check OCR", page)
+        self.assertIn('value="B" checked data-pdf-role="single-correct"', page)
+        self.assertNotIn('data-pdf-role="correctness-confirmed" checked', page)
+
     # Existing banks must remain readable without rewriting stored answer formats.
     def test_legacy_scalar_correct_loads_as_single_answer_without_rewriting_draft(self):
         choices = self._choices(4)
@@ -159,6 +343,34 @@ class SmartPDFReviewContractTests(unittest.TestCase):
                     [choice["label"] for choice in runtime["choices"] if choice["is_correct"]],
                     answers,
                 )
+
+    def test_legacy_duplicate_choice_blocks_generation_before_publication_or_accounting(self):
+        bank = {
+            "id": "legacy_dupes", "title": "Legacy",
+            "questions": [
+                {"number": 1, "question": "Valid?", "correct": "A", "choices": self._choices(2)},
+                {"number": 2, "question": "Which is even?", "correct": "A", "choices": [
+                    {"label": "A", "text": "Two"}, {"label": "B", "text": "Two"},
+                ]},
+            ],
+        }
+        self.banks.mkdir(exist_ok=True)
+        path = self.banks / "legacy_dupes.json"
+        path.write_text(json.dumps(bank), encoding="utf-8")
+        before = path.read_bytes()
+        with mock.patch.object(dlms, "_publish_quiz", return_value=(1, "legacy.html")) as publish, \
+                mock.patch.object(dlms, "_save_pdf_question_bank") as save:
+            response = self.client.post("/pdf-import/bank/legacy_dupes/generate", data={
+                "quiz_title": "Practice", "selection_mode": "all", "csrf_token": csrf_token(self.client),
+            })
+        publish.assert_not_called()
+        save.assert_not_called()
+        self.assertEqual(before, path.read_bytes())
+        self.assertEqual("/pdf-import/bank/legacy_dupes", response.location)
+        with self.client.session_transaction() as session:
+            message = session["_flashes"][-1][1].lower()
+        self.assertIn("question 2", message)
+        self.assertIn("duplicate", message)
 
     def test_legacy_bank_conversion_remains_supported(self):
         question = {

@@ -6543,6 +6543,10 @@ app.register_blueprint(create_learning_blueprint(LearningRouteDependencies(
         data,
         validate_attempt_payload=_validate_attempt_payload,
         attempt_retry_matches_existing=_attempt_retry_matches_existing,
+        verify_exam_artifact=lambda quiz_id, fingerprint: _generated_practice_lifecycle._verify_artifact(
+            _quiz_registry_entry(load_registry(), quiz_id), quiz_id, fingerprint,
+            data_folder=DATA_FOLDER, quiz_artifact_names=_quiz_artifact_names,
+        ),
         record_learning_event=_record_learning_event,
         json_module=json,
         print_message=print,

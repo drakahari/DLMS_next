@@ -1,5 +1,6 @@
 """Attempt validation, scoring, and learning-event persistence services."""
 
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -7,6 +8,13 @@ from datetime import datetime
 
 class LearningPayloadError(ValueError):
     """A client learning/attempt payload failed trust-boundary validation."""
+
+
+class ExamSourceChanged(LearningPayloadError):
+    """The saved quiz cannot establish what the learner saw."""
+
+    def __init__(self):
+        super().__init__("The quiz changed or could not be verified. Keep this attempt open and retry with the original quiz.")
 
 
 LEARNING_MODES = {"exam": "Exam", "study": "Study"}
@@ -687,6 +695,9 @@ def _attempt_retry_matches_existing(
         if ('matchingVariant' in response and isinstance(durable_response, dict)
                 and 'matching_variant' in durable_response):
             expected_response['matching_variant'] = response['matchingVariant']
+        # Content provenance is server metadata, not part of the submitted answer.
+        if isinstance(durable_response, dict):
+            durable_response.pop("question_revision", None)
         if (
             event["question_id"] != response["questionId"]
             or event["was_correct"] != (1 if response["wasCorrect"] else 0)
@@ -755,6 +766,86 @@ def _record_learning_event(
     )
 
 
+def _web_exam_receipt(cur, data, verify_exam_artifact):
+    """Identify the original request even if the title changed during recovery."""
+    quiz_id = _learning_integer(data.get("quizId"), "quizId", minimum=1, allow_numeric_string=True)
+    attempt_id = _learning_identifier(data.get("attemptId"), "attemptId")
+    try:
+        original = {k: v for k, v in data.items() if k != "quizTitle"}
+        raw = json.dumps(original, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except ValueError as exc:
+        raise LearningPayloadError("Invalid Exam submission") from exc
+    receipt = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    prior = cur.execute("""
+        SELECT response_json FROM learning_events
+        WHERE attempt_id = ? AND quiz_id = ? AND event_type = 'attempt_completed'
+    """, (attempt_id, quiz_id)).fetchall()
+    saved = None
+    if len(prior) == 1:
+        try:
+            saved = json.loads(prior[0][0])
+        except (TypeError, ValueError):
+            pass
+    recorded = isinstance(saved, dict) and "web_exam_receipt" in saved
+    if recorded and saved["web_exam_receipt"] != receipt:
+        raise LearningPayloadError("attemptId already identifies a different attempt")
+    try:
+        verify_exam_artifact(quiz_id, data["fingerprint"])
+    except (ValueError, OSError) as exc:
+        if not recorded:
+            raise ExamSourceChanged() from exc
+        # Only an exact, previously validated request can be a stale retry.
+        # Compare it to the durable answer and miss rows without grading against
+        # today's key. A missing row or a reset must never turn into a new save.
+        ids = [row[0] for row in cur.execute(
+            "SELECT id FROM questions WHERE quiz_id=? ORDER BY question_number,id", (quiz_id,)
+        )]
+        if len(ids) != data["total"]:
+            raise ExamSourceChanged() from exc
+        responses = sorted(data["responseDetails"], key=lambda row: row["attemptQuestionNumber"])
+        return receipt, dict(
+            retry_only=True, quiz_id=quiz_id, attempt_id=attempt_id, mode="Exam",
+            score=data["score"], total=data["total"], percent=data["percent"],
+            started_at=data.get("startedAt"), completed_at=data.get("completedAt"),
+            time_remaining=data.get("timeRemaining"), missed_details=data.get("missedDetails", []),
+            response_details=[dict(row, questionId=qid) for row, qid in zip(responses, ids)],
+        )
+    return receipt, None
+
+
+def _check_legacy_exam_context(cur, validated, raw_misses):
+    """Older players sent the displayed prompt and choice texts only for misses."""
+    by_number = {row["attemptQuestionNumber"]: row for row in raw_misses}
+    for miss in validated["missed_details"]:
+        if miss["questionType"] not in {"choice", "matching"}:
+            continue
+        qid = miss["questionId"]
+        if "question" in miss:
+            prompt = cur.execute("SELECT question_text FROM questions WHERE id=?", (qid,)).fetchone()
+            if not prompt or miss["question"] != prompt[0]:
+                raise ExamSourceChanged()
+        raw = by_number[miss["attemptQuestionNumber"]]
+        if miss["questionType"] == "matching":
+            if "choices" in raw and raw["choices"] != [
+                {"label": str(i), "text": pair} for i, pair in enumerate(miss["correctText"], 1)
+            ]:
+                raise ExamSourceChanged()
+            continue
+        if "correctLetters" in raw:
+            shown = raw["correctLetters"]
+            if isinstance(shown, str):
+                shown = [x.strip() for x in shown.split(",")]
+            if (not isinstance(shown, list) or not all(isinstance(x, str) for x in shown)
+                    or sorted(shown) != sorted(miss["correctLetters"])):
+                raise ExamSourceChanged()
+        if "choices" in raw:
+            current = [{"label": row[0], "text": row[1]} for row in cur.execute(
+                "SELECT label,text FROM choices WHERE question_id=? ORDER BY choice_order,label,id", (qid,)
+            )]
+            if raw["choices"] != current:
+                raise ExamSourceChanged()
+
+
 # Resolve a matching retry before inserting rows or recording learning events, so repeated submissions do not inflate history.
 def persist_attempt(
     conn,
@@ -764,11 +855,20 @@ def persist_attempt(
     validate_attempt_payload,
     attempt_retry_matches_existing,
     record_learning_event,
+    verify_exam_artifact=None,
     json_module=json,
     print_message=print,
 ):
     """Validate and atomically persist one completed quiz attempt."""
-    validated = validate_attempt_payload(cur, data)
+    # Serialize verification and snapshot creation against concurrent editor saves.
+    # Desktop already owns the transaction and verifies its recovery envelope.
+    if not cur.connection.in_transaction:
+        cur.execute("BEGIN IMMEDIATE")
+    receipt = stale_retry = None
+    if (verify_exam_artifact and isinstance(data, dict) and "fingerprint" in data
+            and str(data.get("mode")).strip().lower() == "exam"):
+        receipt, stale_retry = _web_exam_receipt(cur, data, verify_exam_artifact)
+    validated = stale_retry or validate_attempt_payload(cur, data)
     quiz_id = validated["quiz_id"]
     score = validated["score"]
     total = validated["total"]
@@ -790,6 +890,9 @@ def persist_attempt(
             "attempt_id": attempt_id,
             "already_recorded": True,
         }
+
+    if verify_exam_artifact and not receipt and mode == "Exam":
+        _check_legacy_exam_context(cur, validated, data.get("missedDetails", []))
 
     if "attempt_id" in attempt_columns:
         cur.execute(
@@ -842,9 +945,11 @@ def persist_attempt(
         quiz_id=quiz_id,
         attempt_id=attempt_id,
         mode=mode,
-        response={"score": score, "total": total, "percent": percent},
+        response={"score": score, "total": total, "percent": percent,
+                  **({"web_exam_receipt": receipt} if receipt else {})},
     )
 
+    from .study_sessions import question_revision
     for detail in response_details:
         question_number = detail["attemptQuestionNumber"]
         record_learning_event(
@@ -860,6 +965,8 @@ def persist_attempt(
                 "question_number": question_number,
                 "question_type": detail.get("questionType") or "choice",
                 "selected": detail.get("selected"),
+                **({"question_revision": question_revision(cur, detail["questionId"])}
+                   if receipt or verify_exam_artifact is None else {}),
                 **({'matching_variant': detail['matchingVariant']} if 'matchingVariant' in detail else {}),
             },
         )

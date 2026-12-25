@@ -22,6 +22,7 @@ from flask import (
     url_for,
 )
 
+from dlms.parsing.smart_pdf import pdf_has_duplicate_choices
 from dlms.services.ocr import OCRCancelledError
 from dlms.services.ocr_screenshots import OCRTaskBusyError
 from dlms.services import question_review as _question_review_service
@@ -219,6 +220,10 @@ def _select_pdf_bank_questions(
     return random.sample(active, count)
 
 
+class _DuplicateBankChoices(ValueError):
+    """A selected legacy question cannot be graded unambiguously."""
+
+
 def _pdf_bank_question_to_quiz(question, number, bank):
     choices = []
     correct_answers = _pdf_question_correct_answers(question)
@@ -232,6 +237,13 @@ def _pdf_bank_question_to_quiz(question, number, bank):
             choices.append(
                 {"label": label, "text": text, "is_correct": label in correct_set}
             )
+    # Check older banks before publishing anything or recording the selection as used.
+    if pdf_has_duplicate_choices(choices):
+        source_number = question.get("original_number") or question.get("number") or number
+        raise _DuplicateBankChoices(
+            f"Bank question {source_number} has duplicate choices. "
+            "Select a different range or reimport the source and repair the choices."
+        )
     labels = {choice["label"] for choice in choices}
     if (
         not PDF_QUESTION_MIN_CHOICES <= len(choices) <= PDF_QUESTION_MAX_CHOICES
@@ -1778,6 +1790,22 @@ def _pdf_draft_review_view(draft, requested_type):
     }
 
 
+def _pdf_question_retry_view(draft):
+    """Reopen a staged repair only for the question interpretation."""
+    retry = draft.get("question_review_edits")
+    if not retry or len(retry["questions"]) != len(draft.get("questions") or []):
+        return draft
+    return {
+        **draft,
+        "quiz_title": retry["quiz_title"],
+        "exam_minutes": retry["exam_minutes"],
+        "questions": [
+            {**original, **edit}
+            for original, edit in zip(draft["questions"], retry["questions"])
+        ],
+    }
+
+
 def _pdf_review_redirect(draft_id):
     """A validation error must reopen the interpretation that was being edited."""
     requested_type = request.args.get("review_as")
@@ -1801,7 +1829,7 @@ def pdf_import_review(dependencies, draft_id):
     if draft.get("document_type") == "glossary":
         return _render_pdf_glossary_review(draft)
     try:
-        review_draft = _normalize_pdf_draft_for_review(draft)
+        review_draft = _normalize_pdf_draft_for_review(_pdf_question_retry_view(draft))
     except ValueError as exc:
         flash(str(exc), "error")
         return redirect("/pdf-import")
@@ -1952,172 +1980,167 @@ def _save_pdf_glossary_draft(dependencies, draft, draft_id):
     return redirect(f"/pdf-import/terms/{bank_id}")
 
 
+def _pdf_question_form_item(index, original):
+    """Read an ordinary HTML form using the same labels as the displayed editor."""
+    row = _normalize_pdf_question_for_review(original)
+    mode = request.form.get(f"answer_mode_{index}", row["answer_mode"])
+    answers = request.form.getlist(f"correct_{index}")
+    # Older forms omitted the mode and posted only single-answer radios.
+    if not answers and f"answer_mode_{index}" not in request.form:
+        answers = row["correct_answers"]
+    feedback = dict(row["choice_feedback"])
+    for choice in row["choices"]:
+        label = choice["label"]
+        choice["text"] = request.form.get(f"choice_{index}_{label}", choice["text"])
+        note = request.form.get(f"feedback_{index}_{label}")
+        if note is not None:
+            feedback[label] = note
+
+    return {
+        "delete": bool(request.form.get(f"delete_{index}")),
+        "question": request.form.get(f"question_{index}", row.get("question", "")),
+        "choices": row["choices"],
+        "correct_answers": answers,
+        "answer_mode": mode,
+        "correctness_confirmed": (
+            not row["correctness_confirmation_required"]
+            or request.form.get(f"confirmed_{index}") == "1"
+        ),
+        "explanation": request.form.get(f"explanation_{index}", row.get("explanation", "")),
+        "feedback": feedback,
+    }
+
+
+def _pdf_question_review_edits(original, submitted):
+    """Keep editable fields only. Source metadata and confirmation rules stay server-owned."""
+    choices = submitted.get("choices")
+    if not isinstance(choices, list):
+        choices = []
+    if len(choices) > PDF_QUESTION_MAX_CHOICES:
+        raise ValueError(
+            f"Question {original.get('number')} has more than "
+            f"{PDF_QUESTION_MAX_CHOICES} answer choices. Delete choices before saving."
+        )
+    required = bool(original.get("correctness_confirmation_required"))
+    # Only an explicit JSON boolean acknowledges a flagged key; strings such as
+    # "false" must not satisfy the confirmation gate through Python truthiness.
+    confirmed = submitted.get("correctness_confirmed", not required) is True
+    # Carry answer keys and feedback through the old labels when the reviewed choices are relabeled.
+    # Keep blank slots until validation succeeds so a retry preserves the exact editor order.
+    row = _normalize_pdf_question_for_review({
+        "question": str(submitted.get("question") or ""),
+        "choices": choices,
+        "answer_mode": submitted.get("answer_mode"),
+        "correct_answers": _pdf_question_correct_answers(submitted),
+        "choice_feedback": submitted.get("feedback"),
+        "explanation": str(submitted.get("explanation") or ""),
+        "correctness_confirmed": confirmed,
+        "delete": submitted.get("delete") is True,
+    })
+    row.pop("correctness_confirmation_required")
+    # Normalization drops empty notes. A cleared feedback field must remain editable on retry.
+    notes = submitted.get("feedback")
+    if isinstance(notes, dict):
+        row["feedback_slots"] = [
+            PDF_CHOICE_LABELS[i] for i, choice in enumerate(choices)
+            if isinstance(choice, dict) and str(choice.get("label", "")).upper() in notes
+        ]
+    return row
+
+
 # The reviewed choice rows may be reordered or removed. Reassign labels and carry answer keys and feedback along with the surviving rows.
-def _save_pdf_question_draft(dependencies, draft, draft_id):
-    bank_title = (request.form.get("quiz_title") or "").strip()
-    exam_minutes = dependencies.normalize_exam_minutes(
-        request.form.get("exam_minutes")
-    )
-    if not bank_title:
-        flash("Question bank title is required.", "error")
+def _save_pdf_question_draft(dependencies, draft, draft_id, source_draft):
+    title = request.form.get("quiz_title", "")
+    bank_title = title.strip()
+    exam_minutes = dependencies.normalize_exam_minutes(request.form.get("exam_minutes"))
+    raw_payload = (request.form.get("review_payload") or "").strip()
+    try:
+        submitted_items = json.loads(raw_payload) if raw_payload else None
+        if raw_payload and not isinstance(submitted_items, list):
+            raise ValueError
+    except ValueError:
+        flash("Could not read the submitted question review. Please check the draft.", "error")
         return _pdf_review_redirect(draft_id)
 
-    submitted_items = None
-    raw_payload = (request.form.get("review_payload") or "").strip()
-    if raw_payload:
-        try:
-            parsed_payload = json.loads(raw_payload)
-            if isinstance(parsed_payload, list):
-                submitted_items = parsed_payload
-        except Exception:
-            submitted_items = None
-
     originals = draft.get("questions") or []
-    bank_questions = []
+    # Capture every row before checking the first one. A failed save must not
+    # undo repairs elsewhere, or replace an alternate interpretation or OCR source.
+    edits = []
+    error = None if bank_title else "Question bank title is required."
     for index, original in enumerate(originals):
-        submitted = None
-        if submitted_items is not None:
-            submitted = _pdf_submitted_question_at_index(submitted_items, index)
-
-        if submitted is not None:
-            excluded = bool(submitted.get("delete"))
-            question = str(submitted.get("question") or "").strip()
-            raw_choices = submitted.get("choices") or []
-            if not isinstance(raw_choices, list):
-                raw_choices = []
-            if len(raw_choices) > PDF_QUESTION_MAX_CHOICES:
-                flash(
-                    f"Question {original.get('number')} has more than "
-                    f"{PDF_QUESTION_MAX_CHOICES} answer choices. Delete choices before saving.",
-                    "error",
-                )
-                return _pdf_review_redirect(draft_id)
-            # Carry answer keys and feedback through the old labels when the reviewed choices are relabeled.
-            choices = []
-            original_labels = []
-            for raw_choice in raw_choices:
-                if not isinstance(raw_choice, dict):
-                    continue
-                original_label = str(raw_choice.get("label") or "").strip().upper()
-                text = str(raw_choice.get("text") or "").strip()
-                if text:
-                    label = PDF_CHOICE_LABELS[len(choices)]
-                    choices.append({"label": label, "text": text})
-                    original_labels.append(original_label)
-            submitted_answers = submitted.get("correct_answers")
-            if not isinstance(submitted_answers, list):
-                submitted_answers = [submitted.get("correct")]
-            submitted_answers = {
-                str(answer or "").strip().upper() for answer in submitted_answers
-            }
-            correct_answers = [
-                choice["label"]
-                for choice, original_label in zip(choices, original_labels)
-                if original_label in submitted_answers
-            ]
-            answer_mode = str(submitted.get("answer_mode") or "").strip().lower()
-            if answer_mode not in {"single", "multiple"}:
-                answer_mode = "multiple" if len(correct_answers) > 1 else "single"
-            explanation = str(submitted.get("explanation") or "").strip()
-            submitted_feedback = (
-                submitted.get("feedback")
-                if isinstance(submitted.get("feedback"), dict)
-                else {}
-            )
-            feedback = {
-                choice["label"]: str(submitted_feedback.get(original_label) or "")
-                for choice, original_label in zip(choices, original_labels)
-                if str(submitted_feedback.get(original_label) or "").strip()
-            }
-            confirmation_required = bool(
-                original.get("correctness_confirmation_required", False)
-            )
-            # Only an explicit JSON boolean acknowledges a flagged key; strings such as
-            # "false" must not satisfy the confirmation gate through Python truthiness.
-            correctness_confirmed = submitted.get(
-                "correctness_confirmed", not confirmation_required
-            ) is True
+        if submitted_items is None:
+            submitted = _pdf_question_form_item(index, original)
         else:
-            normalized_original = _normalize_pdf_question_for_review(original)
-            excluded = bool(request.form.get(f"delete_{index}"))
-            question = (
-                request.form.get(f"question_{index}")
-                or original.get("question")
-                or ""
-            ).strip()
-            choices = []
-            for choice in normalized_original.get("choices") or []:
-                label = str(choice.get("label") or "").strip().upper()
-                text = (
-                    request.form.get(f"choice_{index}_{label}")
-                    or choice.get("text")
-                    or ""
-                ).strip()
-                if label and text:
-                    choices.append({"label": label, "text": text})
-            requested_correct = request.form.get(f"correct_{index}")
-            correct_answers = (
-                [str(requested_correct).strip().upper()]
-                if requested_correct is not None
-                else normalized_original.get("correct_answers") or []
-            )
-            answer_mode = normalized_original.get("answer_mode") or "single"
-            explanation = (
-                request.form.get(f"explanation_{index}")
-                or original.get("explanation")
-                or ""
-            ).strip()
-            feedback = (
-                normalized_original.get("choice_feedback")
-                if isinstance(normalized_original.get("choice_feedback"), dict)
-                else {}
-            )
-            confirmation_required = bool(
-                normalized_original.get("correctness_confirmation_required", False)
-            )
-            correctness_confirmed = bool(
-                normalized_original.get("correctness_confirmed", not confirmation_required)
-            )
+            submitted = _pdf_submitted_question_at_index(submitted_items, index)
+            if submitted is None:
+                error = error or f"Question {original.get('number')} needs one review record."
+                edits.append({})
+                continue
+        try:
+            edits.append(_pdf_question_review_edits(original, submitted))
+        except ValueError as exc:
+            error = error or str(exc)
+            edits.append({})
 
-        labels = {choice["label"] for choice in choices}
-        correct_answers = [
-            answer
-            for answer in correct_answers
-            if answer in PDF_CHOICE_LABELS and answer in labels
-        ]
-        correct_answers = list(dict.fromkeys(correct_answers))
-        valid = bool(
-            question
-            and PDF_QUESTION_MIN_CHOICES <= len(choices) <= PDF_QUESTION_MAX_CHOICES
-            and correct_answers
-            and (answer_mode != "single" or len(correct_answers) == 1)
-            and (answer_mode != "multiple" or len(correct_answers) >= 2)
-            and (not confirmation_required or correctness_confirmed)
-        )
+    def retry(message):
+        source_draft["question_review_edits"] = {
+            "quiz_title": title,
+            "exam_minutes": request.form.get("exam_minutes", draft.get("exam_minutes")),
+            "questions": edits,
+        }
+        dependencies.save_pdf_import_draft(source_draft)
+        flash(message, "error")
+        return _pdf_review_redirect(draft_id)
+
+    if error:
+        return retry(error)
+
+    bank_questions = []
+    for index, (original, row) in enumerate(zip(originals, edits)):
+        excluded = row["delete"]
+        question = row["question"].strip()
+        answer_mode = row["answer_mode"]
+        explanation = row["explanation"].strip()
+        confirmation_required = bool(original.get("correctness_confirmation_required"))
+        correctness_confirmed = row["correctness_confirmed"]
+        choices = []
+        correct_answers = []
+        feedback = {}
+        for choice in row["choices"]:
+            text = choice["text"].strip()
+            if not text:
+                continue
+            label = PDF_CHOICE_LABELS[len(choices)]
+            choices.append({"label": label, "text": text})
+            if choice["label"] in row["correct_answers"]:
+                correct_answers.append(label)
+            note = row["choice_feedback"].get(choice["label"], "")
+            if note.strip():
+                feedback[label] = note
+
+        missing = []
+        if not question:
+            missing.append("question text")
+        if len(choices) < PDF_QUESTION_MIN_CHOICES:
+            missing.append(f"answer choices ({len(choices)} detected/submitted)")
+        if pdf_has_duplicate_choices(choices):
+            missing.append("duplicate choices must be made distinct")
+        if len(correct_answers) != len(row["correct_answers"]):
+            missing.append("answer text for every selected correct choice")
+        if not correct_answers:
+            missing.append("at least one correct answer")
+        elif answer_mode == "single" and len(correct_answers) != 1:
+            missing.append("exactly one correct answer in single-answer mode")
+        elif answer_mode == "multiple" and len(correct_answers) < 2:
+            missing.append("at least two correct answers in multiple-answer mode")
+        if confirmation_required and not correctness_confirmed:
+            missing.append("explicit confirmation of the complete correct-answer set")
+        valid = not missing
         if not excluded and not valid:
-            missing = []
-            if not question:
-                missing.append("question text")
-            if len(choices) < PDF_QUESTION_MIN_CHOICES:
-                missing.append(
-                    f"answer choices ({len(choices)} detected/submitted)"
-                )
-            if len(choices) > PDF_QUESTION_MAX_CHOICES:
-                missing.append(f"no more than {PDF_QUESTION_MAX_CHOICES} answer choices")
-            if not correct_answers:
-                missing.append("at least one correct answer")
-            elif answer_mode == "single" and len(correct_answers) != 1:
-                missing.append("exactly one correct answer in single-answer mode")
-            elif answer_mode == "multiple" and len(correct_answers) < 2:
-                missing.append("at least two correct answers in multiple-answer mode")
-            if confirmation_required and not correctness_confirmed:
-                missing.append("explicit confirmation of the complete correct-answer set")
-            flash(
+            return retry(
                 f"Question {original.get('number')} cannot be active in the bank: "
-                f"{', '.join(missing)}. Repair it or mark it for deletion/exclusion.",
-                "error",
+                f"{', '.join(missing)}. Repair it or mark it for deletion/exclusion."
             )
-            return _pdf_review_redirect(draft_id)
 
         feedback_parts = []
         for choice in choices:
@@ -2201,8 +2224,8 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
 
 def pdf_import_save(dependencies, draft_id):
     try:
-        draft = dependencies.load_pdf_import_draft(draft_id)
-        draft = _pdf_draft_review_view(draft, request.args.get("review_as"))
+        source_draft = dependencies.load_pdf_import_draft(draft_id)
+        draft = _pdf_draft_review_view(source_draft, request.args.get("review_as"))
     except Exception as exc:
         print(f"[PDF REVIEW SAVE ERROR] {type(exc).__name__}: {exc}")
         flash("The PDF review session is unavailable or expired.", "error")
@@ -2210,7 +2233,9 @@ def pdf_import_save(dependencies, draft_id):
 
     if draft.get("document_type") == "glossary":
         return _save_pdf_glossary_draft(dependencies, draft, draft_id)
-    return _save_pdf_question_draft(dependencies, draft, draft_id)
+    return _save_pdf_question_draft(
+        dependencies, _pdf_question_retry_view(draft), draft_id, source_draft
+    )
 
 
 def pdf_question_banks_page(_dependencies):
@@ -2324,6 +2349,9 @@ def pdf_question_bank_generate(dependencies, bank_id):
             "success",
         )
         return redirect(f"/edit_quiz/{quiz_id}")
+    except _DuplicateBankChoices as exc:
+        flash(str(exc), "error")
+        return redirect(f"/pdf-import/bank/{bank_id}")
     except Exception as exc:
         print(f"[PDF QUIZ GENERATION ERROR] {type(exc).__name__}: {exc}")
         flash(
