@@ -22,6 +22,10 @@ At narrow widths, the main navigation becomes a menu. Opening it with the
 keyboard moves focus into the navigation. Press **Escape** to close it and
 return focus to the menu control.
 
+In the learner workflow candidate, the closed drawer is skipped in the Tab
+order. Tab to the visible **Toggle navigation** button, press **Enter** to open
+it, and press **Escape** from a link to return to the toggle.
+
 ## Forms, status, and validation
 
 DLMS forms use visible labels or accessible names for their controls. Required

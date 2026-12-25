@@ -10310,6 +10310,44 @@ def test_selective_scanned_pdf_ocr_offer_merge_preview_and_theme_flow(browser_st
     assert not (browser_stack.data_root / "uploads" / "ocr_pdfs" / draft_id).exists()
 
 
+def test_pdf_parenthesized_feedback_survives_review_and_save(browser_stack, tmp_path):
+    from tests.fixtures.ocr.generate_pdf_fixtures import digital_pdf
+
+    fixture = tmp_path / "choice-notes.pdf"
+    fixture.write_bytes(digital_pdf([
+        "Question 1", "Which instrument measures temperature?",
+        "A) Thermometer", "B) Wind vane", "C) Rain gauge", "Answer: A",
+        "A thermometer measures temperature.", "Why The Other Options Are Incorrect",
+        "B) Measures wind direction.", "C) Measures rainfall.",
+    ]))
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/pdf-import")
+    form = 'form[action="/pdf-import/analyze"]'
+    browser.wait_for("window.dlmsCsrfToken")
+    browser.set_files(form + " [name=pdf_file]", [str(fixture)])
+    browser.evaluate("""(() => {
+        const form = document.querySelector('form[action="/pdf-import/analyze"]');
+        form.elements.quiz_title.value = 'Choice notes';
+        form.elements.rights_ok.checked = true;
+        return true;
+    })()""")
+    browser.click(form + " button[type=submit]")
+    browser.wait_for_page_ready("location.pathname.startsWith('/pdf-import/review/') && document.getElementById('pdfReviewForm')")
+    expected = {"B": "Measures wind direction.", "C": "Measures rainfall."}
+    browser.click(".pdf-feedback-details summary")
+    assert browser.evaluate("""Object.fromEntries(
+        [...document.querySelectorAll('[data-pdf-role="feedback"]')].map(el => [el.dataset.choiceLabel, el.value])
+    )""") == expected
+
+    _submit_reviewed_pdf_bank(browser_stack)
+    bank_id = browser.evaluate("location.pathname.split('/').pop()")
+    bank = browser_stack.data_root / "pdf_question_banks" / f"{bank_id}.json"
+    question, = json.loads(bank.read_text(encoding="utf-8"))["questions"]
+    assert question["correct_answers"] == ["A"]
+    assert question["choice_feedback"] == expected
+    assert "B: Measures wind direction. | C: Measures rainfall." in question["explanation"]
+
+
 def test_pdf_review_large_bulk_confirmation_status_stays_compact(browser_stack):
     browser = browser_stack.browser
     base_url = browser_stack.base_url
@@ -18435,11 +18473,16 @@ def test_study_mistakes_saved_mix_retry_study_exam_and_random(browser_stack):
     assert len(trace) == 2 and trace[0]['body'] == trace[1]['body']
     assert all(row['status'] == 200 for row in trace)
     assert b.evaluate('document.getElementById("createMistakeMix").disabled')
+    # The saved mix starts Study directly. A later plain visit still offers recovery.
+    b.wait_for('mistakeRefreshMessage.textContent.includes("Counts updated")')
+    assert b.evaluate('openMistakeMix.textContent.trim()') == 'Start Study on saved Mixed Quiz'
+    mix_path = b.evaluate('openMistakeMix.pathname')
+    assert mix_path.startswith('/quizzes/')
     b.click('#openMistakeMix')
-    _wait_for_quiz_mode_controls(b, 1)
+    b.wait_for('location.pathname === ' + json.dumps(mix_path) +
+               ' && quizRecoveryReady && quiz.length === 1 && !!durableStudySession && !examMode')
+    assert b.evaluate('sessionStorage.getItem("dlms.quick-start")') is None
     mix_id = b.evaluate('QUIZ_ID')
-    mix_path = b.evaluate('location.pathname')
-    b.click('.study-mode-btn');b.wait_for('durableStudySession !== null')
     b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
     mix_sid = b.evaluate('learningSessionId')
     b.navigate(base+mix_path)

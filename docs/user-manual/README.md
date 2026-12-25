@@ -17,6 +17,10 @@ Markdown is the editable source of truth. A PDF may later be generated as an
 optional distribution artifact; it is not required to maintain or use the
 canonical manual and must not replace these files.
 
+For controls still in review, see the
+[learner workflow candidate notes](../releases/learner-workflows-candidate.md).
+The stable chapters below remain the starting point for 3.3.3 installations.
+
 ## Manual chapters
 
 - [1. Introduction](01-introduction.md)

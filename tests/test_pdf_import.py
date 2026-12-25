@@ -240,6 +240,25 @@ class PDFImportParserTests(unittest.TestCase):
         self.assertIn("captures packets", q1["choice_feedback"]["A"])
         self.assertIn(2, q1["pages"])
 
+    def test_parenthesized_feedback_stays_with_each_choice_across_pages(self):
+        for first, second in (("B) ", "C) "), ("B.", "C)"), ("B)", "C. ")):
+            with self.subTest(first=first, second=second):
+                pages = [
+                    {"page": 1, "lines": [
+                        "Question #1", "Which letter comes first?",
+                        "A) Alpha", "B) Beta", "C) Gamma", "Answer: A",
+                        "Alpha comes first.", "Why The Other Options Are Incorrect",
+                        first + "Beta comes",
+                    ]},
+                    {"page": 2, "lines": ["second.", second + "Gamma comes third."]},
+                ]
+                question, = dlms._pdf_parse_question_bank(pages)["questions"]
+                self.assertEqual(question["correct_answers"], ["A"])
+                self.assertEqual(question["explanation"], "Alpha comes first.")
+                self.assertEqual(question["choice_feedback"], {
+                    "B": "Beta comes second.", "C": "Gamma comes third.",
+                })
+
     def test_explicit_multi_answer_key_forms_share_structural_parsing(self):
         cases = (
             ("Correct Answer: A, C", ["A", "C"]),
@@ -957,7 +976,9 @@ class PDFImportParserTests(unittest.TestCase):
     def test_alternate_review_can_switch_back_and_save_with_the_same_draft(self):
         import io
         pages = [{"page": 1, "lines": [
-            "1. Which tool measures temperature?", "A. Thermometer", "B. Wind vane", "Answer: A",
+            "1. Which tool measures temperature?", "A) Thermometer", "B) Wind vane", "C) Rain gauge",
+            "Answer: A", "Why The Other Options Are Incorrect",
+            "B) Measures wind direction.", "C) Measures rainfall.",
         ]}]
         client = dlms.app.test_client()
         with mock.patch.object(dlms, "_pdf_extract_pages", return_value=pages):
@@ -972,6 +993,9 @@ class PDFImportParserTests(unittest.TestCase):
         alternative = client.get(original + "?review_as=question_bank").get_data(as_text=True)
         self.assertIn("Review as Glossary / terminology", alternative)
         self.assertIn("Thermometer", alternative)
+        feedback = {"B": "Measures wind direction.", "C": "Measures rainfall."}
+        for label, note in feedback.items():
+            self.assertIn(f'data-choice-label="{label}">{note}</textarea>', alternative)
         self.assertIn("?review_as=question_bank", alternative)
         self.assertIn("Review as Question bank", client.get(original + "?review_as=glossary").get_data(as_text=True))
         self.assertEqual(client.get(original + "?review_as=external").headers["Location"], "/pdf-import")
@@ -980,6 +1004,8 @@ class PDFImportParserTests(unittest.TestCase):
         self.assertEqual(denied.headers["Location"], original + "?review_as=question_bank")
         saved = client.post(save_url, data={"quiz_title": "Switch once", "csrf_token": csrf_token(client)})
         self.assertIn("/pdf-import/bank/", saved.headers["Location"])
+        bank = dlms._load_pdf_question_bank(saved.headers["Location"].rsplit("/", 1)[-1])
+        self.assertEqual(bank["questions"][0]["choice_feedback"], feedback)
 
     def test_conflict_save_requires_real_checkbox_and_deliberate_key(self):
         pages = [{"page": 1, "lines": [

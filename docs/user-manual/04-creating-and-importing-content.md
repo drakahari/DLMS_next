@@ -35,6 +35,17 @@ does not establish that DLMS saved or published content. This native consent is
 separate from any checkbox confirming copyright/use permission. Browser-based
 DLMS uses the browser's chooser and upload behavior, not this Desktop dialog.
 
+## Candidate: find PDF import and start the saved quiz
+
+On **Build Quiz**, choose **Import PDF or images** above the text upload when
+your source is a PDF or screenshot. The text file picker is for structured
+text, not PDFs.
+
+If the quiz editor shows **Ready to practice?**, choose **Start Study** or
+**Start Exam** to start the saved version. To use an edit in practice, save it
+first. If the quiz needs repair or DLMS finds interrupted work, follow the
+review or recovery options it shows instead.
+
 ## Choose a creation method
 
 | If you have… | Consider using… | What to expect |

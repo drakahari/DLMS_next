@@ -183,6 +183,10 @@ remove quarantine or disable Gatekeeper. Keep OS protections enabled.
 See the [stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) for platform-specific details.
 For the earlier fixes to exam pause, grading and AI prompts, see [3.3.2](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.2).
 
+For work in review, see the [learner workflow candidate notes](docs/releases/learner-workflows-candidate.md).
+They describe the candidate source and acceptance checks, not changes already
+available in the stable downloads.
+
 ## 🛠️ Previous maintenance: what changed in 3.3.1?
 
 3.3.1 is a **maintenance release**, not the introduction of the learning features

@@ -106,6 +106,19 @@ Exclusion or deletion marks are not committed until you save the reviewed bank.
 *Status filters and bulk actions help separate ready questions from records
 that still need correction or exclusion.*
 
+### Candidate: switch interpretations from review
+
+If the **PDF interpretation** section offers **Review as Question bank** or
+**Review as Glossary / terminology**, use it when the initial interpretation
+does not match the document. You do not need to upload the same PDF again.
+Switch before editing: unsaved review edits are not carried over.
+
+A structured question bank may use choices such as `A)` and explicit answer
+shorthand. Always compare the answer with the PDF: conflicting keys are flagged
+for review instead of being guessed. Prefer full labels such as
+`Correct Answer: B` in documents you control. This applies to PDF import, not
+to the separate Paste Questions format.
+
 ## Save and use a source bank
 
 Choose **Save Reviewed Question Bank** or **Save Reviewed Terminology Bank**

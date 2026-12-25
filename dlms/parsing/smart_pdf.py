@@ -644,8 +644,9 @@ def _pdf_parse_question_chunk(number, records):
         buffer = []
         for line in feedback_lines:
             # PDF extraction sometimes collapses "C. A true..." into "C.A true..."
-            # or "/etc" examples into "A./etc...". Accept both forms here only.
-            m = re.match(r"^([A-Z])\.\s*(.+)$", line)
+            # or "/etc" examples into "A./etc...". Allow missing spaces after
+            # both dotted and parenthesized labels only in the feedback section.
+            m = re.match(r"^([A-Z])[.)]\s*(.+)$", line)
             if m:
                 if current:
                     feedback[current] = _pdf_join_wrapped(buffer)

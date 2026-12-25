@@ -132,10 +132,14 @@ class CurrentManualDocumentationTests(unittest.TestCase):
             self.assertIn('Quiz Library → Mix Questions → Study mistakes', text)
             for label in ('Include folders', 'Add individual quizzes', 'Browse source quizzes by folder',
                           'Check Study mistakes', 'Without repeats', 'Start pass', 'Create Mixed Quiz',
-                          'Open saved Mixed Quiz', 'Prepare next quiz', 'Pass complete', 'Start new pass',
+                          'Review missed Study questions', 'Start Study on saved Mixed Quiz',
+                          'Prepare next quiz', 'Pass complete', 'Start new pass',
                           'Random', 'Unavailable questions', 'Retry same request'):
                 with self.subTest(label=label):
                     self.assertIn(label, text)
+        # The manual still documents the stable mode picker alongside the candidate shortcut.
+        self.assertIn('Open saved Mixed Quiz', ' '.join(section.split()))
+        self.assertIn('choose Exam Mode, use the saved quiz in Quiz Library', help_section)
         self.assertIn('not the exact next batch', section)
         self.assertIn('does not erase that historical mistake', help_section)
         self.assertIn('Creating a quiz does not award Study credit', help_section)

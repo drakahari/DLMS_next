@@ -179,6 +179,11 @@ DLMS validates a checkpoint against the current playable quiz. A checkpoint
 that has expired, is malformed, or no longer matches an edited quiz is not
 silently applied to incompatible content.
 
+In the learner workflow candidate, a title-only edit or an unchanged rebuild
+can preserve the current checkpoint if the playable question content is unchanged.
+A prior checkpoint that is already incompatible is not repaired, and changes to
+playable question content can still require a new review.
+
 Study Mode clears a completed checkpoint only after **Finish Review** is
 acknowledged. Saving every response alone does not finish it. Exam Mode clears its checkpoint only after
 the final attempt is successfully persisted. If you leave on an unanswered
