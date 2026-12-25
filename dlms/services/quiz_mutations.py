@@ -147,6 +147,7 @@ def _restore_quiz_folder_metadata(
         raise RuntimeError("Restored Learning Scope folder metadata did not validate")
 
 
+# Treat the folder lists and the quiz registry as one coordinated edit, even though they are stored separately.
 def _persist_quiz_folder_metadata(
     *,
     original_folders,
@@ -496,6 +497,7 @@ def rebuild_registered_quiz_artifacts(
     }
 
 
+# Prepare replacement quiz files before promoting them to the paths used by the running application.
 def stage_quiz_mutation_artifacts(
     conn,
     quiz_id,
@@ -610,6 +612,7 @@ def remove_new_quiz_logo(
         remove_file(path)
 
 
+# Coordinate quiz edits across the database, registry, and generated files so readers see consistent content.
 def finish_quiz_mutation(
     conn,
     quiz_id,

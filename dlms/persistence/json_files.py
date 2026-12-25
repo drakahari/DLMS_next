@@ -43,6 +43,7 @@ def _fsync_json_directory(path, *, os_module=None):
             os_module.close(descriptor)
 
 
+# Flush the new bytes before replacing the destination. Syncing the directory afterward makes the name change durable too.
 def _atomic_write_text(
     path,
     text,

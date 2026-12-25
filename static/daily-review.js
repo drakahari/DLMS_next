@@ -17,6 +17,7 @@
     .map(segment => encodeURIComponent(segment))
     .join("/");
 
+  // Join browser recovery to the server’s current quiz list, rather than reviving removed quizzes.
   function unfinishedReviewItems(plan) {
     const quizIndex = new Map(
       (plan.quiz_index || []).map(quiz => [String(quiz.id), quiz]),

@@ -157,6 +157,7 @@ class ExamPlanTests(unittest.TestCase):
         self.assertEqual(self.report(pid)['stats']['unavailable'], 1)
         self.assertEqual(self.client.post('/api/exam-plans/preview', json=self.config()).status_code, 400)
 
+    # Publication must be safe to retry when the client never receives the original response.
     def test_generation_lost_ack_reuse_and_restore(self):
         pid = self.create()
         data = self.request_data(pid)
@@ -229,6 +230,7 @@ class ExamPlanTests(unittest.TestCase):
             conn.execute('UPDATE learning_events SET occurred_at=? WHERE session_id=?', (stamp,prefix))
         return sequence
 
+    # Keep calendar capacity, remaining curriculum, and earned practice credit as separate facts.
     def test_budget_coverage_priority_today_credit_and_unique_overlap(self):
         questions = [{**self.choice(), 'number': i+1, 'question':f'Coverage {i+1}'} for i in range(79)]
         qid, _ = self.publish(title='Coverage bank',questions=questions,kind=None)
@@ -415,6 +417,7 @@ class ExamPlanTests(unittest.TestCase):
             conn.execute("UPDATE questions SET media_json='{}',question_type='unsupported' WHERE quiz_id=?",(self.quiz_id,))
         self.assertEqual(self.report(pid)['stats']['unavailable'],1)
 
+    # Exercise date boundaries through saved learning evidence rather than quiz launch time.
     def test_complete_answer_after_midnight_in_same_session_earns_daily_credit(self):
         self.study_questions(self.quiz_id,count=1,stamp='2026-10-15T15:00:00+00:00',prefix='overnight')
         with closing(dlms.get_db()) as conn, conn:
@@ -843,6 +846,7 @@ class ExamPlanTests(unittest.TestCase):
             conn.rollback()
             self.assertEqual(plans.state(conn.cursor())['active_plan_id'],second)
 
+    # Breakdown rows explain the current selection; they are not another source of recommendation ranking.
     def test_selected_breakdown_is_exclusive_and_does_not_rank(self):
         selected=[{'question_id':n} for n in range(1,7)]
         before=copy.deepcopy(selected)

@@ -373,6 +373,7 @@ def build_external_ai_review_draft(
     }
 
 
+# Staging is not publication: keep the response and normalized review data separate from the quiz library.
 def stage_external_ai_quiz_response(
     folder, raw_response, *, choice_shuffler=None, content_type="quiz"
 ):
@@ -387,6 +388,7 @@ def stage_external_ai_quiz_response(
     return draft_id, review_draft
 
 
+# Present OCR matching and structured AI drafts through one editor, while retaining their distinct source details.
 def external_ai_review_presentation(stored_draft):
     """Build the common editor model for structured and OCR matching drafts."""
     if not isinstance(stored_draft, dict):

@@ -18,6 +18,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+# Validate the complete release set before writing checksums. A digest is not a substitute for validating the package itself.
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Write SHA256 checksums for final DLMS release files."

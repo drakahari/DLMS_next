@@ -27,6 +27,7 @@ def _owned_directory(path: Path) -> Path:
     return path
 
 
+# Keep the shell’s mode selection separate from Local data and remote-origin storage.
 def shell_root(name: str) -> Path:
     if not NAME.fullmatch(name):
         raise ValueError("Invalid Desktop profile name")
@@ -35,6 +36,7 @@ def shell_root(name: str) -> Path:
     return _owned_directory(AREA / "shell" / name)
 
 
+# Give each configured origin its own persistent browser data, cache, and downloads.
 def server_root(identifier: str) -> dict[str, Path]:
     uuid.UUID(identifier)
     _owned_directory(AREA)
@@ -116,6 +118,7 @@ def canonical_endpoint(raw: str, *, private_http_opt_in: bool) -> str:
         if address.is_unspecified or address.is_multicast:
             raise ValueError("The server address cannot be unspecified or multicast")
         host = address.compressed
+    # The HTTP exception is deliberately limited to opted-in numeric private addresses and loopback.
     if scheme == "http":
         if not private_http_opt_in:
             raise ValueError("Private HTTP requires explicit consent for this exact origin")
@@ -125,6 +128,7 @@ def canonical_endpoint(raw: str, *, private_http_opt_in: bool) -> str:
             raise ValueError("This private-HTTP option requires an RFC1918/ULA address (or synthetic loopback)")
     elif private_http_opt_in:
         raise ValueError("Private-HTTP consent cannot be attached to an HTTPS endpoint")
+    # Include default ports explicitly so equivalent origins compare as the same string.
     if port is None:
         port = 443 if scheme == "https" else 80
     if not 1 <= port <= 65535:
@@ -162,6 +166,7 @@ def read_config(name: str) -> dict:
     assert_safe_leaf(path)
     if not path.exists():
         return default_config(name)
+    # Reject malformed or oversized mode settings instead of silently switching the user to Local.
     if path.stat().st_size > 4096:
         raise ValueError("Desktop mode configuration is oversized")
     try:
@@ -182,6 +187,7 @@ def configured_server(config: dict, raw: str, label: str, *, private_http_opt_in
     if not label or len(label) > 60 or any(ord(char) < 32 for char in label):
         raise ValueError("Enter a short server label")
     prior = config.get("server")
+    # Keep browser identity for a label edit, but not when the server origin changes.
     identifier = prior["id"] if prior and prior["origin"] == origin else str(uuid.uuid4())
     return {"id": identifier, "label": label, "origin": origin,
             "private_http": private_http_opt_in}

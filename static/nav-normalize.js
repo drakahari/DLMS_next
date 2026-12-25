@@ -32,6 +32,7 @@
   window.dlmsProtectForm = protectForm;
   document.querySelectorAll('form').forEach(protectForm);
 
+  // Keep existing request behavior while adding the CSRF token only to qualifying local requests.
   const originalFetch = window.fetch.bind(window);
   window.fetch = (input, init = {}) => {
     const csrfToken = currentCsrfToken();

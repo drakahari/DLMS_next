@@ -67,6 +67,7 @@ def _plain_source(path):
 
 
 def prepare_archive(home,source,expected):
+    # Require a separately supplied digest before accepting an archive as a candidate.
     if not i.re.fullmatch('[0-9a-f]{64}',expected):raise ValueError('Supply the expected SHA-256 from a trusted source')
     with management_gate(home) as root:
         op=uuid.uuid4().hex;work=root/'artifacts'/op;_parent(work,home);work.mkdir(mode=0o700)
@@ -83,6 +84,7 @@ def prepare_archive(home,source,expected):
             # Retain bounded failed bytes for diagnosis; no destination mutation.
             raise
         if h.hexdigest()!=expected:raise ValueError('Artifact checksum differs; input preserved, installation unchanged')
+        # Check member names, types, and expanded size before extracting even a hash-matched archive.
         extraction=work/'extracted';extraction.mkdir(mode=0o700)
         with tarfile.open(archive,'r:zst') as tar:
             members=[];expanded=0
@@ -114,6 +116,7 @@ def prepare_archive(home,source,expected):
         return prepared
 
 
+# Recheck the staged receipt and payload before an install uses them.
 def validate_prepared(home,value):
     work=Path(value['work']);root=state_root(home)/'artifacts'
     if value.get('home')!=str(home) or work.parent!=root:raise ValueError('Prepared artifact belongs to another home')
@@ -251,6 +254,7 @@ def retained_data_guard(home,retained):
 
 def apply_install(home,plan,confirmation,*,fail_at=None):
     with management_gate(home),retained_data_guard(home,plan.get('retained_operation')):
+        # Recompute the plan inside the management gate so stale confirmation cannot authorize new work.
         actual=install_plan(home,plan['prepared'],reinstall=plan['retained_operation'])
         if actual!=plan or confirmation!=plan['confirmation']:raise ValueError('Install confirmation is stale')
         p=i.paths(home);payload=validate_prepared(home,plan['prepared']);work=_work(home)
@@ -282,6 +286,7 @@ def apply_install(home,plan,confirmation,*,fail_at=None):
         if not plan['retained_operation']:m._sync_tree(work/'new-data')
         moves={'opt':i.inventory(opt),**{k:i.sha256(files/k) for k in ('launcher','entry','normal_launcher',*(f'icon_{x}' for x in i.SIZES))}}
         if not plan['retained_operation']:moves['data']=i.inventory(work/'new-data')
+        # Write the intended moves before changing the active installation.
         intent=_begin(home,'install',{'plan':plan,'install_id':iid,'moves':moves,'work_identity':[work.stat().st_dev,work.stat().st_ino]},work)
         _checkpoint('intent',fail_at)
         return _continue_install(home,intent,work,fail_at)

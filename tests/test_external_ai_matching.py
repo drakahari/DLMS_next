@@ -126,6 +126,7 @@ class ExternalAIMatchingServiceTests(unittest.TestCase):
         with self.assertRaises(ExternalAIStructuredError):
             parse_external_ai_matching_response(json.dumps(unexpected))
 
+    # Separate recoverable draft edits from conditions that would make a published match ambiguous.
     def test_missing_invalid_and_duplicate_pairs_are_blocking_but_repairable(self):
         bad_pairs = [
             {"left": "Repeated", "right": "Shared", "category": "", "explanation": ""},

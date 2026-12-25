@@ -190,6 +190,7 @@ def _snapshot_runtime_questions(
     return runtime_copy, db_copy, runtime_count + db_count
 
 
+# Preserve quiz dependencies that still point into a pack before a pack replacement can invalidate those paths.
 def _snapshot_existing_pack_dependencies(
     pack_id,
     *,
@@ -424,6 +425,7 @@ def _load_staged_content_pack(token, *, content_pack_stage_path, safe_pack_child
     return stage_dir, pack_root, metadata
 
 
+# The reviewed archive is tied to the contents and relative paths of the staged files, not the upload filename.
 def _staged_pack_tree_sha256(root):
     """Bind a transient review to its exact extracted pack bytes and paths."""
     digest = hashlib.sha256()
@@ -544,6 +546,7 @@ def stage_content_pack_upload(
         raise
 
 
+# Re-open the staged pack for installation instead of trusting details supplied by the confirmation form.
 def install_staged_content_pack(
     token,
     *,

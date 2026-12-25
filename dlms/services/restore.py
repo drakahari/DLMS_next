@@ -621,6 +621,7 @@ def finish_restore_operation_cleanup(
         raise RuntimeError("Restore journal cleanup did not complete")
 
 
+# Journal the rollback phase before using the safety backup so interrupted recovery can be recognized on the next startup.
 def rollback_restore_operation(
     journal_path, journal, paths, *, update_journal, checkpoint,
     remove_directory, validate_backup, extract_backup, validate_semantics,
@@ -672,6 +673,7 @@ def read_restore_operation_journal(path, *, validate_journal):
     return journal, validate_journal(journal, path)
 
 
+# Use the persisted phase to decide whether to abandon untouched staging, preserve a completed restore, or roll back.
 def recover_one_restore_operation(
     journal_path, journal, paths, *, pre_mutation_states, preserve_states,
     finish_cleanup, validate_current_database, db_path, rollback,
@@ -741,6 +743,7 @@ def reconcile_restore_operations(
     return report
 
 
+# Do not apply staged data to the live profile until validation, safety backup, capacity, and journal preparation have succeeded.
 def complete_staged_restore(
     token, *, restore_staging_dir, validate_backup, require_owned_root,
     extract_backup, validate_semantics, prepare_database, create_backup,

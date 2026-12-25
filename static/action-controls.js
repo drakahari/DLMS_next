@@ -62,6 +62,7 @@
         if (active) descriptions.get(active).hidden = true;
         active = null;
     }
+    // Place the hint within the viewport even when the action sits against a screen edge.
     function position() {
         if (!active) return;
         const tip = descriptions.get(active), box = active.getBoundingClientRect();
@@ -115,6 +116,7 @@
             }
         }, 150); // Let the pointer cross the small gap to the hoverable tip.
     }
+    // Enhance only eligible controls; the original link or button remains the interactive target.
     function enhance() {
         for (const [node, tip] of descriptions) {
             if (!node.isConnected) {

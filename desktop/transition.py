@@ -138,6 +138,7 @@ def dataset_identity(app) -> str:
     return h.hexdigest()
 
 
+# Record the prior dataset and the chosen archive before asking the underlying app to restore it.
 def begin(paths, name, app, token: str, archive: Path, *, expected_digest: str | None = None):
     if read_transition(paths) is not None:
         raise TransitionUnresolved("A previous Desktop data transition is unresolved")
@@ -180,6 +181,7 @@ def source_checkpoint(paths, state: str, journal: dict):
     _synthetic_abort(paths, f"source-{state}")
 
 
+# Preserve cleanup evidence so the desktop transition can identify a restore after its source journal is gone.
 def source_cleanup_receipt(paths, journal: dict):
     """Called before the source journal's final unlink, including startup repair."""
     record = read_transition(paths)
@@ -229,6 +231,7 @@ def pre_import_journal(paths):
         raise TransitionUnresolved("Source restore journal requires inspection before startup") from exc
 
 
+# Move retired browser state aside rather than loading it into the new dataset generation.
 def _quarantine(paths, record):
     root = paths["root"]
     target = root / "quarantine" / record["old_epoch"] / f"adoption-{record['token']}"
@@ -289,6 +292,7 @@ def _quarantine(paths, record):
         _synthetic_abort(paths, f"quarantine-{key}-recorded")
 
 
+# Use persisted restore evidence to settle the transition before the browser opens the profile.
 def finalize(paths, name, app, pre_journal=None):
     """Run under the backend writer lock, before action replay/readiness."""
     record = read_transition(paths)

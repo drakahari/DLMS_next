@@ -38,6 +38,7 @@
     if (confirmSelected) confirmSelected.disabled = count === 0;
   }
 
+  // Check both sides of every pair before bulk confirmation; the server owns final validation.
   function cardValidity(card) {
     if (card.querySelector('[data-pdf-role="delete"]')?.checked) {
       return { valid: false, reason: "excluded" };
@@ -81,6 +82,7 @@
     return { valid: true, reason: "" };
   }
 
+  // Keep the available round sizes and edit buttons consistent with the current pair count.
   function syncPairControls(card) {
     const rows = pairRows(card);
     rows.forEach((row, index) => {
@@ -126,6 +128,7 @@
     card.querySelector('[data-pdf-role="select"]')?.addEventListener(
       "change", updateSelectionCount,
     );
+    // Any change to the reviewed content invalidates the earlier confirmation.
     card.addEventListener("input", (event) => {
       if (event.target.matches(
         '[data-pdf-role="question"],[data-pdf-role="explanation"],' +
@@ -198,6 +201,7 @@
       resetConfirmation(card);
     });
   });
+  // Leave invalid selections available for correction and explain why each was skipped.
   confirmSelected?.addEventListener("click", () => {
     const skipped = [];
     let confirmed = 0;
@@ -227,6 +231,7 @@
     }
   });
 
+  // Serialize each pair as a single record so reordering cannot separate terms from definitions.
   form?.addEventListener("submit", () => {
     const payload = cards.map((card) => {
       const concepts = String(

@@ -75,6 +75,7 @@ class WindowEvents(QObject):
         self.timer.start()
         self.bind_native()
 
+    # Reserve room to write the final record while enforcing both capture limits.
     def emit(self,event,**fields):
         if self.stopped:return
         if time.monotonic()-self.started>=CAPTURE_SECONDS:self.stop('duration');return
@@ -86,6 +87,7 @@ class WindowEvents(QObject):
             self.bytes+=len(raw);self.records+=1
         except OSError:self.stop('io-error')
 
+    # Use a generation to discard delayed signals from a previous browser view.
     def bind(self,view):
         if self.stopped:return
         self.serial+=1;serial=self.serial;self.view=weakref.ref(view);self.page=weakref.ref(view.page())
@@ -120,6 +122,7 @@ class WindowEvents(QObject):
         native.screenChanged.connect(lambda _:self.emit('screen-change'))
         self.emit('native-window-bound')
 
+    # Observe lifecycle events and counts without consuming events or recording input contents.
     def eventFilter(self,obj,event):
         if not self.stopped:
             kind=event.type()
@@ -141,6 +144,7 @@ class WindowEvents(QObject):
                 self.emit('native-surface',kind=int(event.surfaceEventType().value) if hasattr(event,'surfaceEventType') else -1)
         return False
 
+    # Record bounded local presentation state periodically, without copying page contents.
     def sample(self):
         if self.stopped:return
         window=self.window()

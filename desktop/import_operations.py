@@ -143,6 +143,7 @@ def _read_stage(stage):
     return data
 
 
+# Match the staged input to the accepted operation before reuse.
 def _bound_stage(app, token, identity):
     stage = _stage(app, token)
     metadata = _read_stage(stage)
@@ -162,6 +163,7 @@ def _identity(profile_identity, token, archive_sha, index):
     return f"{int(digest[:18], 16)}_{digest[18:26]}"
 
 
+# Record what was accepted before applying import changes.
 def _prepared(app, token, profile, identity, stage, metadata, report):
     path = _file(profile, identity["epoch"], token)
     if path.exists():
@@ -237,6 +239,7 @@ def _semantic(payload):
     return result
 
 
+# Verify the published import against the accepted report rather than trusting that the target merely exists.
 def _verify_committed(app, op, item, journal, paths, *, report_override=None):
     quiz_id = journal["quiz"]["id"]
     html = journal["registry"]["html"]
@@ -350,6 +353,7 @@ def record_publication_outcome(app, journal, outcome, paths):
         _write(path, op)  # Must precede publication-journal removal.
 
 
+# Prepare media from the accepted staging area before sending it through publication.
 def _prepare_media(app, op, report):
     bucket = "portable_import_" + op["token"]
     root = Path(app.QUIZ_ASSET_FOLDER) / bucket
@@ -391,6 +395,7 @@ def _prepare_media(app, op, report):
     return bucket, root
 
 
+# Compare the actual media tree to the operation’s expected files.
 def _verify_tree(root, expected, label, *, base=None, allow_missing_empty=False):
     if base is not None and (root.parent != base or base.is_symlink() or not base.is_dir()):
         raise ImportUnresolved(f"{label} bucket is outside its owned directory")
@@ -444,6 +449,7 @@ def _remove_stage(stage):
     shutil.rmtree(stage)
 
 
+# Drive the staged import from its journal so retry can distinguish a new operation from recorded work.
 def install(app, token):
     with app._profile_snapshot.access(app.APP_DATA_DIR, exclusive=True), _MUTEX, app.registry_lock:
         profile, identity = _profile()

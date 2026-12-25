@@ -14,6 +14,7 @@
   const countHelp = document.getElementById("externalAiCountHelp");
   const workflowHelp = document.getElementById("externalAiWorkflowHelp");
 
+  // Matching creates one activity with multiple pairs; choice mode counts individual questions.
   function syncWorkflow() {
     const matching = contentType?.value === "matching";
     if (count) count.min = matching ? "2" : "1";
@@ -33,6 +34,7 @@
   contentType?.addEventListener("change", syncWorkflow);
   syncWorkflow();
 
+  // Try the modern clipboard first, then preserve manual copying on browsers that block it.
   async function copyPrompt() {
     if (!prompt?.value || !copyButton) return;
     try {

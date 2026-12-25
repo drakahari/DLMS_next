@@ -66,6 +66,7 @@ class DesktopWindow(QtDesktopWindow):
         """Native setup failed before the base restore transaction began."""
 
     @browser_operation
+    # Keep the chooser tied to the operation that opened it.
     def _choose_backup(self, *, still_authorized=None):
         context = (self.mode, self.view, self._browser_generation,
                    getattr(self, '_settings_generation', None))
@@ -152,6 +153,7 @@ class DesktopWindow(QtDesktopWindow):
             return False
         return super()._feedback(ticket, message, severity)
 
+    # Check a transient browser download still belongs to the current page before accepting it.
     def _blob_download_current(self, request, origin):
         from .webview2_runtime import canonical_blob_download
         view = self.view
@@ -212,6 +214,7 @@ class DesktopWindow(QtDesktopWindow):
             return
         return begin_export(self, request, local=local)
 
+    # Keep the remote page hidden until the shell has decided it can be shown.
     def _set_server_page_exposed(self, exposed, *, loading=False):
         super()._set_server_page_exposed(exposed, loading=loading)
         if self.mode=='server' and self.view is not None:
@@ -393,6 +396,7 @@ class DesktopWindow(QtDesktopWindow):
             self._server_load_finished(True)
             return
         return super()._server_load_information(info,page,generation)
+    # Set up the Windows native Local renderer for the owned loopback backend.
     def _show_webview(self):
         self.mode = "local"
         self._update_mode_toolbar()
@@ -452,6 +456,7 @@ class DesktopWindow(QtDesktopWindow):
         route = "/_desktop/maintenance" if self.maintenance_transition else "/"
         self.view.setUrl(QUrl(f"http://127.0.0.1:{self.port}{route}"))
 
+    # Use a separate native renderer and browser storage for the configured Server origin.
     def _show_server(self):
         server = self.mode_config["server"]
         if server is None:

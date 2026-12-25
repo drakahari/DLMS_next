@@ -42,6 +42,7 @@ def verify_maintenance_inputs(wheels, sources):
             raise ValueError('Mac build dependency drift: ' + name)
 
 
+# Hash the first-party runtime and locked inputs for build provenance.
 def runtime_inventory():
     files = []
     for tree in ('desktop', 'dlms', 'package_macos', 'templates', 'static', 'desktop_assets'):
@@ -51,6 +52,7 @@ def runtime_inventory():
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(set(files))}
 
 
+# Record link targets separately from file bytes, rejecting links outside the bundle.
 def app_inventory(app):
     files = {}
     for path in sorted(app.rglob('*')):
@@ -81,6 +83,7 @@ def prepare_materials(stage, inputs, cache, source, patch, candidate):
                          tesseract_license, tesseract_license, license_file),
                          stage / 'ocr', repository_root=ROOT)
     notices, native = prepare(stage, inputs, cache, source=source, patch=patch, candidate=candidate)
+    # Check the packaged language model against the source companion inventory.
     model=native['english_model']
     for packaged in ocr.rglob('eng.traineddata'):
         if digest(packaged)!=model['sha256']:

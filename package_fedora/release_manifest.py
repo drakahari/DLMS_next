@@ -7,6 +7,7 @@ import re
 
 def checksum_manifest(files: list[Path]) -> bytes:
     names=set();lines=[]
+    # Sort and constrain names so a separate publisher can reproduce an unambiguous checksum list.
     for path in sorted(files,key=lambda p:p.name):
         if path.is_symlink() or not path.is_file():raise ValueError('Release inputs must be regular files')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*',path.name) or path.name in names:raise ValueError('Unsafe or duplicate release filename')

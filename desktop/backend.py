@@ -99,10 +99,12 @@ def main() -> int:
     port = int(os.environ["DLMS_DESKTOP_PORT"])
     if not 1024 <= port <= 65535:
         raise ValueError("Invalid desktop loopback port")
+    # Use the launcher’s reserved socket so there is no gap between choosing and binding the port.
     bound = socket.socket(fileno=socket_fd)
     if bound.family != socket.AF_INET or bound.getsockname() != ("127.0.0.1", port):
         raise RuntimeError("Inherited socket is not the reserved Desktop loopback endpoint")
 
+    # Tie the backend lifetime to the launcher, even if the launcher cannot shut down cleanly.
     def parent_watchdog():
         try:
             os.read(parent_pipe, 1)  # EOF only when the owning launcher exits.
@@ -120,6 +122,7 @@ def main() -> int:
     threading.Thread(target=parent_watchdog, name="desktop-parent-watchdog", daemon=True).start()
     writer_lock = acquire_writer_lock(paths["root"] / "backend-writer.lock")
     from .maintenance import read_marker, serve_transition
+    # An incomplete maintenance job may expose a reconciliation page, but never the normal app.
     maintenance = read_marker(name)
     if maintenance is not None:
         if maintenance["phase"] not in {"committed", "browser_check_pending"}:
@@ -196,6 +199,7 @@ def main() -> int:
     from .profile_state import atomic_json
     from .requests import PendingRequests, KINDS
 
+    # Settle a pending restore before replaying actions against the resulting dataset.
     finalize(paths, name, captured_app, pre_restore_journal)
     actions = DurableActions(paths, name, captured_app)
     actions.reconcile()  # accepted files are authority even if Chromium lost storage

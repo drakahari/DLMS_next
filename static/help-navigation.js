@@ -1,4 +1,5 @@
 (() => {
+  // Use one global chapter order on every Help page.
   const topics = [
     ['getting-started', 'Getting Started & Navigation'],
     ['quizzes', 'Taking Quizzes'],
@@ -35,6 +36,7 @@
       toc.appendChild(link);
     });
 
+    // Build the local table of contents from actual article headings, not a second list of links.
     const anchors = Array.from(document.querySelectorAll('article .help-anchor[id]'));
     if (!anchors.length) return;
     const localHeading = document.createElement('strong');

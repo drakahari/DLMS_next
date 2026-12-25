@@ -22,6 +22,7 @@
             try { sessionStorage.setItem(key, JSON.stringify(intent)); } catch (_) { /* Storage unavailable. */ }
         });
     });
+    // Consume the stored navigation intent once so future visits do not jump to an old edit.
     let intent;
     try {
         intent = JSON.parse(sessionStorage.getItem(key) || 'null');

@@ -161,6 +161,7 @@ def build_anki_rows_for_quiz(quiz_id, *, get_db):
     return quiz["title"] or "DLMS Quiz", deck_rows
 
 
+# Use the stored miss snapshots rather than rewriting the history from the current quiz. Older rows can lack a question ID.
 def build_anki_rows_for_missed(
     quiz_id=None,
     min_misses=1,
@@ -345,6 +346,7 @@ def build_anki_rows_for_missed(
     return cards
 
 
+# Reuse the card builder for summary counts so the badge and actual export follow the same filters.
 def get_anki_missed_summary(quiz_id=None, *, build_rows_for_missed):
     """Return non-destructive performance counts for the Anki Tools UI."""
     all_cards = build_rows_for_missed(quiz_id, 1, "all")
@@ -701,6 +703,7 @@ def make_safe_anki_deck_name(name, fallback="DLMS Anki Deck"):
     return (cleaned[:120].rstrip() or fallback)
 
 
+# Build rows from the stored answer data before converting them into Anki’s text representation.
 def export_anki_tsv_for_quiz(quiz_id, *, get_db):
     conn = get_db()
     cur = conn.cursor()

@@ -13,6 +13,7 @@
     opened = opened.slice(-100);
     try { sessionStorage.setItem(key, JSON.stringify({opened, pages:Object.fromEntries(Object.entries(pages).filter(([id])=>opened.includes(id)).slice(-100))})); } catch (_) {}
   }
+  // Load server-rendered detail on demand and constrain pagination to this session’s path.
   async function load(node, url, focus = false) {
     const content = node.querySelector('[data-session-content]');
     if (node.dataset.loading) return;
@@ -38,6 +39,7 @@
       content.replaceChildren(message, retry);
     } finally { delete node.dataset.loading; content.removeAttribute('aria-busy'); }
   }
+  // Keep normal modified clicks available for opening a history page in a separate tab.
   root.querySelectorAll('[data-history-session], [data-history-disclosure]').forEach(node => {
     if (opened.includes(node.dataset.historySession || node.id)) node.open = true;
     node.addEventListener('toggle', () => {

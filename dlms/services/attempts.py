@@ -76,6 +76,7 @@ def _question_response_context(cur, quiz_id, question_number):
     ).fetchone()
 
 
+# Look up the stored source position, not the order in which an exam displayed the question.
 def _question_response_context_by_ordinal(cur, quiz_id, ordinal):
     """Resolve one question by the same stable order used by runtime quizzes."""
     return cur.execute(
@@ -298,6 +299,7 @@ def _validate_question_response(
     return result
 
 
+# Validate missed-question snapshots against the attempt’s question context before they are stored alongside history.
 def _validate_missed_details(
     cur,
     raw_details,
@@ -753,6 +755,7 @@ def _record_learning_event(
     )
 
 
+# Resolve a matching retry before inserting rows or recording learning events, so repeated submissions do not inflate history.
 def persist_attempt(
     conn,
     cur,

@@ -56,6 +56,7 @@ def _bind_dependencies(view_func, dependencies):
     return bound_view
 
 
+# The service validates and records the attempt; this route converts invalid input into a client error and rolls back failed requests.
 def record_attempt(dependencies):
     data = request.get_json(silent=True)
 
@@ -76,6 +77,7 @@ def record_attempt(dependencies):
         conn.close()
 
 
+# Keep a study-state conflict distinct from invalid input so callers receive a conflict response rather than a generic error.
 def record_study_learning_event(dependencies):
     data = request.get_json(silent=True)
 
@@ -174,6 +176,7 @@ def smart_review_preview_api(dependencies):
         conn.close()
 
 
+# Generate questions from tagged source content only when the weak topics have enough evidence to qualify.
 def smart_review_generate(dependencies):
     try:
         requested = int(request.form.get("question_count", "20"))
@@ -386,6 +389,7 @@ def _topics_for_review_scope(topics, scope):
     ]
 
 
+# Apply the selected schedule scope before looking up candidates; this endpoint previews options without generating a new quiz.
 def spaced_review_preview_api(dependencies):
     scope = str(request.args.get("scope") or "due").strip().lower()
     conn = dependencies.get_db()

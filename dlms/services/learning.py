@@ -385,6 +385,7 @@ def _retention_schedule_for_topic(topic, now=None):
             "decay_rate_per_day": 0.0,
         }
 
+    # A small sample is a reason to build evidence, not to mark the topic overdue.
     if evidence < 3:
         interval_days = 1
         review_state = "build_evidence"

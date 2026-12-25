@@ -8,6 +8,7 @@ import ast
 def application_version(root=None):
     """Read canonical metadata without starting the application or opening data."""
     root = Path(root) if root is not None else Path(__file__).resolve().parents[1]
+    # Read the version literal without importing app.py and triggering startup side effects.
     values = [node.value.value for node in ast.parse((root / 'app.py').read_text(encoding='utf-8')).body
               if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'APP_VERSION' for t in node.targets)
               and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)]
@@ -19,6 +20,7 @@ def application_version(root=None):
 def information():
     root=Path(sys._MEIPASS) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[1]
     path=root/'desktop_assets/build-info.json'
+    # Unpackaged source may identify itself without pretending to be a qualified release.
     if not path.exists():
         return {'application_version':application_version(root),'release':'source-tree candidate (unpublished)','source_commit':'unpackaged development',
                 'target':sys.platform+' source tree','support':'Development source; packaged platform qualification is separate'}

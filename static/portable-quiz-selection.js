@@ -16,6 +16,7 @@
     let page = 0;
     let filtered = [];
     const checkbox = row => row.querySelector('input[name=quiz_ids]');
+    // Filtering and paging only change visibility; exports still include selected quizzes off-screen.
     const update = () => {
         const query = search.value.trim().toLocaleLowerCase();
         filtered = rows.filter(row => (!folder.value || row.dataset.folder === folder.value)

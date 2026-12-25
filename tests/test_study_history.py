@@ -40,6 +40,7 @@ class StudyHistoryTests(unittest.TestCase):
         match=re.search(r'href="([^"]+)"[^>]*>'+re.escape(label)+r'</a>',html)
         return unescape(match[1]) if match else None
 
+    # Keep the initial history payload bounded while disclosure details and legacy rows paginate separately.
     def test_large_history_independent_keyset_boundaries_and_no_eager_details(self):
         self.seed()
         with mock.patch.object(foundation.study,'public_session',side_effect=AssertionError('eager details')):
@@ -120,6 +121,7 @@ class StudyHistoryTests(unittest.TestCase):
         self.assertIn('<li value="26">',second)
         self.assertEqual(len(re.findall(r'<li value=',second)),25)
 
+    # Completion and the number of saved answers are distinct evidence.
     def test_recorded_finish_does_not_invent_missing_saved_coverage(self):
         self.seed(count=1,legacy=0)
         with closing(dlms.get_db()) as conn, conn:conn.execute('DELETE FROM study_responses')

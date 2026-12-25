@@ -25,6 +25,7 @@ from .isolation import PROJECT, FROZEN
 from .webview2_paths import BrowserPathError, require_browser_path
 
 
+# Translate Qt logical dimensions to the native host’s physical pixels.
 def physical_viewport(width: int, height: int, scale: float) -> dict:
     """Describe Qt's native pixel extent and its logical content scale."""
     if (not isinstance(width, int) or isinstance(width, bool) or width < 1
@@ -126,6 +127,7 @@ class _LifecycleState(IntEnum):
     Unknown = -1
 
 
+# Expose the Qt-facing page interface while the renderer lives in a separate native host.
 class Page(QObject):
     FileSelectionMode = QWebEnginePage.FileSelectionMode
     loadStarted = Signal()
@@ -384,6 +386,7 @@ class View(QWidget):
     def url(self): return self.page().url()
     def title(self): return self.page().title()
 
+    # Start the native renderer with the profile paths chosen by the shell.
     def _start(self):
         if self.process is not None: return
         owner, profile = self.page().owner, self.page().profile
@@ -440,6 +443,7 @@ class View(QWidget):
         else:
             self._write(item)
 
+    # Keep command transmission at one boundary between the Qt shell and native renderer.
     def _write(self, item):
         if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
             interceptor = self.page().profile.interceptor
@@ -512,6 +516,7 @@ class View(QWidget):
         chunk = bytes(self.process.readAllStandardError())
         if len(self._stderr) < 65536: self._stderr.extend(chunk[:65536-len(self._stderr)])
 
+    # Process complete lines from stdout; the native process can split one message across reads.
     def _read(self):
         self._buffer.extend(bytes(self.process.readAllStandardOutput()))
         if len(self._buffer) > 4*1024*1024:
@@ -698,6 +703,7 @@ class View(QWidget):
                     if kind == 'file-picker-failed' else
                     'The print request could not be completed; no PDF was reported. Retry from the current page.')
 
+    # Expire commands whose native replies never arrive instead of retaining callbacks indefinitely.
     def _expire_callbacks(self):
         now = time.monotonic()
         if (not self._ready and not self._retiring and self._startup_deadline is not None
@@ -790,6 +796,7 @@ class View(QWidget):
         return (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
                 and pid == getattr(self, '_retired_pid', None) and (expected is None or expected == pid))
 
+    # Wait for proven renderer retirement before releasing resources still used by the host.
     def _release_retired_resources(self):
         for request in getattr(self, '_downloads', {}).values():
             request.finish('interrupted', 'The owned native writer retired before completion', native_done=True)

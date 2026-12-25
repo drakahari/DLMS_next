@@ -292,6 +292,7 @@ def _marker_components(image: Image.Image, box: tuple[int, int, int, int]):
     return components
 
 
+# Treat nested detections as parts of one candidate rather than counting the same result icon twice.
 def _merge_nested_marker_components(components, *, max_icon_size: int = 72):
     """Join an outlined circle and its disconnected interior glyph."""
 
@@ -883,6 +884,7 @@ def _aligned_choice_block(lines: list[OCRLine], source_width: int) -> bool:
     return True
 
 
+# Track source-label exceptions separately from the normalized label the reviewer sees.
 def _source_label(raw_label: str, expected: str) -> tuple[str, str | None]:
     label = raw_label.upper()
     if label == expected:
@@ -983,6 +985,7 @@ def _expected_multiple_count(text: str) -> int | None:
     return int(value)
 
 
+# Only feedback with an explicit correctness classification can contribute an answer index.
 def _explicit_feedback_choice_indexes(
     explanation: str, choice_texts: list[str]
 ) -> list[int]:
@@ -1276,6 +1279,7 @@ def _region_choice_rows(
     return rows
 
 
+# Keep text confidence, choice-layout confidence, and evidence of correctness separate: legible choices alone do not prove an answer.
 def _infer_one_question(
     lines: list[OCRLine],
     *,
@@ -1516,6 +1520,7 @@ def _infer_one_question(
             explicit_answers = _answer_labels(feedback_match.group(1))
             if explicit_answers:
                 correctness_evidence = "explicit_feedback"
+    # Keep the source order while removing repeated evidence for the same answer.
     explicit_answers = list(dict.fromkeys(explicit_answers))
     valid_labels = set(OCR_LABELS[: len(choice_texts)])
     correct_answers = [answer for answer in explicit_answers if answer in valid_labels]

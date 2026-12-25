@@ -35,6 +35,7 @@ def _private_root(paths: dict[str, Path]) -> Path:
     return root
 
 
+# Capture the file identity from the chooser path before opening the selected archive.
 def _source_path(path: Path) -> tuple[Path, os.stat_result]:
     raw = path.absolute()
     if (not path.is_absolute() or (os.name != "nt" and path.anchor != "/")
@@ -149,6 +150,7 @@ def _archive_path(paths: dict[str, Path], token: str) -> Path:
     return paths["root"] / "imports" / f"{token}.zip"
 
 
+# Capture a private copy for review so restore does not depend on the original path staying unchanged.
 def prepare(paths: dict[str, Path], name: str, source: Path, *, after_chunk=None) -> dict:
     """Publish a private copy and receipt only after stable-copy checks pass."""
     identity = read_manifest(paths, name)
@@ -252,6 +254,7 @@ def read(paths: dict[str, Path], name: str, token: str, *, state: str | None = N
     return value
 
 
+# Require the expected previous receipt state before advancing a selection.
 def advance(paths: dict[str, Path], name: str, token: str, old: str, new: str,
             *, check_epoch: bool = True) -> dict:
     if (old, new) not in {("ready", "confirmed"), ("ready", "canceled"),

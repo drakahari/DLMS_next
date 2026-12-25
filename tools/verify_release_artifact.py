@@ -363,6 +363,7 @@ def _verify_macos_zip(path: Path, target: str, version: str) -> list[str]:
     return errors
 
 
+# Check the staged native artifact rather than inferring its contents or architecture from its filename alone.
 def verify_artifact(artifact: Path, target: str, version: str) -> list[str]:
     """Return structural/name/architecture errors for one staged artifact."""
     errors: list[str] = []

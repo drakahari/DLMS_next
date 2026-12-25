@@ -76,6 +76,7 @@ class UnsupportedDatabaseSchemaVersionError(RuntimeError):
     """Raised when a database belongs to a newer DLMS schema generation."""
 
 
+# Open a foreign-key-aware connection for ordinary requests. Schema creation and migration belong to bootstrap.
 def get_db(db_path, *, sqlite_module=None):
     sqlite_module = sqlite3 if sqlite_module is None else sqlite_module
     conn = sqlite_module.connect(db_path)
@@ -370,6 +371,7 @@ def _validate_current_database_schema(
         certification_schema.validate_date_contract(conn)
 
 
+# Reject newer or incomplete schemas before migration; validate a current database without rewriting it.
 def bootstrap_database(
     db_path,
     *,
@@ -419,6 +421,7 @@ def bootstrap_database(
             validate_current_schema(conn)
             return {"status": "current", "version": version}
 
+        # Hold the write lock while stepping through legacy versions and validating the final schema.
         conn.execute("BEGIN IMMEDIATE")
         if "schema_meta" not in tables:
             conn.execute("""

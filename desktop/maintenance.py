@@ -165,6 +165,7 @@ def _digest(inventory: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+# Record the closed dataset before making changes, then verify the copy against that inventory.
 def _copy_verified(source: Path, target: Path) -> str:
     before = _file_inventory(source)
     directories = _directory_inventory(source)
@@ -265,6 +266,7 @@ def _close_checkpoint(paths: dict[str, Path], manifest: dict) -> dict | None:
         raise MaintenanceUnresolved("Browser close checkpoint needs inspection") from exc
 
 
+# Persist the browser’s view of pending work before asking the closed backend to change data.
 def browser_preflight(name: str, operation_id: str, snapshot: dict) -> dict:
     """Called by the owning Qt window before it closes its normal page."""
     paths = profile_paths(name, create=False)
@@ -381,6 +383,7 @@ def affected_browser_keys(scope: str, snapshot: dict, *, backend: Path | None = 
     return sorted(keys)
 
 
+# Plan the browser cleanup as a separate step; the backend may have committed already.
 def browser_transition_plan(name: str, observed: dict) -> dict:
     marker = read_marker(name)
     if marker is None or marker["phase"] not in {"committed", "browser_check_pending"}:
@@ -440,6 +443,7 @@ def complete_browser_transition(name: str, observed_after: dict, *, removed_now:
     return marker
 
 
+# Advance the dataset generation only through the recorded maintenance operation.
 def _publish_epoch(name: str, marker: dict) -> dict:
     """Idempotent after a crash on either side of manifest publication."""
     from .profile_state import publish_manifest
@@ -972,6 +976,7 @@ def run(name: str, scope: str, operation_id: str) -> dict:
         return _run_locked(name, scope, operation_id, paths, manifest)
 
 
+# Keep the backend writer lock while capturing, changing, and validating the dataset.
 def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path], manifest: dict) -> dict:
     writer = acquire_writer_lock(paths["root"] / "backend-writer.lock")
     try:
@@ -1008,6 +1013,7 @@ def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path]
             _abort(paths, "prepared")
             if _digest(_file_inventory(paths["backend"])) != digest:
                 raise MaintenanceUnresolved("Closed source changed after preimage")
+            # Publish the phase before touching the source so recovery knows a partial write is possible.
             value["phase"] = "mutation_started"
             _write(name, value)
             _abort(paths, "mutation_started")
@@ -1023,6 +1029,7 @@ def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path]
                 after_files = _file_inventory(paths["backend"])
                 _validate_files(scope, before_files, after_files, recovery / "backend")
                 _validate_configuration(app, scope, paths["backend"])
+                # Only mark the change committed after the database, files, and configuration have passed validation.
                 value["postimage_sha256"] = _digest(after_files)
                 value["postimage_directories"] = _digest(_directory_inventory(paths["backend"]))
                 value["phase"] = "committed"
@@ -1066,6 +1073,7 @@ def _reconcile_locked(name: str, value: dict, paths: dict[str, Path], source: Pa
         def original(root: Path) -> bool:
             return (_digest(_file_inventory(root)) == value["preimage_sha256"]
                     and (expected_dirs is None or _digest(_directory_inventory(root)) == expected_dirs))
+        # Check the committed result before letting the browser finish its part of the transition.
         if value["phase"] in {"committed", "browser_check_pending", "epoch_publication_pending", "browser_done"}:
             if _digest(_file_inventory(paths["backend"])) != value["postimage_sha256"]:
                 raise MaintenanceUnresolved("Committed maintenance result changed before browser reconciliation")

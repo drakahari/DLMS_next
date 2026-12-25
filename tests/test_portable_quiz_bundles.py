@@ -243,6 +243,7 @@ class PortableQuizBundleTests(unittest.TestCase):
         connection.close()
         self.assertEqual(before, after)
 
+    # Round trips cover both question formats and preserve original data when destination names collide.
     def test_choice_matching_metadata_folders_and_media_round_trip_with_collision(self):
         source_bucket = Path(dlms.QUIZ_ASSET_FOLDER) / "source_media"
         source_bucket.mkdir(parents=True)
@@ -539,6 +540,7 @@ class PortableQuizBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(bundles.PortableQuizBundleError, "Select at least one"):
             self._export([])
 
+    # Inspect untrusted bundle structure before any restored quiz can become visible.
     def test_manifest_rejects_unsafe_or_unexpected_structure_and_limits(self):
         baseline = self._minimal_manifest()
         cases = []
@@ -639,6 +641,7 @@ class PortableQuizBundleTests(unittest.TestCase):
         )
         self.assertTrue(all(plan["renamed"] for plan in plans))
 
+    # A failure partway through a collection must not leave an incomplete publish.
     def test_multi_quiz_failure_rolls_back_completed_publications_and_keeps_sources(self):
         first = self._seed("First Source", "first.html", [self._choice()])
         second = self._seed(
@@ -807,6 +810,7 @@ class PortableQuizBundleTests(unittest.TestCase):
             r = client.post('/quiz-bundles/export',data={'quiz_ids':str(quiz),'export_action':'preserve','warning_snapshot':signature},headers=csrf_headers(client,'/quiz-bundles'))
         self.assertEqual(500,r.status_code);self.assertNotIn('/secret',r.get_data(as_text=True));self.assertIn(' checked',r.get_data(as_text=True))
 
+    # Simulate interrupted exports so temporary jobs cannot occupy a processing slot indefinitely.
     def test_interrupted_stream_and_failed_build_release_files_and_export_slot(self):
         from dlms.services import portable_quiz_exports as exports
         quiz = self._seed('Stream fixture', 'stream.html', [self._choice()])

@@ -17,6 +17,7 @@
   const reviewForm = document.getElementById("pdfReviewForm");
   const labels = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+  // A reviewer approved the previous question and answer set, not later edits.
   function resetCorrectnessConfirmation(card) {
     if (reviewForm?.dataset.reviewResetConfirmationOnEdit !== "true") return;
     const confirmation = card.querySelector(
@@ -43,6 +44,7 @@
     return [...card.querySelectorAll('[data-pdf-role="choice-row"]')];
   }
 
+  // Normalize text for comparisons without changing what the reviewer typed.
   function normalizedReviewText(value) {
     return String(value || "")
       .normalize("NFKC")
@@ -65,6 +67,7 @@
     });
   }
 
+  // Bulk confirmation is a convenience check. The server validates the submitted draft again.
   function currentQuestionIsStructurallyValid(card) {
     if (card.querySelector('[data-pdf-role="delete"]')?.checked) {
       return { valid: false, reason: "excluded" };
@@ -133,6 +136,7 @@
     if (status) status.textContent = message;
   }
 
+  // Choice labels follow display order; stable row keys keep feedback with the original choice.
   function syncChoiceEditor(card) {
     const rows = choiceRows(card);
     const mode =
@@ -223,6 +227,7 @@
     return row;
   }
 
+  // Filtering changes visibility, not the existing selection or exclusion flags.
   document.querySelectorAll(".pdf-import-filter-row button").forEach((button) => {
     button.addEventListener("click", () => {
       document
@@ -275,6 +280,7 @@
       if (box) box.checked = false;
     });
   });
+  // Confirm only eligible cards and report exactly why the others were skipped.
   confirmSelectedButton?.addEventListener("click", () => {
     const selected = selectedCards();
     const confirmed = [];
@@ -316,6 +322,7 @@
   });
 
   cards.forEach((card) => {
+    // Keep the checked choice across modes, but do not silently drop extra correct answers.
     const modeSelect = card.querySelector('[data-pdf-role="answer-mode"]');
     let previousMode = modeSelect?.value || "single";
     modeSelect?.addEventListener("change", () => {
@@ -405,6 +412,7 @@
   updateSelectionCount();
 
   if (reviewForm) {
+    // Serialize the final display order and explicit correctness decisions, including hidden cards.
     reviewForm.addEventListener("submit", () => {
       const payload = [];
       document.querySelectorAll(".pdf-import-question-card").forEach((card) => {

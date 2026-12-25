@@ -67,6 +67,7 @@ def _exec_active(path, argv):
             os.set_inheritable(fd, False)
 
 
+# Keep a shared lock on the installed files while a verified launcher uses them.
 def _installation_read_lock(opt):
     import fcntl
     key = str(opt)
@@ -212,6 +213,7 @@ def main(*, instrumented: bool = False) -> int:
         raise RuntimeError("This entry point is only for a frozen Desktop build")
     _seal_private_descriptors()
     argv = sys.argv[1:]
+    # Handle package-specific bootstrap commands before parsing the normal profile options.
     if argv[:1] == ['--appimage-launch']:
         from .appimage_runtime import launch
         launch(argv[1:])
@@ -240,12 +242,14 @@ def main(*, instrumented: bool = False) -> int:
         _exec_active(str(selected), [str(selected), "--profile", args.profile,
                                  "--installed-pilot-root", str(root)])
         raise AssertionError("Pilot launcher exec unexpectedly returned")
+    # Keep test fault switches out of ordinary installed launches, even if inherited.
     if not instrumented:
         for key in tuple(os.environ):
             if key == "DLMS_DESKTOP_AUTOMATED" or key.startswith("DLMS_DESKTOP_TEST_"):
                 os.environ.pop(key, None)
         if any(arg.startswith(("--automated", "--fail-", "--pause-", "--synthetic-child", "--close-after-ready")) for arg in argv):
             raise ValueError("Development fault-injection options are unavailable in the normal package")
+    # Require the worker to present an allowed role, scoped root, and owning launcher context.
     if len(argv) >= 2 and argv[0] == "--desktop-worker":
         role = argv[1]
         if role not in _ROLES or not os.environ.get("DLMS_DESKTOP_DATA_ROOT"):

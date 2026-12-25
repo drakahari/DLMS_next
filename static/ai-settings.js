@@ -8,6 +8,7 @@
     const snapshot=()=>JSON.stringify([...new FormData(form)].filter(([name])=>name!=='csrf_token'));
     const initial=snapshot();
     let leaving=false;
+    // Preserve the server’s unsaved flag as well as changes made since this page loaded.
     const dirty=()=>form.dataset.unsaved==='true'||snapshot()!==initial;
     const update=()=>{status.textContent=dirty()?'Unsaved changes — Save AI settings to apply all edits.':'No unsaved changes.';};
     form.addEventListener('input',update);

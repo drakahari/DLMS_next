@@ -461,6 +461,7 @@ def validate_dlms_backup(
     }
 
 
+# Extract only entries approved by validation, and only into an empty staging directory.
 def extract_validated_backup(
     zip_path,
     target_root,
@@ -683,6 +684,7 @@ def normalize_restored_portal_custom_ai_url(
     return {"status": status}
 
 
+# Check restored files as data before allowing the staged profile to become live.
 def validate_restored_assets(
     staged_data_root,
     *,

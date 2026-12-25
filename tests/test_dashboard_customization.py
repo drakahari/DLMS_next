@@ -196,6 +196,7 @@ def test_timestamp_boundary(raw, study, expected):
     assert activity_timestamp(raw, study) == expected
 
 
+# Only a durable save qualifies as activity; opening or abandoning a quiz is not evidence.
 def test_opening_abandonment_and_durable_save_retries(dashboard):
     quiz_id, html = publish()
     headers = csrf_headers(dashboard)
@@ -320,6 +321,7 @@ def test_legacy_orphan_and_public_attempt_identity(dashboard):
     assert dashboard.get("/api/attempts/public-id").status_code == 200
 
 
+# The dashboard is a bounded projection, not a migration or history write path.
 def test_activity_query_work_is_bounded_and_reads_do_not_write(dashboard):
     quiz_id, _ = publish()
     conn = dlms.get_db()

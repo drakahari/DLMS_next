@@ -119,6 +119,7 @@
         document.getElementById('mistakeBrowseStatus').textContent = `${quizzes.options.length} ${quizzes.options.length === 1 ? 'quiz' : 'quizzes'} shown · ${outside} selected individual ${outside === 1 ? 'quiz' : 'quizzes'} outside this view retained.`;
         sync();
     }
+    // Browse filters change what is visible, not what has been selected for the mix.
     function renderBrowse() {
         const visible = options.filter(o => browse.value === 'all' || (browse.value === 'selected' ? pickedFolders.has(o.folder) : o.folder === browse.value.slice(7)));
         quizzes.replaceChildren(); const names = document.getElementById('mistakeQuizNames'); names.replaceChildren();
@@ -161,6 +162,7 @@
         return value;
     }
     function envelope() { return {kind: 'study_mistakes', payload: pending, context: desktopContext}; }
+    // Desktop and browser may each retain a request; reconcile them before offering a retry.
     async function checkDesktopRecovery() {
         try {
             const capability = await fetch('/_desktop/request/context', {headers: {'X-DLMS-Recovery-Client': '1'}, cache: 'no-store'});

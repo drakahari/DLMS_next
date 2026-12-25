@@ -1,6 +1,7 @@
 /* Shared with Study question AI review. Copies only; no network or evidence. */
 (() => {
 "use strict";
+// Restore focus and scroll after the temporary copy field, so the learner stays on the same question.
 function copySynchronously(text) {
     const previousFocus = document.activeElement;
     const scrollX = window.scrollX;

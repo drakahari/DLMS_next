@@ -9,6 +9,7 @@ import sys
 from .isolation import FROZEN, PROJECT
 
 
+# Delegate process ownership to the platform adapter where one is required.
 def spawn_process(command, *, bound=None, **kwargs):
     if os.name == "nt":
         from .windows_processes import spawn
@@ -20,6 +21,7 @@ def spawn_process(command, *, bound=None, **kwargs):
     return subprocess.Popen(command, **kwargs)
 
 
+# Packaged workers re-enter the same executable; source workers use Python module entry points.
 def child_command(role: str, *args: str) -> list[str]:
     if role not in {"backend", "adopt", "maintenance", "removal"}:
         raise ValueError("Unknown Desktop worker role")
@@ -30,6 +32,7 @@ def child_command(role: str, *args: str) -> list[str]:
     return [sys.executable, "-m", f"desktop.{role}", *args]
 
 
+# Carry the selected renderer policy into workers and expose the project import root only in source mode.
 def source_environment(env: dict[str, str], *, include_app: bool = True) -> None:
     from .webview2_runtime import active as webview2_active
     if webview2_active():
@@ -49,6 +52,7 @@ def abstract_instance_socket() -> bool:
     return FROZEN and sys.platform.startswith("linux")
 
 
+# Use a profile- and user-specific identity for native instance focus requests.
 def instance_socket_name(profile_root: Path) -> str:
     if os.name == "nt":
         from .windows_processes import current, process_sid

@@ -98,6 +98,7 @@ def _reject_json_constant(value):
     raise ValueError(f"nonstandard JSON constant {value!r}")
 
 
+# Reject repeated keys and nonstandard numeric constants before checking fields in the manifest.
 def _strict_json_loads(payload):
     try:
         return json.loads(
@@ -1160,6 +1161,7 @@ def portable_quiz_bundle_stage_path(token, *, staging_folder):
     return os.path.join(staging_folder, token)
 
 
+# Validate a submitted bundle for review before it can enter the library publication flow.
 def stage_portable_quiz_bundle(
     upload,
     *,
@@ -1257,6 +1259,7 @@ def _collision_title(title, used_titles):
         suffix_number += 1
 
 
+# Choose unique local quiz titles before installation; importing a bundle should not overwrite an existing quiz by title.
 def plan_portable_quiz_bundle_import(manifest, existing_titles):
     """Return deterministic collision-safe titles without changing the manifest."""
     used = {_title_key(title) for title in existing_titles}

@@ -31,6 +31,7 @@ def main():
     for value in (a.ocr_bundle, a.notices, a.distribution_kit):
         if not value.is_dir():
             raise FileNotFoundError(value)
+    # Allow a verified archive to supply its exact source identity when no Git checkout is present.
     commit = a.source_commit or subprocess.check_output(
         (['git', '--git-dir=.dlms-git', '--work-tree=.'] if (root / '.dlms-git').is_dir() else ['git']) + ['rev-parse', 'HEAD'],
         cwd=root, text=True).strip()
@@ -68,6 +69,7 @@ def main():
             baseline_commit=commit, source_dirty=True,
             source_tree_sha256=a.source_tree_sha256), indent=2) + '\n')
     (output / 'build-info.json').write_text(json.dumps(info, indent=2) + '\n')
+    # Give the freezer build-local temporary/cache paths and explicit pinned companion inputs.
     env = dict(os.environ, DLMS_DESKTOP_BUILD_INSTRUMENTED='1' if a.instrumented else '0',
                DLMS_DESKTOP_HOST_PLATFORM_LIBS='1' if a.host_platform else '0',
                DLMS_DESKTOP_HOST_PLATFORM_REPORT=str(output / 'host-platform.json'),

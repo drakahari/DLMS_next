@@ -93,6 +93,7 @@ class SmartPDFReviewContractTests(unittest.TestCase):
         bank_id = response.headers["Location"].rsplit("/", 1)[-1]
         return dlms._load_pdf_question_bank(bank_id)
 
+    # Existing banks must remain readable without rewriting stored answer formats.
     def test_legacy_scalar_correct_loads_as_single_answer_without_rewriting_draft(self):
         choices = self._choices(4)
         original = self._draft("legacy_scalar", choices, correct="B")
@@ -138,6 +139,7 @@ class SmartPDFReviewContractTests(unittest.TestCase):
             messages = [message for _category, message in session.get("_flashes", [])]
         self.assertTrue(any("more than 26" in message for message in messages))
 
+    # Trace approved answer sets into the quiz runtime, where correctness affects grading.
     def test_multiple_answer_sets_convert_to_independent_runtime_correctness(self):
         for answers in (["A", "C"], ["A", "C", "F"]):
             with self.subTest(answers=answers):

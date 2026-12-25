@@ -200,6 +200,7 @@ def stage_pdf_ocr_task(
         raise
 
 
+# Before reading or removing staged files, verify that the directory belongs to the requested PDF OCR task.
 def _validated_marker(task_path: Path, task_id: str) -> dict[str, Any]:
     try:
         marker = json.loads((task_path / PDF_OCR_TASK_MARKER).read_text("utf-8"))
@@ -248,6 +249,7 @@ def staged_region_path(
     return candidate
 
 
+# Choose the largest useful OCR scale that still fits the configured pixel and side limits.
 def _bounded_render_scale(width_points: float, height_points: float) -> float:
     if width_points <= 0 or height_points <= 0:
         raise PDFOCRTaskError("The selected PDF page has invalid dimensions.")
@@ -332,6 +334,7 @@ def render_pdf_page(
             pass
 
 
+# Render a selected question region independently from a full-page OCR request.
 def render_pdf_region(
     staging_root: str | os.PathLike[str],
     task_id: str,

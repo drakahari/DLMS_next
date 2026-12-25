@@ -108,6 +108,7 @@
     return `sha256:${await sha256(identity)}`;
   }
 
+  // Derive validation limits from the actual quiz; saved browser data cannot define its own shape.
   function questionDescriptors(rawQuiz) {
     return rawQuiz.map(question => {
       const type = String(question?.type || "choice").toLowerCase();
@@ -241,6 +242,7 @@
     });
   }
 
+  // Validate the pending submission separately so recovery can retry it without inventing responses.
   function validatePendingAttempt(pending, quizId, descriptors, matchingVariants, maximumSeconds) {
     if (pending === null) return true;
     if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;
@@ -265,6 +267,7 @@
     return validateAnswers(responseAnswers, descriptors, matchingVariants);
   }
 
+  // Validate record shape and lifetime before inspecting quiz- or mode-specific fields.
   function validateRecordEnvelope(record, now = Date.now()) {
     if (!record || typeof record !== "object" || Array.isArray(record)) return false;
     if (!exactKeys(record, ["answers", "learningSessionId", "matchingVariants", "pendingAttempt", "quiz", "runtimeVersion", "schemaVersion", "session", "timer", "unacknowledgedStudyEvents", "view"])) return false;
@@ -311,6 +314,7 @@
     return true;
   }
 
+  // A well-formed record still must belong to this quiz revision and match its answer rules.
   function validateRecord(record, context, now = Date.now()) {
     if (!validateRecordEnvelope(record, now)) return false;
     if (!exactKeys(record, ["answers", "learningSessionId", "matchingVariants", "pendingAttempt", "quiz", "runtimeVersion", "schemaVersion", "session", "timer", "unacknowledgedStudyEvents", "view"])) return false;
@@ -477,6 +481,7 @@
     }
   }
 
+  // Dashboard summaries can inspect recovery records without claiming or editing them.
   function listStoredRecords({activeQuizIds = null, now = Date.now()} = {}) {
     try {
       const active = activeQuizIds === null
@@ -519,6 +524,7 @@
     }
   }
 
+  // Check server completion before offering a saved Study session to resume.
   async function reconcileCompletedStudy({quizId = null, activeQuizIds = null, limit = 2} = {}) {
     const completed = new Set();
     let unfinished = 0;
@@ -558,6 +564,7 @@
     return completed;
   }
 
+  // Each tab owns its snapshots through a token and revision, not by the quiz title alone.
   function createController(options) {
     const context = {
       quizId: String(options.quizId),
@@ -606,6 +613,7 @@
       }
     }
 
+    // Reread the saved record before writing so a stale tab cannot silently claim another session.
     function writeSnapshot({allowTakeover = false, preserveExisting = false} = {}) {
       if (!owned) return false;
       let current = null;
@@ -705,6 +713,7 @@
       return writeSnapshot({allowTakeover: true, preserveExisting});
     }
 
+    // Recheck the record the learner saw before explicitly transferring it to this tab.
     function claimStored(record) {
       const current = readStored();
       if (!current || current.session.revision !== record.session.revision
@@ -756,6 +765,7 @@
       }
     }
 
+    // Retry the stored submission instead of starting a fresh attempt.
     async function finishSavedSubmission() {
       const button = recoveryPanel?.querySelector(".quiz-recovery-resume");
       if (button?.disabled) return;
@@ -782,6 +792,7 @@
       options.startOver?.();
     }
 
+    // Keep the saved session choice separate from the normal Study and Exam controls.
     function renderPanel(record) {
       const modeSelect = document.getElementById("modeSelect");
       if (!modeSelect) return;

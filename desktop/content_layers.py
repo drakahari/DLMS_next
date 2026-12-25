@@ -1,6 +1,7 @@
 """Fixed, read-only content-layer metadata for opt-in window diagnostics."""
 
 ROLES=('shell','sidebar','main','cards')
+# Sample a fixed set of layout layers without returning page text, URLs, or document contents.
 LAYER_PROBE="""(() => {
 const bounded=n=>Math.max(-1000000,Math.min(1000000,Math.round(n)));
 const choice=(v,allowed)=>allowed.includes(v)?v:'other';
@@ -22,6 +23,7 @@ children:Math.min(100000,n.childElementCount)};};
 return {shell:layer('.dashboard-shell'),sidebar:layer('.dashboard-sidebar'),
 main:layer('.dashboard-main'),cards:layer('.dashboard-action-grid')};})()"""
 
+# Accept only the bounded, enumerated layout metadata the diagnostic probe is designed to emit.
 def valid_layers(value):
     if not isinstance(value,dict) or set(value)!=set(ROLES):return False
     enum_fields={'display':('none','block','inline','inline-block','flex','grid','contents','other'),

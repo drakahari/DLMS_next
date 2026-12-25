@@ -53,6 +53,7 @@ def _dlms_is_loopback_host(host):
         return False
 
 
+# Binding the server and opening a browser are separate decisions. An explicit opt-out still wins on an interactive desktop.
 def _dlms_parse_startup_options(argv=None, environ=None, desktop_available=None):
     """Resolve bind and browser options while keeping those choices independent."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -132,6 +133,7 @@ def _dlms_url_host(host):
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
+# Wildcard binds describe where to listen, not a destination the user should navigate to.
 def _dlms_browser_host(bind_host):
     """Choose an address the local browser can use for the selected bind."""
     if bind_host in {"0.0.0.0", "::"}:

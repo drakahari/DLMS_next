@@ -22,6 +22,7 @@
     }
     throw new Error('This browser cannot create a safe request ID. Use a browser with cryptographic random-number support.');
   }
+  // Discard stale previews when the user changes the selected marks before a response arrives.
   async function checkSelection() {
     const sequence=++previewSequence, ids=[...selected];
     preview=null; retryPreview.hidden=true;
@@ -97,6 +98,7 @@
     if(desktopContext) localStorage.removeItem(pendingKey);
     sessionStorage.removeItem(pendingKey); pending=null;
   }
+  // Desktop can reconcile this tab’s pending request with the local recovery records.
   async function checkDesktopRecovery() {
     try {
       const contextResponse=await fetch('/_desktop/request/context',{headers:{'X-DLMS-Recovery-Client':'1'},cache:'no-store'});

@@ -19,11 +19,13 @@ sealed class BrowserSurface : Control {
     public bool AllowExternalDrop {get{return externalDrop;}set{externalDrop=value;if(controller!=null)controller.AllowExternalDrop=value;}}
 
     public BrowserSurface() {TabStop=true;SetStyle(ControlStyles.Selectable,true);}
+    // Share one controller initialization and refuse new work once this surface is retiring.
     public Task EnsureCoreWebView2Async(CoreWebView2Environment environment) {
         if(retiring||IsDisposed)throw new ObjectDisposedException("BrowserSurface");
         if(initialization==null)initialization=CreateController(environment);
         return initialization;
     }
+    // Disposal can happen while the native controller is being created; close a late result immediately.
     async Task CreateController(CoreWebView2Environment environment) {
         var created=await environment.CreateCoreWebView2ControllerAsync(Handle);
         if(retiring||IsDisposed){created.Close();throw new ObjectDisposedException("BrowserSurface");}
@@ -37,6 +39,7 @@ sealed class BrowserSurface : Control {
         };
         NotifyPosition();
     }
+    // Keep the native controller aligned when the embedded window is resized, moved, or reparented.
     public void NotifyPosition() {if(controller!=null&&!retiring)controller.NotifyParentWindowPositionChanged();}
     protected override void OnResize(EventArgs args) {base.OnResize(args);if(controller!=null&&!retiring){controller.Bounds=ClientRectangle;NotifyPosition();}}
     protected override void OnLocationChanged(EventArgs args) {base.OnLocationChanged(args);NotifyPosition();}
@@ -60,6 +63,7 @@ sealed class BrowserSurface : Control {
         try {bool focused=base.Focus();controller.MoveFocus(reason);return focused;}
         finally{movingFocus=false;}
     }
+    // Close the owned native controller before allowing WinForms to dispose the surface.
     protected override void Dispose(bool disposing) {
         try {if(!retiring){retiring=true;var owned=controller;controller=null;if(owned!=null)owned.Close();}}
         finally{base.Dispose(disposing);}

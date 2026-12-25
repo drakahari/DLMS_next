@@ -494,6 +494,7 @@ def pdf_terminology_bank_delete(dependencies, bank_id):
     return redirect("/pdf-import")
 
 
+# Try the text layer first. A forced type affects the review flow, but both parsers provide evidence when type detection is automatic.
 def pdf_import_analyze(dependencies):
     pdf_import_max_bytes = dependencies.pdf_import_max_bytes()
     multipart_overhead_bytes = dependencies.upload_multipart_overhead_bytes()
@@ -765,6 +766,7 @@ def _pdf_ocr_candidate_pages(draft):
     return [int(value) for value in preflight.get("candidate_pages") or []]
 
 
+# Probe the local OCR runner before offering recovery; a text draft can still be reviewed without OCR.
 def pdf_import_ocr_offer(dependencies, draft_id):
     try:
         draft = _load_pdf_ocr_draft(
@@ -965,6 +967,7 @@ def _pdf_question_page_order(question):
     return min(pages) if pages else 1_000_000
 
 
+# Handle one pending page or region per request. A targeted region may update only its uniquely identified source question.
 def pdf_import_ocr_process_next(dependencies, draft_id):
     try:
         draft = _load_pdf_ocr_draft(
@@ -992,6 +995,7 @@ def pdf_import_ocr_process_next(dependencies, draft_id):
                     raise OCRCancelledError("OCR was cancelled.")
                 if source.get("source_type") == "question_region":
                     recovered = dependencies.parse_pdf_raster_choices(observations)
+                    # A region is supplemental evidence, not permission to edit more than one existing question.
                     matches = [
                         (index, question)
                         for index, question in enumerate(draft.get("questions") or [])
@@ -1274,6 +1278,7 @@ def _ocr_process_response(draft):
     }
 
 
+# Keep one progress record per screenshot so a failed image does not discard results from earlier images.
 def pdf_import_screenshot_process_next(dependencies, draft_id):
     try:
         draft = dependencies.load_pdf_import_draft(draft_id)
@@ -1597,6 +1602,7 @@ def _ocr_matching_source_states(sources):
     ]
 
 
+# Keep PDF-page and image recognition separate, then send the resulting observations through the same terminology parser.
 def pdf_import_ocr_matching_process_next(dependencies, draft_id):
     try:
         draft = _load_ocr_matching_draft(dependencies, draft_id)
@@ -1729,6 +1735,7 @@ def _render_pdf_glossary_review(draft):
     return render_template("pdf_import/review-glossary.html", draft=draft)
 
 
+# Route terminology drafts to their own review form; question drafts keep their source-specific review metadata.
 def pdf_import_review(dependencies, draft_id):
     try:
         draft = dependencies.load_pdf_import_draft(draft_id)
@@ -1792,6 +1799,7 @@ def pdf_import_review(dependencies, draft_id):
     return render_template("pdf_import/review-question-bank.html", draft=review_draft)
 
 
+# Build the saved term bank from the original draft and the edits submitted during review.
 def _save_pdf_glossary_draft(dependencies, draft, draft_id):
     bank_title = (request.form.get("quiz_title") or "").strip()
     if not bank_title:
@@ -1890,6 +1898,7 @@ def _save_pdf_glossary_draft(dependencies, draft, draft_id):
     return redirect(f"/pdf-import/terms/{bank_id}")
 
 
+# The reviewed choice rows may be reordered or removed. Reassign labels and carry answer keys and feedback along with the surviving rows.
 def _save_pdf_question_draft(dependencies, draft, draft_id):
     bank_title = (request.form.get("quiz_title") or "").strip()
     exam_minutes = dependencies.normalize_exam_minutes(
@@ -1929,6 +1938,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id):
                     "error",
                 )
                 return redirect(f"/pdf-import/review/{draft_id}")
+            # Carry answer keys and feedback through the old labels when the reviewed choices are relabeled.
             choices = []
             original_labels = []
             for raw_choice in raw_choices:
@@ -2395,6 +2405,7 @@ def pdf_terminology_bank_generate(dependencies, bank_id):
         return redirect(f"/pdf-import/terms/{bank_id}")
 
 
+# Register the existing URLs against a fixed set of route dependencies so callers do not need imports from the application module.
 def create_pdf_import_blueprint(
     dependencies: PDFImportRouteDependencies,
 ) -> Blueprint:

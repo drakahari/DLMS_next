@@ -7,6 +7,7 @@ import unicodedata
 import zipfile
 from datetime import datetime
 
+# Resolve the path against its pack directory so an asset lookup cannot leave the selected pack.
 def _safe_pack_child(pack_root, relative_path):
     """Resolve a pack-relative path without allowing traversal outside the pack."""
     pack_root = os.path.realpath(pack_root)
@@ -16,6 +17,7 @@ def _safe_pack_child(pack_root, relative_path):
     return candidate
 
 
+# Build the available pack list from recognizable manifests rather than assuming every directory has installable content.
 def discover_content_packs(content_pack_folder, *, expected_schema_version):
     """
     Discover valid content packs under APP_DATA_DIR/content_packs.

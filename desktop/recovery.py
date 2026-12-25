@@ -159,6 +159,7 @@ class DurableActions:
                         prior = {"kind": kind, "id": identifier, "validated_exam": validated_prior}
                         if self._already_committed(conn, prior):
                             return {"ok": True, "attempt_id": identifier, "already_recorded": True}, 200
+                # Bind an accepted action to the exact assessment revision before retaining it.
                 revision = self._source(cur, quiz_id, fingerprint)
                 if kind == "study" and payload.get("assessmentRevision") != revision:
                     raise RecoveryFailure("Study source revision changed; reload before saving", 409)
@@ -179,6 +180,7 @@ class DurableActions:
                     validated = None
             finally:
                 conn.close()
+            # The journal binds the action to both the profile generation and the assessment it came from.
             record = {"version": 1, "kind": kind, "id": identifier,
                       "profile_uuid": manifest["uuid"], "epoch": manifest["epoch"],
                       "fingerprint": fingerprint, "assessment_revision": revision,
@@ -195,6 +197,7 @@ class DurableActions:
             self._pause_for_test("accepted", identifier)
             return self._apply(path, record, manifest)
 
+    # Verify the payload, envelope, and filename agree before trusting an on-disk record.
     def _read(self, path: Path) -> dict:
         assert_safe_leaf(path)
         try:
@@ -215,6 +218,7 @@ class DurableActions:
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise RecoveryFailure(f"Recovery record needs inspection: {path.name}", 500) from exc
 
+    # Retain unusable evidence for inspection rather than replaying or deleting it.
     def _quarantine(self, path: Path, reason: str):
         if self.quarantine.is_symlink() or (self.quarantine.exists() and not self.quarantine.is_dir()):
             raise RecoveryFailure("Desktop recovery quarantine is unsafe", 500)
@@ -227,6 +231,7 @@ class DurableActions:
         fsync_directory(self.quarantine)
         self.warnings.append(f"Quarantined {path.name}: {reason}")
 
+    # A retry must match the committed content, not just reuse the same action ID.
     def _already_committed(self, conn, record):
         cur = conn.cursor()
         if record["kind"] == "study":
@@ -248,6 +253,7 @@ class DurableActions:
             raise RecoveryFailure("Committed Exam identity has different content", 409)
         return True
 
+    # Check the dataset generation again before replay; restore can retire an old action.
     def _apply(self, path: Path, record: dict, manifest: dict) -> tuple[dict, int]:
         kind, identifier = record["kind"], record["id"]
         if record["profile_uuid"] != manifest["uuid"] or record["epoch"] != manifest["epoch"]:
@@ -298,6 +304,7 @@ class DurableActions:
             return {"ok": False, "retained": True, "error": "Action retained for recovery; application save is not yet confirmed."}, 202
         finally:
             conn.close()
+        # A cleanup failure does not undo a committed database write.
         try:
             if os.environ.get("DLMS_DESKTOP_TEST_FAIL_ACTION_CLEANUP") == "1":
                 raise OSError("Synthetic recovery cleanup failure")

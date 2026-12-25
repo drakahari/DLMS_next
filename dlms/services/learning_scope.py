@@ -43,6 +43,7 @@ class LearningScope:
         )
 
 
+# Resolve exclusions from the registry and question ownership in the database rather than guessing from quiz titles.
 def build_learning_scope(cur, registry, excluded_folders):
     """Resolve source ownership in one DB scan and one registry snapshot."""
     excluded = frozenset(

@@ -243,6 +243,7 @@ def _missed_rows_for_attempt(cur, attempt_row):
         ORDER BY attempt_question_number, id
     """
     rows = cur.execute(sql, (attempt_row["attempt_pk"],)).fetchall()
+    # Older snapshots may reference the public attempt ID rather than the current database key.
     if not rows and attempt_row["attempt_id"]:
         rows = cur.execute(sql, (attempt_row["attempt_id"],)).fetchall()
     return rows

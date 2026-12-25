@@ -112,6 +112,7 @@ def quiz_generation_kind(*, generation_kind=None, source_file=None, title=None):
     """
     if generation_kind in GENERATED_QUIZ_KINDS:
         return generation_kind
+    # An explicit source designation takes precedence over historical title and filename conventions.
     if generation_kind == SOURCE_QUIZ_KIND:
         return None
     source = str(source_file or "").strip().casefold()

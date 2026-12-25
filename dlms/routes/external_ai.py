@@ -117,6 +117,7 @@ def external_ai_builder_prompt(dependencies):
     return _render_builder(values, prompt=prompt, status=200)
 
 
+# Validate the pasted response against the builder limits before it can become a saved review draft.
 def external_ai_builder_validate(dependencies):
     values = _builder_values(request.form)
     response_error = _builder_response_bound_error(values)
@@ -173,6 +174,7 @@ def external_ai_review(dependencies, draft_id):
     return render_template("external_ai/review.html", draft=draft)
 
 
+# Load the original draft again so final submission is checked against the same question set that the editor opened.
 def external_ai_publish(dependencies, draft_id):
     stored, failure = _load_review_or_redirect(dependencies, draft_id)
     if failure is not None:

@@ -34,6 +34,7 @@ def _progress(paths, stage: str) -> None:
 
 
 def _preserve_input(paths, original: Path, token: str) -> Path:
+    # Allow command-line adoption only from the disposable test area.
     resolved = original.resolve(strict=True)
     if original.is_symlink() or not resolved.is_file() or not resolved.is_relative_to(AREA.resolve()):
         raise ValueError("Select a regular synthetic backup inside this project's disposable test area")
@@ -62,6 +63,7 @@ def run(name: str, original: Path | None = None, *, selection_token: str | None 
     if read_marker(name) is not None:
         raise TransitionUnresolved("A Desktop maintenance transition must reconcile before backup adoption")
     paths = profile_paths(name)
+    # A window-owned worker proves its caller; a standalone adoption takes the instance lock itself.
     owner_secret = os.environ.get("DLMS_DESKTOP_ADOPT_OWNER_SECRET")
     from PySide6.QtCore import QLockFile
     instance = None
@@ -111,6 +113,7 @@ def _run_owned(name: str, original: Path | None, paths: dict[str, Path], *, sele
         raise ValueError("Open this disposable Desktop profile once before adopting a backup")
     from .import_operations import unresolved_count
     from .pack_operations import unresolved_count as pending_pack_installs
+    # Do not replace a dataset while it still has accepted imports that need reconciliation.
     if unresolved_count(paths["root"], manifest["epoch"]) or pending_pack_installs(paths["root"], manifest["epoch"]):
         raise TransitionUnresolved("A portable quiz import has unresolved accepted work or staging cleanup; resume it before backup adoption")
     if read_transition(paths) is not None:
@@ -119,6 +122,7 @@ def _run_owned(name: str, original: Path | None, paths: dict[str, Path], *, sele
     abort_phase = os.environ.get("DLMS_DESKTOP_TEST_ABORT_AT") if test_mode else None
     pause_phase = os.environ.get("DLMS_DESKTOP_TEST_PAUSE_AT") if test_mode else None
     owner_nonce = os.environ.get("DLMS_DESKTOP_NONCE")
+    # Point the restore worker at this profile while preserving the owned backend origin.
     env = isolated_environment(paths)
     env.update(DLMS_DESKTOP_PROFILE_NAME=name, DLMS_DESKTOP_PORT=str(manifest["port"]),
                DLMS_DESKTOP_NONCE=owner_nonce if owner_nonce and len(owner_nonce) >= 32 else secrets.token_hex(32), PYTHONNOUSERSITE="1")

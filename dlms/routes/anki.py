@@ -205,6 +205,7 @@ def _chunk_printable_cards(rows, size=3):
     return [rows[index:index + size] for index in range(0, len(rows), size)]
 
 
+# Reorder cards on the back sheet according to the paper’s duplex flip, so each answer aligns with its front.
 def _printable_back_sheet(cards, duplex_flip="long"):
     cards = list(cards or [])
     if duplex_flip == "short":

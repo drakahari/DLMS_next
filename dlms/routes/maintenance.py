@@ -113,6 +113,7 @@ def reset_all_data(dependencies):
     )
 
 
+# Require an exact confirmation before removing the profile. A successful response does not imply that the application executable was removed.
 def remove_all_dlms_data(dependencies):
     payload = request.get_json(silent=True) or {}
     confirmation = str(payload.get("confirmation") or "").strip()
@@ -165,6 +166,7 @@ def settings_create_backup(dependencies):
         ), 500
 
 
+# Validate the uploaded backup in staging and show its summary before accepting any live-data restore.
 def settings_stage_restore(dependencies):
     upload = request.files.get("backup_file")
     if not upload or not upload.filename:
@@ -236,6 +238,7 @@ def settings_cancel_restore(dependencies, token):
     return redirect("/settings/backup?restore_cancelled=1")
 
 
+# Serialize live-profile replacements while the restore service validates and applies the staged snapshot.
 def settings_confirm_restore(dependencies, token):
     with dependencies.restore_operation_lock:
         try:

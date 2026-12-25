@@ -144,6 +144,7 @@
         return section;
     }
 
+    // Present in-progress Study and completed Exam separately; a saved response is not completion.
     function render(data) {
         if (activity.hasAttribute("data-starter-profile") && data.quiz_sequence?.state === "empty"
             && !data.study?.record_count && !data.exam?.record_count) {
@@ -161,6 +162,7 @@
         activity.append(detail);
     }
 
+    // Refresh the dashboard projection without changing saved activity; keep retry keyboard-accessible.
     async function load(restoreFocus = false) {
         loadedData = null;
         activity.setAttribute("aria-busy", "true");
@@ -187,6 +189,7 @@
             }
         }
     }
+    // Recheck duplication after the independent Continue Study panel updates asynchronously.
     const continuation = document.getElementById("continueStudyPanel");
     if (continuation) {
         new MutationObserver(() => {

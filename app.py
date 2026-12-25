@@ -270,6 +270,7 @@ def _initialize_data_root_ownership(root, *, is_default=False):
             return _read_data_root_marker(root) is not None
 
 
+# Both launchers use this root resolver. A configured profile stays separate from the platform-default profile.
 def get_app_data_dir(app_name: str = "DLMS") -> str:
     override = os.getenv("QUIZAPP_DATA_DIR")
     if override:
@@ -381,6 +382,7 @@ def _csrf_failure(message, status=400):
     ), status
 
 
+# Compare parsed origins rather than raw header strings so the scheme, host, and port are checked consistently.
 def _canonical_request_origin(value, *, allow_path=False):
     """Return a normalized (scheme, host, port) tuple for an HTTP origin."""
     try:
@@ -516,6 +518,7 @@ def reject_declared_oversized_workflow_upload():
 csrf.init_app(app)
 
 
+# Most requests share the profile lock. Operations that replace the live snapshot need the exclusive permit before touching it.
 @app.before_request
 def coordinate_profile_snapshot():
     # Backup takes exclusive access only while copying its private snapshot.
@@ -1348,6 +1351,7 @@ def _study_mistake_options():
                 media_source=_portable_quiz_media_source)
 
 
+# Run journal recovery under exclusive profile access before a request can see partially published work.
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def reconcile_quiz_publications():
     result = _quiz_publication_service.reconcile_quiz_publications(
@@ -1385,6 +1389,7 @@ def _normalize_quiz_question_ordinals(runtime_questions, db_questions):
     )
 
 
+# Pass normalized question identity and per-quiz generation context to the shared publication service.
 @_profile_guard
 def _publish_quiz(
     quiz_title,

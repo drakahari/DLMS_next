@@ -29,6 +29,7 @@ def platform_library(path):
     return match.group(1) if match else None
 
 
+# Remove the host libraries from both PyInstaller inventories and record the removals.
 def prune(binaries, datas):
     removed = []
     def kept(rows):
@@ -51,6 +52,7 @@ def write_manifest(path, removed):
     path.write_text(json.dumps(POLICY | {'removed': removed}, indent=2) + '\n')
 
 
+# Verify the policy manifest and the actual tree; either can disagree with the intended boundary.
 def verify_payload(payload):
     payload = Path(payload)
     manifest = payload / '_internal' / 'desktop_assets' / MANIFEST

@@ -24,6 +24,7 @@ def _default_atomic_write_json(path, payload, **kwargs):
     return json_files._atomic_write_json(path, payload, **kwargs)
 
 
+# Constrain bank IDs before turning them into filenames under the configured storage directory.
 def _pdf_bank_safe_id(value):
     value = re.sub(r"[^A-Za-z0-9_-]+", "", str(value or ""))
     return value[:80]
@@ -135,6 +136,7 @@ def _list_pdf_question_banks(
     return banks
 
 
+# Read recorded quiz IDs only from banks explicitly marked as OCR-sourced.
 def _ocr_generated_quiz_ids(
     folder,
     *,

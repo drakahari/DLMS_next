@@ -107,6 +107,7 @@ class ReviewMarkTests(unittest.TestCase):
         stale={**d,'request_id':uuid.uuid4().hex,'marked':False}
         self.assertEqual(self.client.post('/api/review-marks/save',json=stale,headers=self.headers).status_code,409)
 
+    # Reset and restore must distinguish old browser actions from the active data generation.
     def test_reset_backup_restore_generation_and_migration(self):
         self.save(self.payload(1,correct=False))
         self.mark();d=self.action_data();oldrows=self.rows()
@@ -135,6 +136,7 @@ class ReviewMarkTests(unittest.TestCase):
         self.assertEqual(self.rows(),[])
         self.assertEqual(self.client.post('/api/review-marks/context',json=dict(quiz_id=self.quiz_id,fingerprint=self.fingerprint(self.quiz_id)),headers=self.headers).status_code,409)
 
+    # A lost or failed write is not proof of publication; retry must not create a duplicate.
     def test_write_failure_and_publication_rollback_retry(self):
         d=self.mark_data()
         with closing(dlms.get_db()) as conn, conn:conn.execute("CREATE TRIGGER fail_mark BEFORE INSERT ON review_marks BEGIN SELECT RAISE(ABORT,'simulated write failure'); END")
@@ -353,6 +355,7 @@ d.bootstrap_database(sys.argv[1],schema_version=6,legacy_schema_version=1,legacy
         self.assertEqual(send(transfer),200)  # Lost legacy acknowledgement, not a new mark.
         self.assertEqual(self.rows(),[])
 
+    # Preview exact eligibility and explain rejected entries without changing the marks.
     def test_selection_preview_exact_types_reasons_and_stale_scope(self):
         self.mark()
         match,_=self.publish(title='Matching',questions=[self.matching()],kind=None);self.mark(match)
