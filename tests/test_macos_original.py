@@ -1,0 +1,85 @@
+"""Check the Original macOS launcher without touching a real profile or browser."""
+
+import http.client
+import socket
+import threading
+from unittest.mock import Mock, patch
+
+import pytest
+from flask import Flask
+
+from tools import macos_original as launcher
+
+
+def test_numeric_server_uses_bound_address_without_reverse_lookup():
+    app = Flask(__name__)
+
+    @app.get("/")
+    def index():
+        from flask import request
+        return f"{request.host} {request.is_multithread}"
+
+    with patch("socket.gethostbyaddr", side_effect=AssertionError("reverse lookup")):
+        with launcher.NumericLoopbackServer("127.0.0.1", 0, app) as server:
+            address = server.socket.getsockname()
+            assert address == ("127.0.0.1", server.port)
+            assert (server.server_name, server.server_port) == address
+            server.timeout = 3
+            thread = threading.Thread(target=server.handle_request)
+            thread.start()
+            client = http.client.HTTPConnection(*address, timeout=3)
+            try:
+                client.request("GET", "/")
+                response = client.getresponse()
+                assert response.status == 200
+                assert response.read() == f"127.0.0.1:{server.port} True".encode()
+            finally:
+                client.close()
+                thread.join(4)
+            assert not thread.is_alive()
+
+
+def test_numeric_server_rejects_other_addresses_and_occupied_port():
+    with pytest.raises(ValueError, match="loopback"):
+        launcher.NumericLoopbackServer("127.0.0.2", 0, Mock())
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with pytest.raises(SystemExit) as error:
+            launcher.NumericLoopbackServer(*listener.getsockname(), Mock())
+        assert error.value.code == 1
+
+
+@pytest.mark.parametrize("host", ["localhost", "::1", "0.0.0.0", "127.0.0.2", "study.local"])
+def test_other_hosts_keep_flask_startup(host):
+    app = Mock()
+    launcher.serve(app, host, 9001)
+    app.run.assert_called_once_with(host=host, port=9001, debug=False, use_reloader=False)
+
+
+@pytest.mark.parametrize("flag", ["--browser", "--no-browser"])
+def test_default_startup_and_browser_selection(flag, monkeypatch):
+    import app as dlms
+
+    monkeypatch.setattr("sys.argv", ["DLMS", flag])
+    monkeypatch.delenv("DLMS_NO_BROWSER", raising=False)
+    monkeypatch.delenv("FLASK_RUN_FROM_CLI", raising=False)
+    monkeypatch.setattr(dlms, "start_browser_presence_monitor", Mock())
+    monkeypatch.setattr(dlms, "_dlms_wait_and_open_browser", Mock())
+    with patch.object(launcher, "NumericLoopbackServer") as server, patch.object(
+        launcher.threading, "Thread"
+    ) as thread:
+        launcher.main()
+        dlms.start_browser_presence_monitor.assert_called_once_with("127.0.0.1")
+        server.assert_called_once_with("127.0.0.1", 9001, dlms.app)
+        server.return_value.__enter__.return_value.serve_forever.assert_called_once_with()
+        assert dlms.app.debug is False
+        if flag == "--browser":
+            thread.assert_called_once_with(
+                target=dlms._dlms_wait_and_open_browser,
+                args=(9001, "127.0.0.1"),
+                daemon=True,
+            )
+            thread.return_value.start.assert_called_once_with()
+        else:
+            thread.assert_not_called()
