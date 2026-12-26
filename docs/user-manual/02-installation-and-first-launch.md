@@ -5,7 +5,7 @@ Choose your edition first: **browser-based DLMS** opens your preferred browser;
 Both can be used locally. See [Choose your DLMS](../choose-your-dlms.md) for
 published downloads and platform-specific instructions.
 
-The 3.3.4 candidate is still in review. Use the filenames below only for the
+The 3.3.5 candidate is still in review. Use the filenames below only for the
 published 3.3.3 packages.
 
 For **Desktop 3.3.3**, follow the edition guide’s

@@ -108,12 +108,40 @@ def progress(cycle, *, include_unclassified=False):
             # subtracting a day; date.min has no representable previous day.
             if next_start is not None and next_start <= first:
                 continue
-            begin = max(first, boundary(year))
-            finish = min(last, next_start-timedelta(days=1) if next_start else date.max)
+            full_start = boundary(year)
+            full_end = next_start-timedelta(days=1) if next_start else date.max
+            begin, finish = max(first, full_start), min(last, full_end)
             if begin > finish: continue
-            amount = _sum(a['data']['accepted'] for a in included if begin.isoformat() <= reporting_day(a) <= finish.isoformat())
-            annual.append(dict(start=begin.isoformat(), end=finish.isoformat(), accepted=amount,
-                               remaining=_remaining(rules.get('annual_amount', 0), amount)))
+            begin_text, finish_text = begin.isoformat(), finish.isoformat()
+            # Only compare a full reporting year. There is no recorded rule
+            # for prorating a mandatory minimum or optional target for part of a year.
+            partial = (begin != full_start or finish != full_end or year < 1
+                       or (next_start is None and (anchor.month, anchor.day) != (1, 1)))
+            year_rows = [a for a in included if begin_text <= reporting_day(a) <= finish_text]
+            recorded = _sum(a['data']['accepted'] for a in year_rows)
+            unmatched = _sum(a['data']['accepted'] for a in year_rows
+                             if names and a['data'].get('category') not in names)
+            counted = []
+            shared_cap = False
+            for category in categories:
+                year_credit = _sum(a['data']['accepted'] for a in year_rows
+                                   if a['data'].get('category') == category['name'])
+                cap = category['cap']
+                # The cap belongs to the whole period. If a binding cap has
+                # positive credit in several years, don't assign its reduction
+                # to any year without an issuer rule specifying how to do so.
+                if category['over_cap'] and cap and 0 < year_credit < category['accepted']:
+                    shared_cap = True
+                counted.append(year_credit if cap is None else min(year_credit, cap))
+            applicable = None if shared_cap else (_sum(counted) if names else recorded)
+            remaining = (
+                _remaining(rules['annual_amount'], applicable)
+                if rules.get('annual_kind') in ('minimum', 'pacing') and rules.get('annual_amount', 0)
+                and applicable is not None and not unmatched and not partial else None
+            )
+            annual.append(dict(start=begin_text, end=finish_text, recorded=recorded,
+                               applicable=applicable, unclassified=unmatched,
+                               shared_cap=shared_cap, partial=partial, remaining=remaining))
     return dict(known=known, accepted=capped, remaining=_remaining(data['required'], capped) if known else None,
                 categories=categories, annual=annual, unclassified=unclassified, excluded=excluded, bounded=bounded, annual_unavailable=False)
 

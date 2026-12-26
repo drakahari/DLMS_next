@@ -785,11 +785,28 @@
     }
 
     function startOver() {
+      if (!removeStored()) {
+        notify("This browser could not clear the saved session. Nothing was discarded. Retry Start Over or resume your saved work.");
+        return;
+      }
       owned = false;
       savedRecord = null;
-      removeStored();
       hidePanel();
       options.startOver?.();
+      notify("Browser recovery discarded. Saved server history remains. Choose Study Mode or Exam Mode.");
+    }
+
+    // Block ordinary mode starts without changing the saved checkpoint or its owner.
+    function showModeStartConflict() {
+      const record = readStored({discardInvalid: false});
+      if (!record) return false;
+      if (!recoveryPanel || recoveryPanel.hidden) {
+        recoveryPanel?.remove();
+        renderPanel(record);
+        options.recoveryChanged?.();
+      }
+      notify("Nothing was discarded. Resume your saved quiz or finish saving your submission. To start a new session for this quiz, choose Start Over and confirm.");
+      return true;
     }
 
     // Keep the saved session choice separate from the normal Study and Exam controls.
@@ -814,9 +831,12 @@
         : `${record.session.mode} Mode · Question ${record.view.questionIndex + 1} of ${context.descriptors.length} · saved ${savedTime}`;
       panel.appendChild(summary);
       const explanation = document.createElement("p");
-      explanation.textContent = record.session.mode === "Study"
-        ? "Resume restores answers and retries pending saves. For Study, it takes ownership from other tabs and keeps newer server saves. Study Mode starts a new review."
-        : "Resume restores this browser’s Exam answers. Study Mode or Exam Mode starts a separate session.";
+      explanation.textContent = record.session.phase === "submitting"
+        ? "Finish Saving Submitted Attempt retries the same attempt."
+        : record.session.mode === "Study"
+          ? "Resume restores answers and retries pending saves. For Study, it takes ownership from other tabs and keeps newer server saves."
+          : "Resume restores this browser’s Exam answers.";
+      explanation.textContent += " To start a new session for this quiz, choose Start Over and confirm.";
       panel.appendChild(explanation);
       if (record.unacknowledgedStudyEvents.length) {
         const pending = document.createElement("p");
@@ -900,6 +920,7 @@
     return {
       initialize,
       claimNew,
+      showModeStartConflict,
       checkpoint: writeSnapshot,
       complete,
       discard: startOver,

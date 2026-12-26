@@ -31,6 +31,7 @@ let desktopClosing = false;
 let recoverySessionId = null;
 let quizRecoveryController = null;
 let quizRecoveryReady = false;
+let studyModeStartPending = false;
 let studyLearningEventSequence = 0;
 const studyLearningEventSaves = new Map();
 let quizContentFingerprint = null;
@@ -192,6 +193,7 @@ function renderDurableStudyResume(saved) {
     button.type = "button";
     button.textContent = "Resume and take over";
     button.addEventListener("click", async () => {
+        if (studyModeStartPending) return;
         const recovery = quizRecoveryController?.savedSessionSummary;
         if (recovery) {
             if (recovery.mode === "Study" && recovery.learningSessionId === saved.id) {
@@ -602,7 +604,7 @@ async function loadQuiz() {
                 rawQuiz,
                 capture: captureQuizRecoveryState,
                 restore: restoreQuizRecoveryState,
-                canRestore: canRestoreChoiceRecovery,
+                canRestore: record => !studyModeStartPending && canRestoreChoiceRecovery(record),
                 isCompleted: record => record.session.mode === "Study" && completedStudy.has(record.learningSessionId),
                 finishSubmission: recoveredAttempt => { void submitQuiz(true, recoveredAttempt); },
                 startOver: () => renderDurableStudyResume(savedStudy),
@@ -627,7 +629,7 @@ async function loadQuiz() {
             } else if (quickStart && freshStartVerified && quizRecoveryReady
                        && !quizRecoveryController.savedSessionSummary) {
                 // A direct link is a convenience, not permission to replace browser or server recovery.
-                await startQuiz(quickStart === "exam", {preserveExisting: true});
+                await startQuiz(quickStart === "exam");
             }
         } catch (error) {
             setQuizModeButtonsEnabled(false);
@@ -2094,12 +2096,13 @@ async function restoreQuizRecoveryState(record) {
 /* =====================================================
    START QUIZ (Study or Exam)
 ===================================================== */
-async function startQuiz(isExam, {preserveExisting = false} = {}) {
+async function startQuiz(isExam) {
     if (paused || !quiz.length) return;
     if (isExam && !quizContentFingerprint) {
         showQuizRecoveryNotice("DLMS could not verify this quiz. Reload the page before starting an Exam.");
         return;
     }
+    if (quizRecoveryReady && quizRecoveryController.showModeStartConflict()) return;
     // Loading verifies readiness before enabling mode controls. Durable claims
     // and every save independently recheck the current server assessment.
     setQuizModeButtonsEnabled(false);
@@ -2125,16 +2128,30 @@ async function startQuiz(isExam, {preserveExisting = false} = {}) {
     if (!examMode && durableStudySupported) {
         try {
             if (!durableStudyGeneration) throw new Error("Saved Study service is unavailable. Reload before starting Study.");
+            // If another tab's checkpoint appears while awaiting this claim,
+            // do not let this tab's new Study claim race a Resume in this tab.
+            studyModeStartPending = true;
             durableStudyReady = claimDurableStudy();
             await durableStudyReady;
         } catch (error) { showQuizRecoveryNotice(error.message); setQuizModeButtonsEnabled(true); return; }
+        finally { studyModeStartPending = false; }
+    }
+    paused = false;
+    if (examMode) timeRemaining = examDurationMinutes * 60;
+    examStartTime = new Date().toISOString();
+    // Study's server claim can await. Reread before taking the only browser slot
+    // so a newer checkpoint wins; a quota failure still permits warned practice.
+    const recoveryClaimed = !quizRecoveryReady || quizRecoveryController.claimNew({preserveExisting: true});
+    if (!recoveryClaimed && quizRecoveryController.showModeStartConflict()) {
+        setQuizModeButtonsEnabled(true);
+        return;
     }
     console.log("START QUIZ. examMode =", examMode);
     const timerDiv = document.getElementById("timer");
     showActiveQuizUI();
+    if (!recoveryClaimed) showQuizRecoveryNotice("Quiz recovery is unavailable in this browser. The quiz will continue normally.");
     if (!examMode && !durableStudySupported) showQuizRecoveryNotice("Untracked practice: this older preview has no registered quiz identity. Study evidence and verified completion cannot be saved. Open a registered quiz from Quiz Library to save a review.");
 
-    paused = false;
     updateExamPauseUI();
 
     // In Study mode: no timer
@@ -2145,12 +2162,11 @@ async function startQuiz(isExam, {preserveExisting = false} = {}) {
         // Exam mode: show timer + start the quiz-specific countdown.
         // Older quizzes without a configured duration safely default to 90 minutes.
         if (timerDiv) timerDiv.classList.remove("hidden");
-        timeRemaining = examDurationMinutes * 60;
         startExamTimer();
     }
-    examStartTime = new Date().toISOString();
     renderQuestion();
-    if (quizRecoveryReady) quizRecoveryController.claimNew({preserveExisting});
+    // Matching generates the order when first rendered; preserve it as before.
+    if (quiz[0]?.type === "matching") checkpointQuizRecovery();
 }
 
 

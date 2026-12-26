@@ -883,6 +883,8 @@ def reset_quiz_library_core(
             DELETE FROM attempt_answers;
             DELETE FROM attempts;
             DELETE FROM choices;
+            -- Cascades are off, so clear matching pairs before question IDs can be reused.
+            DELETE FROM matching_pairs;
             DELETE FROM questions;
             DELETE FROM quizzes;
             DELETE FROM sqlite_sequence;

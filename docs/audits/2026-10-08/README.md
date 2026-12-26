@@ -221,7 +221,7 @@ all subsequent changes, including unrelated quiz/Study work. See the existing
 - [Evidence](evidence.md): fresh/reused checks, commands, UI evidence and limits.
 
 All large artifacts are outside Git at
-`/home/drak/.cache/dlms-whole-app-audit-20261008`. No code, tests, configuration,
+`~/.cache/dlms-whole-app-audit-20261008`. No code, tests, configuration,
 previous reports, personal data or owner services are modified by this assessment.
 
 ## Subsequent bounded remediation

@@ -625,7 +625,14 @@ finally:c.close()
         for when,credit in [('2026-06-30',10),('2026-07-01',8)]:
             tid=self.apply(self.request('training',dict(name=when,completed=when,hours=10)))['id']
             self.apply(self.request('allocation',dict(hours=10,submitted=credit,accepted=credit,category='Field work'),cycle_id=cycle['id'],training_id=tid))
-        p=self.cycle(cid)['progress'];self.assertEqual([y['accepted'] for y in p['annual']],[10,8,0]);self.assertEqual(p['accepted'],15);self.assertEqual(p['remaining'],25);self.assertEqual(p['categories'][0]['over_cap'],3)
+        p = self.cycle(cid)['progress']
+        self.assertEqual([y['recorded'] for y in p['annual']], [10, 8, 0])
+        self.assertEqual([y['applicable'] for y in p['annual']], [None, None, 0])
+        self.assertEqual([y['shared_cap'] for y in p['annual']], [True, True, False])
+        self.assertEqual([y['remaining'] for y in p['annual']], [None, None, 20])
+        self.assertEqual(p['accepted'], 15)
+        self.assertEqual(p['remaining'], 25)
+        self.assertEqual(p['categories'][0]['over_cap'], 3)
         tid=self.apply(self.request('training',dict(name='Outside',completed='2025-06-30',hours=2)))['id']
         with self.assertRaisesRegex(ValueError,'outside'):
             self.apply(self.request('allocation',dict(hours=1,submitted=1),cycle_id=cycle['id'],training_id=tid))
@@ -643,6 +650,54 @@ finally:c.close()
         from dlms.services.certification_tracking import progress
         fake={**self.cycle(cid),'data':{**cycle['data'],'tracking':{**rules,'reporting_start':'2028-02-28','reporting_end':'2029-03-01','year_anchor':'2028-02-29'}},'allocations':[]}
         years=progress(fake)['annual'];self.assertEqual(years[0]['end'],'2028-02-28');self.assertEqual(years[1]['start'],'2028-02-29');self.assertEqual(years[1]['end'],'2029-02-27')
+
+    def test_annual_progress_renders_recorded_credit_separately_from_capped_credit(self):
+        from datetime import date
+
+        year = date.today().year
+        rules = dict(requirement_known=True, annual_kind='minimum', annual_amount=20,
+                     year_basis='calendar', reporting_start=f'{year}-01-01',
+                     reporting_end=f'{year}-12-31', categories=[dict(name='Course', cap=10)])
+        cid = self.apply(self.request('certification', dict(
+            name='Example credential', issuer='Fictional guild', unit='CPE',
+            required=40, tracking=rules,
+        )))['id']
+        period = self.cycle(cid)
+        tid = self.apply(self.request('training', dict(
+            name='Synthetic workshop', completed=f'{year}-01-01', hours=20,
+        )))['id']
+        self.apply(self.request('allocation', dict(
+            hours=20, proposed=20, submitted=20, accepted=20, category='Course',
+        ), cycle_id=period['id'], training_id=tid))
+        before = self.cycle(cid)
+        html = self.client.get('/certifications/' + cid).get_data(as_text=True)
+        self.assertIn('20.0 CPE in estimated contributions', html)
+        self.assertIn('20.0 CPE recorded as accepted', html)
+        self.assertIn('10.0 CPE count using the rules recorded here', html)
+        self.assertIn('About 10.0 to the annual minimum', html)
+        self.assertNotIn('About 0.0 to the annual minimum', html)
+        self.assertEqual(before, self.cycle(cid))
+
+    def test_partial_reporting_year_has_no_implied_target_or_proration(self):
+        from dlms.services.certification_tracking import progress
+
+        cid = self.create()
+        cycle = self.cycle(cid)
+        cycle['allocations'] = [dict(
+            data=dict(accepted=20, category=''), training=dict(data=dict(completed='2026-07-01')),
+        )]
+        for start, end in (('2026-06-01', '2026-12-31'), ('2026-01-01', '2026-12-27')):
+            with self.subTest(start=start, end=end):
+                cycle['data']['tracking'] = dict(
+                    annual_kind='minimum', annual_amount=20, year_basis='calendar',
+                    reporting_start=start, reporting_end=end, categories=[],
+                )
+                year, = progress(cycle)['annual']
+                self.assertEqual((year['start'], year['end']), (start, end))
+                self.assertEqual(year['recorded'], 20)
+                self.assertEqual(year['applicable'], 20)
+                self.assertTrue(year['partial'])
+                self.assertIsNone(year['remaining'])
 
     def test_directional_relationship_expired_history_and_confirmed_renewal(self):
         a=self.create('Higher credential');b=self.apply(self.request('certification',dict(name='Earlier achievement',issuer='Custom Guild',earned='2025-06-01',expiration='2026-06-01')))['id']
@@ -706,7 +761,14 @@ finally:c.close()
         cid=self.create();cycle=self.cycle(cid)
         row=dict(data=dict(hours=2,submitted=2,accepted=2,category='Typo'),training=dict(data=dict(completed='2026-01-01')))
         cycle['allocations']=[row];cycle['data']['tracking']=dict(requirement_known=True,year_basis='calendar',annual_kind='minimum',annual_amount=1,reporting_start='2026-01-01',reporting_end='2026-12-31',categories=[dict(name='Course',minimum=1,cap=1)])
-        p=progress(cycle);self.assertEqual(p['accepted'],0);self.assertEqual(p['unclassified'],[row]);self.assertEqual(p['annual'][0]['accepted'],2)
+        p = progress(cycle)
+        self.assertEqual(p['accepted'], 0)
+        self.assertEqual(p['unclassified'], [row])
+        year = p['annual'][0]
+        self.assertEqual(year['recorded'], 2)
+        self.assertEqual(year['applicable'], 0)
+        self.assertEqual(year['unclassified'], 2)
+        self.assertIsNone(year['remaining'])
         for fields in ({'annual_kind':'minimum'}, {'year_basis':'anniversary'}, {'categories':[dict(name='A',minimum=2,cap=1)]}):
             with self.subTest(fields=fields),self.assertRaises(ValueError):cert.normalize('cycle',dict(tracking=fields))
         # Import validation preserves the period-order uniqueness safety boundary.
@@ -897,7 +959,9 @@ finally:c.close()
         self.assertEqual(p['accepted'], .30)
         self.assertEqual(p['remaining'], .10)
         self.assertEqual(p['categories'][0]['over_cap'], .10)
-        self.assertEqual(p['annual'][0]['remaining'], .10)
+        self.assertEqual(p['annual'][0]['recorded'], .40)
+        self.assertEqual(p['annual'][0]['applicable'], .30)
+        self.assertEqual(p['annual'][0]['remaining'], .20)
         self.assertEqual(self.cycle(cid)['totals']['accepted'], .40)
 
     def test_exact_minutes_bulk_estimates_and_backup(self):
@@ -1034,7 +1098,10 @@ finally:c.close()
         result=planning_progress(cycle)
         self.assertEqual(result['accepted'],11) # 8 capped + 3 unclassified, not sum of workflow stages
         self.assertEqual(result['remaining'],9);self.assertEqual(len(result['excluded']),1)
-        self.assertEqual([y['accepted'] for y in result['annual']],[12,3])
+        self.assertEqual([y['recorded'] for y in result['annual']], [12, 3])
+        self.assertEqual([y['applicable'] for y in result['annual']], [8, 0])
+        self.assertEqual([y['remaining'] for y in result['annual']], [2, None])
+        self.assertEqual([y['unclassified'] for y in result['annual']], [0, 3])
         self.assertEqual(cycle,original);self.assertEqual(cycle['totals']['accepted'],2)
 
     def test_layout_display_validation_and_scoped_defaults(self):

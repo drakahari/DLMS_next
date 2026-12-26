@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections import Counter
 
 from dlms.parsing.question_wording import question_wording_selects_multiple
 
@@ -21,6 +22,53 @@ _PDF_ANSWER_LABEL_LIST = (
 
 # Treat A. and A) as explicit option labels only when followed by choice text.
 _PDF_CHOICE_LINE = re.compile(r"^([A-Z])[.)]\s+(.+)$", re.ASCII)
+_PDF_SHORT_ANSWER_HEADING = re.compile(r"^Answers?\s*:\s*(\S.*)$", re.I | re.ASCII)
+_PDF_MALFORMED_SHORT_KEY = re.compile(
+    r"^(?:\([A-Z]\)|[A-Z](?:\s*[,./);&]\s*[A-Z]?)+)$", re.I | re.ASCII,
+)
+_PDF_LABELLED_ANSWER_TEXT = re.compile(r"^(?:\([A-Z]\)|[A-Z][.)])\s+(.+)$", re.I | re.ASCII)
+_PDF_COUNT_WORDS = {word: i for i, word in enumerate(
+    "one two three four five six seven eight nine ten".split(), 1
+)}
+_PDF_EXPLICIT_COUNT = re.compile(
+    r"(?:^|[?.!:(])\s*(?:choose|select)\s+(?:exactly\s+)?(?P<count>"
+    + "|".join(_PDF_COUNT_WORDS) + r"|[0-9]{1,2})\b",
+    re.I | re.ASCII,
+)
+_PDF_COUNT_IS_RANGE_OR_AMOUNT = re.compile(
+    r"^\s*(?:[–—/%°$-]|[.,:][0-9]|(?:v|w|a|ma|mv|kw|kg|g|mg|ml|l|ms|hz|khz|mhz|"
+    r"volts?|watts?|amperes?|percent|degrees?|kilograms?|grams?|liters?|meters?|seconds?)\b|"
+    r"(?:[a-z]+\b\s*){0,4}(?:,\s*)?(?:(?:or|to|through)\s+"
+    r"(?:more|less|fewer|[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|"
+    r"as\s+(?:a\s+)?(?:minimum|maximum)\b|at\s+(?:least|most)\b))",
+    re.I | re.ASCII,
+)
+_PDF_CHOICE_COUNT_TAIL = re.compile(
+    r"^\s*(?:[.):!?,]|$|(?:"
+    r"answers?|responses?|choices?|options?|items?|statements?|values?|tools?|controls?|"
+    r"from|of|that|(?:correct|best|available|applicable|appropriate|matching|valid|neutral)"
+    r"\s+[a-z]+s?)\b)", re.I | re.ASCII,
+)
+
+
+def pdf_explicit_answer_count(question):
+    """Read a clear PDF choice-count instruction, not generic select-all wording."""
+    question = str(question or "")
+    counts = set()
+    for match in _PDF_EXPLICIT_COUNT.finditer(question):
+        token = match["count"].lower()
+        tail = question[match.end():]
+        # "Select 5 V" and "Choose two answers or more" are not quotas.
+        if _PDF_COUNT_IS_RANGE_OR_AMOUNT.match(tail):
+            continue
+        if not _PDF_CHOICE_COUNT_TAIL.match(tail):
+            continue
+        counts.add(int(token) if token.isdigit() else _PDF_COUNT_WORDS[token])
+    if len(counts) == 1:
+        count = counts.pop()
+        if 1 <= count <= 26:
+            return count
+    return None
 _PDF_SHORT_ANSWER_LINE = re.compile(
     rf"^Answers?\s*:\s*{_PDF_ANSWER_LABEL_LIST}(?:\s*[—–-]\s*.+)?\s*$",
     re.I | re.ASCII,
@@ -386,9 +434,14 @@ def _pdf_extract_pages(
 def _pdf_question_answer_markers(lines):
     """Find answer declarations without mistaking ordinary 'Answer:' prose for a key."""
     markers = []
+    possible_first_markers = []
+    option_texts = set()
     expected = ord("A")
+    in_feedback = False
     for index, line in enumerate(lines):
         explicit = _pdf_match_correct_answer_line(line)
+        if re.match(r"^Why The Other Options Are Incorrect", line, re.I):
+            in_feedback = True
         # Shorthand requires a bounded label list and a preceding A/B choice run.
         # Requiring the run protects instructional prose and non-question sources.
         shorthand = _PDF_SHORT_ANSWER_LINE.fullmatch(line) if expected >= ord("C") else None
@@ -403,14 +456,33 @@ def _pdf_question_answer_markers(lines):
                     if ord(following_choice.group(1)) == expected:
                         shorthand = None
                     break
-        if explicit is not None:
-            markers.append((index, explicit))
-        elif shorthand:
-            markers.append((index, _pdf_match_correct_answer_line(f"Correct {line}")))
+        if explicit is not None or shorthand:
+            # Answer text can come before the labelled declaration. Keep it
+            # only when no intervening labelled choice made it option prose.
+            markers.extend(possible_first_markers)
+            possible_first_markers.clear()
+            markers.append((index, explicit if explicit is not None
+                            else _pdf_match_correct_answer_line(f"Correct {line}")))
+        elif not in_feedback and (markers or expected >= ord("C")):
+            secondary = _PDF_SHORT_ANSWER_HEADING.fullmatch(line)
+            if secondary:
+                payload = secondary.group(1)
+                labelled = _PDF_LABELLED_ANSWER_TEXT.fullmatch(payload)
+                candidate_text = labelled[1] if labelled else payload
+                if (_PDF_MALFORMED_SHORT_KEY.fullmatch(payload)
+                        or pdf_choice_text_key(candidate_text.strip('"“”')) in option_texts):
+                    record = (index, _pdf_match_correct_answer_line(f"Correct {line}"))
+                    if markers:
+                        markers.append(record)
+                    else:
+                        possible_first_markers.append(record)
         if not markers:
             choice = _PDF_CHOICE_LINE.match(line)
-            if choice and ord(choice.group(1)) == expected:
-                expected += 1
+            if choice:
+                possible_first_markers.clear()
+                option_texts.add(pdf_choice_text_key(choice[2]))
+                if ord(choice.group(1)) == expected:
+                    expected += 1
     return markers
 
 
@@ -439,6 +511,9 @@ def _pdf_suppress_repeated_margins(pages):
             )
             or _pdf_match_correct_answer_line(line) is not None
             or _PDF_SHORT_ANSWER_LINE.fullmatch(line) is not None
+            or _PDF_SHORT_ANSWER_HEADING.fullmatch(line) is not None
+            or _PDF_TERMINAL_KEY_HEADING.fullmatch(line) is not None
+            or _PDF_TERMINAL_KEY_ROW.fullmatch(line) is not None
         )
 
     for page in pages:
@@ -696,11 +771,17 @@ def _pdf_parse_question_chunk(number, records):
     correct_answers = (
         parsed_correct_answers if parsed_correct_answers and not invalid_correct_answers else []
     )
-    multiple_wording = question_wording_selects_multiple(question_text)
+    explicit_count = pdf_explicit_answer_count(question_text)
+    multiple_wording = (
+        explicit_count > 1 if explicit_count is not None
+        else question_wording_selects_multiple(question_text)
+    )
     # Contradictory declarations can still establish that multiple answers were intended.
     multiple_labels = any(len(marker["labels"]) > 1 for _, marker in markers)
     answer_mode = "multiple" if multiple_wording or multiple_labels else "single"
-    if multiple_wording:
+    if explicit_count is not None:
+        answer_mode = "multiple" if explicit_count > 1 else "single"
+    if multiple_wording or explicit_count is not None:
         answer_mode_evidence = "explicit_instruction"
     elif len(parsed_correct_answers) > 1:
         answer_mode_evidence = "explicit_answer_key"
@@ -716,7 +797,7 @@ def _pdf_parse_question_chunk(number, records):
     if len(choices) < 2:
         issues.append("Fewer than two answer choices were detected.")
     if answer_match is None:
-        issues.append("A correct-answer marker was not detected.")
+        issues.append(_PDF_MISSING_ANSWER_MARKER)
     elif invalid_correct_answers:
         ambiguous_key = True
         issues.append(
@@ -740,11 +821,28 @@ def _pdf_parse_question_chunk(number, records):
                 f"Correct-answer text does not match choice {correct_label}. "
                 "Check the source, then select and confirm the correct answer."
             )
-    if multiple_wording and len(correct_answers) == 1:
+    if explicit_count is not None and correct_answers and len(correct_answers) != explicit_count:
+        ambiguous_key = True
+        issues.append(
+            f"The question asks for exactly {explicit_count} correct answer(s), but "
+            f"the printed key has {len(correct_answers)} ({lines[answer_idx][:160]}). "
+            "Check the source and confirm the complete key."
+        )
+    elif multiple_wording and len(correct_answers) == 1:
         ambiguous_key = True
         issues.append(
             f"The question requests multiple answers but lists only one ({lines[answer_idx][:160]}). "
             "Verify the answer mode and confirm the complete correct-answer set."
+        )
+    option_labels = [label for _, label, _ in choice_starts]
+    if len(option_labels) > 26 or (
+        option_labels and option_labels != [chr(ord("A") + i) for i in range(len(option_labels))]
+    ):
+        ambiguous_key = True
+        seen_labels = ", ".join(option_labels[:26])
+        issues.append(
+            f"Answer-choice labels are not a clear A/B/C sequence ({seen_labels}). "
+            "Check the source and repair the choices before assigning a key."
         )
     if pdf_has_duplicate_choices(choices):
         ambiguous_key = True
@@ -752,7 +850,7 @@ def _pdf_parse_question_chunk(number, records):
     if ambiguous_key:
         correct_label = ""
         correct_answers = []
-        answer_mode_evidence = "explicit_instruction" if multiple_wording else "unknown"
+        answer_mode_evidence = "explicit_instruction" if multiple_wording or explicit_count is not None else "unknown"
 
     embedded_cue = re.search(
         r"""(?ix)
@@ -1309,7 +1407,7 @@ def _pdf_question_chunk_structure(records):
 
 
 def _pdf_validated_question_starts(
-    stream, question_start_match, question_chunk_structure
+    stream, question_start_match, question_chunk_structure, has_terminal_key=False
 ):
     """Return boundaries that satisfy their format-specific structural rules."""
     raw_starts = []
@@ -1348,7 +1446,19 @@ def _pdf_validated_question_starts(
                 if not prior_structure["answer_marker"]:
                     continue
             evidence = question_chunk_structure(stream[start_idx + 1:end_idx])
-            if evidence["choice_run"] < 2 or not (evidence["answer_marker"] or keyless_numbered):
+            # A missing row in a recognized terminal key must not hide an
+            # otherwise clear A/B question. The key is still joined by number.
+            terminal_evidence = (
+                has_terminal_key
+                and (match["inline_stem"].endswith("?")
+                     or pdf_explicit_answer_count(match["inline_stem"]) is not None
+                     or ("?" in match["inline_stem"]
+                         and question_wording_selects_multiple(match["inline_stem"])))
+                and evidence.get("first_choice_label") == "A"
+            )
+            if evidence["choice_run"] < 2 or not (
+                evidence["answer_marker"] or keyless_numbered or terminal_evidence
+            ):
                 continue
         starts.append((start_idx, match))
     return starts
@@ -1381,6 +1491,89 @@ def _pdf_no_answer_question_bank_evidence(
         "qualified": ratio >= PDF_NO_ANSWER_BANK_MIN_STRUCTURED_RATIO,
         "structured_ratio": ratio,
     }
+
+
+_PDF_TERMINAL_KEY_HEADING = re.compile(r"^Answer Key\s*:?$", re.I | re.ASCII)
+_PDF_TERMINAL_KEY_ROW = re.compile(
+    r"^(?P<number>[0-9]{1,6})(?:\s*[.):]\s*|\s+)"
+    r"(?P<labels>[A-Z](?:(?:\s*[,/&;]\s*|\s+(?:(?:and|or)\s+)?)[A-Z])*)$",
+    re.I | re.ASCII,
+)
+_PDF_MISSING_ANSWER_MARKER = "A correct-answer marker was not detected."
+
+
+def _pdf_split_terminal_answer_key(stream):
+    """Only detach a standalone key followed exclusively by numbered label rows."""
+    # A key may repeat its exact heading on continuation pages. Walk backward
+    # through that final run only, so a heading elsewhere is still ordinary text.
+    heading_index = None
+    rows_since_heading = 0
+    for i in range(len(stream) - 1, -1, -1):
+        text = stream[i]["text"]
+        if _PDF_TERMINAL_KEY_ROW.fullmatch(text):
+            rows_since_heading += 1
+        elif rows_since_heading and _PDF_TERMINAL_KEY_HEADING.fullmatch(text):
+            heading_index = i
+            rows_since_heading = 0
+        else:
+            break
+    if not heading_index:
+        return stream, {}, []
+    prefix = stream[:heading_index]
+    if not any(_pdf_question_start_match(row["text"]) for row in prefix):
+        return stream, {}, []
+    if _pdf_question_chunk_structure(prefix)["choice_run"] < 2:
+        return stream, {}, []
+    keys = {}
+    for row in stream[heading_index + 1:]:
+        if _PDF_TERMINAL_KEY_HEADING.fullmatch(row["text"]):
+            continue
+        match = _PDF_TERMINAL_KEY_ROW.fullmatch(row["text"])
+        parsed = _pdf_match_correct_answer_line("Correct Answer: " + match["labels"])
+        keys.setdefault(int(match["number"]), []).append((row, parsed))
+    return prefix, keys, stream[heading_index:]
+
+
+def _pdf_apply_terminal_answer(q, key_rows, unique_number):
+    """Use a unique, agreeing source key; otherwise preserve it for review."""
+    if not key_rows:
+        return
+    inline = q["correct_answers"]
+    issues = q["issues"]
+    source_snippets = "; ".join(row["text"][:120] for row, _ in key_rows[:4])
+    declared = key_rows[0][1]
+    labels = declared["labels"]
+    choice_labels = {choice["label"] for choice in q["choices"]}
+    reason = ""
+    explicit_count = pdf_explicit_answer_count(q["question"])
+    if not unique_number or len(key_rows) != 1:
+        reason = "The terminal Answer Key has an ambiguous source question number"
+    elif not declared["valid"] or declared["issues"] or not set(labels) <= choice_labels:
+        reason = "The terminal Answer Key has an ambiguous or unavailable answer label"
+    elif inline and set(inline) != set(labels):
+        reason = f"The inline answer ({', '.join(inline)}) and terminal Answer Key disagree"
+    elif q.get("correctness_confirmation_required"):
+        reason = "The terminal Answer Key does not resolve the inline or choice ambiguity"
+    elif explicit_count is not None and len(labels) != explicit_count:
+        reason = f"The question asks for exactly {explicit_count} correct answer(s), but the terminal key differs"
+    elif q["answer_mode"] == "multiple" and len(labels) == 1:
+        reason = "The question requests multiple answers but the terminal Answer Key lists one"
+    elif q.get("source_question_type") == "fill_in":
+        return
+    if reason:
+        issues.append(f"{reason} ({source_snippets}). Check the source and confirm the complete key.")
+        q.update(correct="", correct_answers=[], correctness_confirmation_required=True,
+                 correctness_confirmed=False)
+        if q["status"] == "complete":
+            q["status"] = "review"
+    elif not inline and _PDF_MISSING_ANSWER_MARKER in issues:
+        issues.remove(_PDF_MISSING_ANSWER_MARKER)
+        q.update(correct=labels[0] if len(labels) == 1 else "", correct_answers=labels,
+                 answer_mode="multiple" if len(labels) > 1 else "single",
+                 answer_mode_evidence=q["answer_mode_evidence"]
+                 if q["answer_mode_evidence"] == "explicit_instruction" else "explicit_answer_key")
+        if not issues and q["status"] == "review":
+            q["status"] = "complete"
 
 
 _PDF_FINAL_MATTER_HEADING_RE = re.compile(
@@ -1466,7 +1659,7 @@ def _pdf_add_question_review_slots(question, minimum_labels=("A", "B", "C", "D")
 
 def _pdf_question_recovery_result(pages):
     """Build low-confidence, reviewable question records instead of hard-failing."""
-    stream = _pdf_lines_to_stream(pages)
+    stream, _terminal_keys, key_records = _pdf_split_terminal_answer_key(_pdf_lines_to_stream(pages))
     candidates = []
     for idx, record in enumerate(stream):
         match = _pdf_question_start_match(record.get("text"))
@@ -1516,7 +1709,7 @@ def _pdf_question_recovery_result(pages):
                 "keep": True,
             })
 
-    return {
+    result = {
         "type": "multiple_choice_question_bank",
         "questions": questions,
         "summary": {
@@ -1527,6 +1720,14 @@ def _pdf_question_recovery_result(pages):
         },
         "recovery_mode": True,
     }
+    if key_records:
+        result["terminal_answer_key_pages"] = sorted({int(item["page"]) for item in key_records})
+    if candidates and key_records:
+        # The normal parser could not associate these reliably. Keep all key
+        # lines available for manual repair without creating answer-key questions.
+        result["unassigned_text"] = _pdf_join_wrapped([item["text"] for item in key_records])
+        result["unassigned_pages"] = sorted({int(item["page"]) for item in key_records})
+    return result
 
 
 def _pdf_glossary_recovery_result(pages):
@@ -1564,9 +1765,10 @@ def _pdf_detect_document_type(pages, question_result=None, glossary_result=None)
     question_result = question_result if isinstance(question_result, dict) else _pdf_parse_question_bank(pages)
     glossary_result = glossary_result if isinstance(glossary_result, dict) else _pdf_parse_glossary(pages)
 
-    stream = _pdf_lines_to_stream(pages)
+    stream, terminal_keys, _key_records = _pdf_split_terminal_answer_key(_pdf_lines_to_stream(pages))
     starts = _pdf_validated_question_starts(
-        stream, _pdf_question_start_match, _pdf_question_chunk_structure
+        stream, _pdf_question_start_match, _pdf_question_chunk_structure,
+        bool(terminal_keys),
     )
     question_markers = len(starts)
     answer_markers = sum(
@@ -1579,6 +1781,9 @@ def _pdf_detect_document_type(pages, question_result=None, glossary_result=None)
             )["answer_marker"]
             for pos, (start_idx, _) in enumerate(starts)
         )
+    if terminal_keys:
+        # Count the key as structural evidence, not proof that any answer is right.
+        answer_markers += sum(match["number"] in terminal_keys for _, match in starts)
     q_detected = int((question_result.get("summary") or {}).get("detected") or 0)
     g_detected = int((glossary_result.get("summary") or {}).get("detected") or 0)
 
@@ -1652,10 +1857,11 @@ def _pdf_parse_question_bank(
     question_chunk_structure = question_chunk_structure or _pdf_question_chunk_structure
     parse_question_chunk = parse_question_chunk or _pdf_parse_question_chunk
 
-    stream = lines_to_stream(pages)
+    stream, terminal_keys, key_records = _pdf_split_terminal_answer_key(lines_to_stream(pages))
     starts = _pdf_validated_question_starts(
-        stream, question_start_match, question_chunk_structure
+        stream, question_start_match, question_chunk_structure, bool(terminal_keys)
     )
+    number_counts = Counter(match["number"] for _, match in starts)
 
     questions = []
     unassigned_records = []
@@ -1677,8 +1883,20 @@ def _pdf_parse_question_bank(
                     "topic": match["topic"],
                     "local_number": match["local_number"],
                 }
+            if terminal_keys:
+                _pdf_apply_terminal_answer(q, terminal_keys.get(q["number"]),
+                                           number_counts[q["number"]] == 1)
             questions.append(q)
 
+    if terminal_keys:
+        # Key lines with no matching question remain visible, not fake questions
+        # or part of the last answer choice. Matched conflicts live on their rows.
+        unused = {id(row) for number, rows in terminal_keys.items()
+                  if number not in number_counts for row, _ in rows}
+        if unused:
+            unassigned_records.extend([key_records[0], *(
+                row for row in key_records[1:] if id(row) in unused
+            )])
     complete = sum(q["status"] == "complete" for q in questions)
     review = sum(q["status"] == "review" for q in questions)
     incomplete = sum(q["status"] == "incomplete" for q in questions)
@@ -1692,6 +1910,8 @@ def _pdf_parse_question_bank(
             "incomplete": incomplete,
         },
     }
+    if key_records:
+        result["terminal_answer_key_pages"] = sorted({int(item["page"]) for item in key_records})
     if unassigned_records:
         result["unassigned_text"] = _pdf_join_wrapped(
             [item.get("text") for item in unassigned_records]

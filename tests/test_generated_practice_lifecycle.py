@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import sqlite3
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -73,6 +75,56 @@ class GeneratedPracticeLifecycleTests(unittest.TestCase):
             filename_prefix="lifecycle_review", generation_kind=kind,
         )
         return quiz_id, html
+
+    def test_quiz_library_reset_removes_matching_pairs_before_ids_are_reused(self):
+        old_id, _ = self.publish("Old quiz", [self.matching()], kind=None)
+        with closing(dlms.get_db()) as conn:
+            old_question_id = conn.execute("SELECT id FROM questions").fetchone()[0]
+
+        reset = self.client.post("/api/reset_quiz_library", headers=self.headers)
+        self.assertEqual(reset.status_code, 200, reset.json)
+        backup = Path(dlms.BACKUP_FOLDER) / reset.json["backup"]
+        dlms._validate_dlms_backup(str(backup))
+        with tempfile.TemporaryDirectory(prefix="dlms-pre-reset-witness-") as outside_profile:
+            snapshot = Path(outside_profile) / "results.db"
+            with zipfile.ZipFile(backup) as archive:
+                snapshot.write_bytes(archive.read("DLMS_DATA/results.db"))
+            with closing(sqlite3.connect(snapshot)) as conn:
+                pairs = conn.execute("SELECT left_text FROM matching_pairs ORDER BY pair_order").fetchall()
+                self.assertEqual(pairs, [("Alpha",), ("Beta",)])
+        with closing(dlms.get_db()) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM matching_pairs").fetchone()[0], 0)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+        question = self.matching()
+        question["pairs"] = [
+            {"left": "Delta", "right": "Fourth"},
+            {"left": "Epsilon", "right": "Fifth"},
+        ]
+        new_id, _ = self.publish("New quiz", [question], kind=None)
+        self.assertEqual(new_id, old_id)
+        with closing(dlms.get_db()) as conn:
+            self.assertEqual(conn.execute("SELECT id FROM questions").fetchone()[0], old_question_id)
+            pairs = conn.execute("SELECT left_text FROM matching_pairs ORDER BY pair_order").fetchall()
+            self.assertEqual([row[0] for row in pairs], ["Delta", "Epsilon"])
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        edit = self.client.get(f"/edit_quiz/{new_id}")
+        self.assertEqual(edit.status_code, 200)
+        self.assertIn(b"Delta", edit.data)
+        self.assertNotIn(b"Alpha", edit.data)
+        attempt = self.client.post("/record_attempt", headers=self.headers, json={
+            "quizId": new_id, "attemptId": "after-library-reset", "score": 1, "total": 1,
+            "percent": 100, "mode": "Exam",
+            "startedAt": "2026-12-26T18:00:00+00:00",
+            "completedAt": "2026-12-26T18:05:00+00:00",
+            "timeRemaining": 300, "sessionId": "after-library-reset", "missedDetails": [],
+            "responseDetails": [{
+                "attemptQuestionNumber": 1, "questionType": "matching", "wasCorrect": True,
+                "selected": {"0": 0, "1": 1},
+                "matchingVariant": {"sourcePairIndexes": [0, 1], "direction": "term_to_definition"},
+            }],
+        })
+        self.assertEqual(attempt.status_code, 200, attempt.json)
 
     def fingerprint(self, quiz_id):
         entry = next(item for item in dlms.load_registry() if item["id"] == quiz_id)

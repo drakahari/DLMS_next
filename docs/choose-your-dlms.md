@@ -5,7 +5,7 @@ server-only**. Desktop is **not a replacement requirement** for existing users.
 Both editions can run locally. **Original DLMS 3.3.3 and DLMS Desktop 3.3.3**
 are available as stable downloads for Windows, macOS, and Linux.
 
-The [3.3.4 candidate](releases/3.3.4-candidate.md) is still in review.
+The [3.3.5 candidate](releases/3.3.5-candidate.md) is still in review.
 The package names and links below refer to published 3.3.3 builds.
 
 ## Start with your use case

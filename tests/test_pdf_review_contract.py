@@ -9,6 +9,7 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from dlms.routes import pdf_import as pdf_routes
+from dlms.parsing.smart_pdf import pdf_explicit_answer_count
 from tests.csrf_test_utils import csrf_token
 
 
@@ -139,6 +140,154 @@ class SmartPDFReviewContractTests(unittest.TestCase):
                 self.assertEqual("multiple", question["answer_mode"])
                 self.assertEqual("Check the arithmetic.", question["explanation"])
                 self.assertTrue(all(key in " ".join(question["issues"]) for key in declarations))
+
+    def test_later_answer_text_or_malformed_label_does_not_reuse_first_key(self):
+        for second in ("Answer: Rain gauge", "Answer: B, /", "Answer: (B)"):
+            with self.subTest(second=second):
+                lines = ["Question 1", "Which tool measures temperature?",
+                         "A. Thermometer", "B. Rain gauge", "Correct Answer: A", second]
+                q, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                self.assertEqual("review", q["status"])
+                self.assertEqual([], q["correct_answers"])
+                self.assertTrue(q["correctness_confirmation_required"])
+                self.assertIn(second, " ".join(q["issues"]))
+                self.assertNotIn(second, q["explanation"])
+        lines[-2:] = ["Answer: Rain gauge", "Correct Answer: A"]
+        q, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+        self.assertEqual([], q["correct_answers"])
+        self.assertTrue(q["correctness_confirmation_required"])
+        self.assertEqual("Rain gauge", q["choices"][1]["text"])
+        for prose in ("this note describes the reasoning.", "A/B testing compares alternatives.",
+                      "C++ is irrelevant here.", "A and B tests are outside scope."):
+            with self.subTest(prose=prose):
+                lines[-2:] = ["Correct Answer: A", f"Answer: {prose}"]
+                q, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                self.assertEqual(["A"], q["correct_answers"])
+                self.assertIn(lines[-1], q["explanation"])
+
+    def test_terminal_key_attaches_by_unique_number_and_not_row_order(self):
+        prompt = [
+            "11. Which tool measures temperature?",
+            "A. Thermometer", "B. Rain gauge",
+            "29. Which tool measures rainfall?",
+            "A. Thermometer", "B. Rain gauge",
+        ]
+        for rows, expected in (
+            (["29. B", "11. A"], [["A"], ["B"]]),
+            (["29. B"], [[], ["B"]]),
+            (["11. B", "29. B", "11. A"], [[], ["B"]]),
+            (["29. B", "11. C"], [[], ["B"]]),
+            (["29. B", "11. A/B"], [[], ["B"]]),
+        ):
+            with self.subTest(rows=rows):
+                pages = [{"page": 1, "lines": prompt},
+                         {"page": 2, "lines": ["Answer Key", *rows]}]
+                result = dlms._pdf_parse_question_bank(pages)
+                self.assertEqual([11, 29], [q["number"] for q in result["questions"]])
+                self.assertEqual(expected, [q["correct_answers"] for q in result["questions"]])
+                self.assertEqual("Rain gauge", result["questions"][-1]["choices"][-1]["text"])
+                self.assertEqual("question_bank", dlms._pdf_detect_document_type(pages)[0])
+        single = [{"page": 1, "lines": [*prompt[:3], "Answer Key", "11. A"]}]
+        self.assertEqual(["A"], dlms._pdf_parse_question_bank(single)["questions"][0]["correct_answers"])
+
+    def test_terminal_key_does_not_override_conflict_or_make_fake_rows(self):
+        lines = ["1. Which tool measures temperature?", "A. Thermometer", "B. Rain gauge",
+                 "Correct Answer: A", "2. Which tool measures rainfall?",
+                 "A. Thermometer", "B. Rain gauge", "Answer: B",
+                 "Answer Key", "2. A", "1. A", "99. B"]
+        result = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])
+        q1, q2 = result["questions"]
+        self.assertEqual(["A"], q1["correct_answers"])
+        self.assertEqual([], q2["correct_answers"])
+        self.assertTrue(q2["correctness_confirmation_required"])
+        self.assertIn("inline answer (B)", " ".join(q2["issues"]))
+        self.assertIn("2. A", " ".join(q2["issues"]))
+        self.assertEqual("", q2["explanation"])
+        self.assertIn("99. B", result["unassigned_text"])
+        self.assertNotIn("2. A", result["unassigned_text"])
+
+    def test_terminal_key_repeated_headings_remain_visible_and_conflict(self):
+        pages = [
+            {"page": 1, "lines": [
+                "1. Which tool measures temperature? Select 1 option.",
+                "A. Thermometer", "B. Rain gauge",
+                "2. Which tool measures rainfall?", "A. Thermometer", "B. Rain gauge",
+            ]},
+            {"page": 2, "lines": ["Answer Key", "1. A"]},
+            {"page": 3, "lines": ["Answer Key", "1. B", "2. B"]},
+        ]
+        cleaned, removed = dlms._pdf_suppress_repeated_margins(pages)
+        self.assertNotIn("Answer Key", removed)
+        q1, q2 = dlms._pdf_parse_question_bank(cleaned)["questions"]
+        self.assertEqual([], q1["correct_answers"])
+        self.assertTrue(q1["correctness_confirmation_required"])
+        self.assertIn("1. A; 1. B", " ".join(q1["issues"]))
+        self.assertEqual(["B"], q2["correct_answers"])
+        self.assertEqual("Rain gauge", q2["choices"][1]["text"])
+
+    def test_low_confidence_terminal_key_text_is_preserved_for_manual_repair(self):
+        pages = [{"page": 1, "lines": [
+            "1. Photosynthesis in leaves", "A. Light", "B. Water", "Answer Key", "1. A",
+        ]}]
+        result = dlms._pdf_question_recovery_result(pages)
+        q, = result["questions"]
+        self.assertEqual("incomplete", q["status"])
+        self.assertEqual([], q["correct_answers"])
+        self.assertIn("Answer Key", result["unassigned_text"])
+        self.assertIn("1. A", result["unassigned_text"])
+
+    def test_quantity_and_nonexact_phrasing_do_not_impose_a_count(self):
+        for stem in (
+            "Select 3% concentration.", "Select 5 V output.", "Select 3.3 volts.",
+            "Select 3,000 bytes.", "Select 3:1 ratio.",
+            "Select two choices or more.", "Choose two answers, or three if allowed.",
+            "Choose two correct answers as a minimum.", "Choose 2–3 answers.",
+            "Select up to three.", "Choose two-factor authentication.",
+        ):
+            with self.subTest(stem=stem):
+                self.assertIsNone(pdf_explicit_answer_count(stem))
+        self.assertEqual(3, pdf_explicit_answer_count("Which work? Select exactly three."))
+        self.assertEqual(3, pdf_explicit_answer_count("Select 3 available boards."))
+        self.assertEqual(1, pdf_explicit_answer_count("Select 1 available board."))
+
+    def test_malformed_label_run_never_guesses_a_key(self):
+        for labels in ("ABD", "ABBCD", "BCD"):
+            with self.subTest(labels=labels):
+                lines = ["Question 1", "Which option?",
+                         *[f"{label}. Choice {i}" for i, label in enumerate(labels)],
+                         "Correct Answer: B"]
+                q, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                self.assertEqual([], q["correct_answers"])
+                self.assertTrue(q["correctness_confirmation_required"])
+                self.assertIn("not a clear A/B/C sequence", " ".join(q["issues"]))
+
+    def test_prompt_exact_count_checked_on_parse_and_review_save(self):
+        for prompt, key, expected in (
+            ("Which fit? Choose two.", "A, B, C", []),
+            ("Which fit? (Select 3)", "A, B", []),
+            ("Select 1 answer.", "A", ["A"]),
+            ("Select all that apply.", "A, B, C", ["A", "B", "C"]),
+            ("Choose two answers.", "A, C", ["A", "C"]),
+            ("Is Select 2.5 an example phrase?", "A, C", ["A", "C"]),
+            ("Choose 2–3 answers.", "A, B, C", ["A", "B", "C"]),
+        ):
+            with self.subTest(prompt=prompt):
+                lines = ["Question 1", prompt, "A. One", "B. Two", "C. Three",
+                         f"Correct Answer: {key}"]
+                q, = dlms._pdf_parse_question_bank([{"page": 1, "lines": lines}])["questions"]
+                self.assertEqual(expected, q["correct_answers"])
+        choices = self._choices(4)
+        self._draft("count", choices)
+        prompt = "Which fit? Choose two."
+        rejected = self._save("count", choices, ["A", "B", "C"], mode="multiple", question=prompt,
+                              explanation="Keep this repaired explanation")
+        self.assertEqual("/pdf-import/review/count", rejected.location)
+        self.assertFalse(list(self.banks.glob("*.json")))
+        html = self.client.get(rejected.location).get_data(as_text=True)
+        self.assertIn("exactly 2 correct", html)
+        self.assertIn("Keep this repaired explanation", html)
+        saved = self._saved_bank(self._save("count", choices, ["A", "C"], mode="multiple", question=prompt))
+        self.assertEqual(["A", "C"], saved["questions"][0]["correct_answers"])
 
     def test_duplicate_choice_rejected_in_normal_and_fallback_saves(self):
         choices = [{"label": "A", "text": "Two words"}, {"label": "B", "text": " Two  words "}]

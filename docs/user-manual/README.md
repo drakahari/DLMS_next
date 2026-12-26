@@ -1,6 +1,6 @@
 # DLMS User Manual
 
-This guide for the **DLMS 3.3.4 candidate** covers installation, importing your
+This guide for the **DLMS 3.3.5 candidate** covers installation, importing your
 material, studying, timed assessments, learning-guided review, and keeping your
 data portable. Start with [Introduction](01-introduction.md), then
 [Installation and First Launch](02-installation-and-first-launch.md), or choose
@@ -17,7 +17,7 @@ Markdown is the editable source of truth. A PDF may later be generated as an
 optional distribution artifact; it is not required to maintain or use the
 canonical manual and must not replace these files.
 
-The [3.3.4 candidate notes](../releases/3.3.4-candidate.md) identify changes
+The [3.3.5 candidate notes](../releases/3.3.5-candidate.md) identify changes
 for Original and Desktop. The installation instructions and public downloads
 still refer to 3.3.3. If your copy behaves differently, check **About DLMS**
 and use the Help bundled with that version.
@@ -260,7 +260,7 @@ GitHub releases or retained in a versioned documentation archive.
 
 ## Release boundary
 
-The source guide covers **Original DLMS 3.3.4** and **DLMS Desktop 3.3.4**
+The source guide covers **Original DLMS 3.3.5** and **DLMS Desktop 3.3.5**
 in review. Published **Original DLMS 3.3.3** and **DLMS Desktop 3.3.3**
 keep their own bundled Help. Many workflows and
 screenshots predate 3.3.3. See [Choose your DLMS](../choose-your-dlms.md) for

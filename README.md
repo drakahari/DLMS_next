@@ -2,9 +2,9 @@
 
 **Build quizzes. Practice with purpose. Keep your learning history yours.**
 
-> Candidate source: **3.3.4** for Original and Desktop.
-> [Review the proposed changes](docs/releases/3.3.4-candidate.md).
-> The [published downloads](#downloads) below are for **3.3.3**. See the [release list](https://github.com/drakahari/DLMS_next/releases).
+> Candidate source: **3.3.5** for Original and Desktop.
+> [Review the proposed changes](docs/releases/3.3.5-candidate.md).
+> The links in the [downloads section](#downloads) document 3.3.3. The latest published packages are listed on the [releases page](https://github.com/drakahari/DLMS_next/releases).
 
 DLMS is a free, open-source learning workspace for students, certification candidates,
 professionals tracking continuing education, and anyone studying independently.
@@ -184,14 +184,11 @@ remove quarantine or disable Gatekeeper. Keep OS protections enabled.
 See the [stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) for platform-specific details.
 For the earlier fixes to exam pause, grading and AI prompts, see [3.3.2](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.2).
 
-## In review for 3.3.4
+## In review for 3.3.5
 
-A title-only edit keeps compatible Study progress. PDF review flags conflicting
-keys and keeps repairs when a question fails validation. Open Exams check for
-quiz edits before saving, and Diagnostics explains when it cannot match an
-older response to the current wording. See the
-[learner workflow candidate notes](docs/releases/learner-workflows-candidate.md)
-for the verification plan.
+This candidate adds five safeguards for quiz resets, Study and Exam recovery,
+PDF answer keys, annual CPE progress, and deleting parts of an unsaved quiz.
+See the [3.3.5 candidate notes](docs/releases/3.3.5-candidate.md) for details.
 
 ## 🛠️ Previous maintenance: what changed in 3.3.1?
 

@@ -760,9 +760,9 @@ def _apply(app, scope: str, recovery: Path, value: dict, name: str) -> str | Non
         _write(name, value)
         callable_core()
         if scope == "quiz":
-            # The captured quiz reset disables foreign keys while deleting
-            # questions and omits matching_pairs. Remove only these orphaned
-            # child rows before the Desktop result can be committed.
+            # Older quiz reset cores left matching pairs behind. Keep this
+            # fallback for those cores, and only clear pairs once every
+            # question has been removed.
             with closing(sqlite3.connect(app.DB_PATH)) as conn, conn:
                 remaining = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
                 if remaining:

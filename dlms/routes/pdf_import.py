@@ -22,7 +22,7 @@ from flask import (
     url_for,
 )
 
-from dlms.parsing.smart_pdf import pdf_has_duplicate_choices
+from dlms.parsing.smart_pdf import pdf_explicit_answer_count, pdf_has_duplicate_choices
 from dlms.services.ocr import OCRCancelledError
 from dlms.services.ocr_screenshots import OCRTaskBusyError
 from dlms.services import question_review as _question_review_service
@@ -610,8 +610,11 @@ def pdf_import_analyze(dependencies):
                 }
 
         if document_type == "question_bank":
-            targeted_candidates = dependencies.find_pdf_targeted_ocr_candidates(
-                pages, result
+            protected_answer_pages = _pdf_terminal_ocr_protected_pages(result)
+            # Targeted OCR may supplement a question without replacing its
+            # text/answer, but the terminal key itself is never a raster target.
+            targeted_candidates = _pdf_ocr_non_key_targets(
+                result, dependencies.find_pdf_targeted_ocr_candidates(pages, result)
             )
             targeted_numbers = {
                 int(candidate["question_number"])
@@ -624,6 +627,10 @@ def pdf_import_analyze(dependencies):
                 for question in (result.get("questions") or [])
             ]
             page_analysis = dependencies.analyze_pdf_text_usefulness(pages)
+            if protected_answer_pages:
+                for item in page_analysis:
+                    if int(item.get("page") or 0) in protected_answer_pages:
+                        item["ocr_candidate"] = False
             protected_target_pages = {
                 int(candidate["page"])
                 for candidate in targeted_candidates
@@ -638,6 +645,12 @@ def pdf_import_analyze(dependencies):
                 and int(item.get("page") or 0) not in protected_target_pages
             ]
             if candidates:
+                if protected_answer_pages:
+                    flash(
+                        "Whole-page OCR skips the selectable questions and answer key so "
+                        "their answer evidence stays together. Other eligible pages can still be read.",
+                        "info",
+                    )
                 dependencies.stage_pdf_ocr_document(draft_id, temp_pdf)
                 pdf_ocr_staged = True
                 draft = {
@@ -658,6 +671,7 @@ def pdf_import_analyze(dependencies):
                     "pdf_pages": pages,
                     "pdf_ocr_preflight": {
                         "analysis": page_analysis,
+                        "terminal_key_scan_current": True,
                         "candidate_pages": [item["page"] for item in candidates],
                         "max_selected_pages": dependencies.pdf_ocr_max_selected_pages(),
                         "ocr_available": dependencies.detect_ocr_runtime() is not None,
@@ -788,13 +802,35 @@ def _load_pdf_ocr_draft(dependencies, draft_id, *allowed_source_kinds):
     return draft
 
 
+def _pdf_terminal_ocr_protected_pages(result):
+    """Keep the selectable key and all question text it was evaluated against."""
+    key_pages = set(result.get("terminal_answer_key_pages") or [])
+    if not key_pages:
+        return set()
+    return key_pages | {
+        int(page) for question in (result.get("questions") or [])
+        for page in (question.get("pages") or [])
+    }
+
+
+def _pdf_ocr_non_key_targets(result, candidates):
+    key_pages = set(result.get("terminal_answer_key_pages") or [])
+    if not key_pages:
+        return candidates
+    return [candidate for candidate in candidates
+            if int(candidate["page"]) not in key_pages
+            and int(candidate["question_start_page"]) not in key_pages]
+
+
 def _pdf_ocr_candidate_pages(draft):
     preflight = (
         draft.get("pdf_ocr_preflight")
         if isinstance(draft.get("pdf_ocr_preflight"), dict)
         else {}
     )
-    return [int(value) for value in preflight.get("candidate_pages") or []]
+    protected = _pdf_terminal_ocr_protected_pages(draft)
+    return [int(value) for value in preflight.get("candidate_pages") or []
+            if int(value) not in protected]
 
 
 # Probe the local OCR runner before offering recovery; a text draft can still be reviewed without OCR.
@@ -891,10 +927,29 @@ def pdf_import_ocr_start(dependencies, draft_id):
         )
         if dependencies.detect_ocr_runtime() is None:
             raise ValueError("Selective PDF OCR is unavailable in this runtime.")
+        pages = draft.get("pdf_pages") if isinstance(draft.get("pdf_pages"), list) else []
+        preflight = draft.get("pdf_ocr_preflight") or {}
+        if pages and not preflight.get("terminal_key_scan_current"):
+            # A preflight created before this rule may still list a key page
+            # as selectable. Recheck the retained full text before starting OCR.
+            full_result = _pdf_ocr_direct_questions(
+                dependencies, pages, add_review_slots=not preflight.get("targeted_candidates")
+            )
+            if full_result.get("terminal_answer_key_pages"):
+                draft.update(full_result)
+                protected = _pdf_terminal_ocr_protected_pages(draft)
+                preflight["candidate_pages"] = _pdf_ocr_candidate_pages(draft)
+                preflight["targeted_candidates"] = _pdf_ocr_non_key_targets(
+                    draft, preflight.get("targeted_candidates") or []
+                )
+                for item in preflight.get("analysis") or []:
+                    if int(item.get("page") or 0) in protected:
+                        item["ocr_candidate"] = False
+                preflight["terminal_key_scan_current"] = True
+                dependencies.save_pdf_import_draft(draft)
         selected = dependencies.validate_pdf_ocr_selection(
             request.form.getlist("ocr_pages"), _pdf_ocr_candidate_pages(draft)
         )
-        pages = draft.get("pdf_pages") if isinstance(draft.get("pdf_pages"), list) else []
         selected_set = set(selected)
         direct_pages = [
             page for page in pages if int(page.get("page") or 0) not in selected_set
@@ -902,11 +957,16 @@ def pdf_import_ocr_start(dependencies, draft_id):
         targeted_candidates = draft.get("pdf_ocr_preflight", {}).get(
             "targeted_candidates"
         ) or []
-        direct_result = _pdf_ocr_direct_questions(
-            dependencies,
-            direct_pages,
-            add_review_slots=not targeted_candidates,
-        )
+        if draft.get("terminal_answer_key_pages"):
+            # Re-parsing a subset can remove the evidence that made a key unsafe.
+            # Carry the original selectable review (including warnings) intact.
+            direct_result = draft
+        else:
+            direct_result = _pdf_ocr_direct_questions(
+                dependencies,
+                direct_pages,
+                add_review_slots=not targeted_candidates,
+            )
         direct_numbers = {
             int(question.get("number") or 0)
             for question in (direct_result.get("questions") or [])
@@ -1065,6 +1125,18 @@ def pdf_import_ocr_process_next(dependencies, draft_id):
                     else:
                         for question in questions:
                             question["pages"] = [int(source["page"])]
+                            if draft.get("terminal_answer_key_pages"):
+                                # OCR may assign different numbers. Never join or
+                                # trust its guessed answer against the source key.
+                                question.update(correct="", correct_answers=[],
+                                                correctness_confirmation_required=True,
+                                                correctness_confirmed=False)
+                                if question.get("status") == "complete":
+                                    question["status"] = "review"
+                                question.setdefault("issues", []).append(
+                                    "Check this OCR-recovered question against the PDF answer key "
+                                    "and confirm the complete correct-answer set."
+                                )
                             metadata = question.setdefault("ocr_metadata", {})
                             metadata.update(
                                 {
@@ -2133,6 +2205,11 @@ def _save_pdf_question_draft(dependencies, draft, draft_id, source_draft):
             missing.append("exactly one correct answer in single-answer mode")
         elif answer_mode == "multiple" and len(correct_answers) < 2:
             missing.append("at least two correct answers in multiple-answer mode")
+        # Check the edited prompt and only count filled, surviving answer choices.
+        # Select-all wording has no exact count and keeps the ordinary rule above.
+        explicit_count = pdf_explicit_answer_count(question)
+        if explicit_count is not None and len(correct_answers) != explicit_count:
+            missing.append(f"exactly {explicit_count} correct answer(s), as stated in the prompt")
         if confirmation_required and not correctness_confirmed:
             missing.append("explicit confirmation of the complete correct-answer set")
         valid = not missing

@@ -76,6 +76,26 @@ def _wait_for_quiz_mode_controls(browser, count=2):
     )
 
 
+
+def _explicitly_discard_fixture_checkpoint(browser):
+    """Tests deliberately switching sessions use the same discard choice as learners."""
+    if browser.evaluate("!!document.querySelector('.quiz-recovery-panel:not([hidden]) .quiz-recovery-start-over')"):
+        browser.evaluate("window.__fixtureConfirm = window.confirm; window.confirm = () => true; true")
+        browser.click(".quiz-recovery-start-over")
+        browser.evaluate("window.confirm = window.__fixtureConfirm; delete window.__fixtureConfirm; true")
+
+
+def _assert_modes_preserve_checkpoint(browser, expected_action):
+    before = browser.evaluate("localStorage.getItem(quizRecoveryController.storageKey)")
+    assert before
+    for selector in (".study-mode-btn", ".exam-mode-btn"):
+        browser.click(selector)
+        browser.wait_for("document.querySelector('#quizRecoveryNotice')?.textContent.includes('Nothing was discarded')")
+        assert browser.evaluate("localStorage.getItem(quizRecoveryController.storageKey)") == before
+        assert browser.evaluate("document.querySelector('.quiz-recovery-resume').textContent") == expected_action
+        assert browser.evaluate("document.querySelector('#quiz').classList.contains('hidden')")
+        assert browser.evaluate("!quizRecoveryController.ownsState")
+
 def _new_four_question_study_quiz(stack):
     return _new_regular_study_quiz(stack, 4)
 
@@ -3419,6 +3439,7 @@ def test_study_feedback_exam_save_and_history_navigation(browser_stack, theme):
 
     browser.navigate(quiz_url)
     _wait_for_quiz_mode_controls(browser)
+    _explicitly_discard_fixture_checkpoint(browser)
     browser.click(".exam-mode-btn")
     exam_recovery_key = browser.evaluate("quizRecoveryController.storageKey")
     browser.wait_for("document.querySelectorAll('#choices .choice').length === 2")
@@ -3732,7 +3753,7 @@ def test_quiz_recovery_preserves_failed_study_event_identity_until_explicit_resu
 
     browser.navigate(quiz_url)
     browser.wait_for("document.querySelector('.quiz-recovery-resume') !== null")
-    assert browser.evaluate("document.querySelector('.quiz-recovery-resume').textContent") == "Resume and retry saves"
+    _assert_modes_preserve_checkpoint(browser, "Resume and retry saves")
     assert _database_value(
         browser_stack.data_root / "results.db",
         "SELECT COUNT(*) FROM learning_events WHERE quiz_id = ? AND event_type = 'study_answer'", (quiz_id,),
@@ -4212,9 +4233,9 @@ def test_final_study_answer_save_failure_keeps_recovery(browser_stack):
     assert "This browser" in recovery_copy
 
 
-@pytest.mark.parametrize("legacy_paused", [False, True])
+@pytest.mark.parametrize("legacy_paused,request_reached_server", [(False, False), (False, True), (True, True)])
 def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement(
-    browser_stack, legacy_paused
+    browser_stack, legacy_paused, request_reached_server
 ):
     browser = browser_stack.browser
     quiz_id = browser_stack.metadata["critical_id"]
@@ -4231,8 +4252,10 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
     browser.wait_for("quizRecoveryReady === true")
     assert browser.evaluate(
         "window.__recoveryFetch = window.fetch.bind(window);"
-        "window.fetch = async (...args) => { const response = await window.__recoveryFetch(...args);"
-        "if (String(args[0]).includes('/record_attempt')) throw new Error('simulated lost acknowledgement');"
+        "window.fetch = async (...args) => { const isAttempt = String(args[0]).includes('/record_attempt');"
+        f"if (isAttempt && {json.dumps(not request_reached_server)}) throw new Error('simulated failed request');"
+        "const response = await window.__recoveryFetch(...args);"
+        "if (isAttempt) throw new Error('simulated lost acknowledgement');"
         "return response; }; true"
     ) is True
     browser.click(".exam-mode-btn")
@@ -4249,7 +4272,7 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
     _wait_for_database_value(
         browser_stack.data_root / "results.db",
         f"SELECT COUNT(*) FROM attempts WHERE quiz_id = {int(quiz_id)}",
-        attempts_before + 1,
+        attempts_before + int(request_reached_server),
     )
 
     if legacy_paused:
@@ -4258,6 +4281,7 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
     browser.navigate(quiz_url)
     browser.wait_for("document.querySelector('.quiz-recovery-resume')?.textContent.includes('Finish Saving')")
     assert browser.evaluate(f"JSON.parse(localStorage.getItem({json.dumps(storage_key)})).timer.paused") is legacy_paused
+    _assert_modes_preserve_checkpoint(browser, "Finish Saving Submitted Attempt")
     assert browser.evaluate(
         "window.__recoveryFetch = window.fetch.bind(window);"
         "window.fetch = (...args) => {"
@@ -4278,7 +4302,7 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
     browser.evaluate("window.__releaseReadiness();true")
     browser.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
     assert browser.evaluate("JSON.parse(window.__recoveryRetryPayload)") == original_payload
-    assert browser.evaluate("window.__recoveryRetryResponse.already_recorded") is True
+    assert browser.evaluate("Boolean(window.__recoveryRetryResponse.already_recorded)") is request_reached_server
     assert _database_value(
         browser_stack.data_root / "results.db", "SELECT COUNT(*) FROM attempts WHERE id = ?", (attempt_id,)
     ) == 1
@@ -4746,6 +4770,7 @@ def test_study_and_exam_quiz_shell_follow_each_theme(browser_stack):
             assert pre_quiz["mode"]["right"] <= pre_quiz["modeCard"]["right"]
             assert pre_quiz["heroColor"] == pre_quiz["shellText"]
 
+            _explicitly_discard_fixture_checkpoint(browser)
             browser.click(mode_selector)
             browser.wait_for("!document.getElementById('quiz').classList.contains('hidden')")
             shell = browser.evaluate(
@@ -4802,6 +4827,7 @@ def test_quiz_header_uses_site_heading_and_branded_title_across_modes_themes_and
             browser.set_viewport(1440, 1000)
             browser.navigate(quiz_url)
             browser.wait_for("quizRecoveryReady === true && quiz.length === 4")
+            _explicitly_discard_fixture_checkpoint(browser)
             browser.click(mode_selector)
             browser.wait_for("!document.getElementById('quiz').classList.contains('hidden')")
             for width in (1440, 1024, 760, 420):
@@ -4863,6 +4889,7 @@ def test_quiz_header_uses_site_heading_and_branded_title_across_modes_themes_and
         browser.set_viewport(420, 1000)
         browser.navigate(f"{browser_stack.base_url}/quizzes/{no_logo_name}")
         browser.wait_for("quizRecoveryReady === true && quiz.length === 4")
+        _explicitly_discard_fixture_checkpoint(browser)
         browser.click(mode_selector)
         browser.wait_for("!document.getElementById('quiz').classList.contains('hidden')")
         assert browser.evaluate(
@@ -4999,20 +5026,10 @@ def test_study_session_panel_is_study_only_and_contained_across_themes(browser_s
         "!document.getElementById('studyModeBadge').hidden"
     )
 
+    # Calling the same mode entry point cannot replace a restored active Study.
     browser.evaluate("startQuiz(true); true")
-    exam = browser.evaluate(
-        "(() => {const bar=document.querySelector('.top-bar');"
-        "const intro=document.getElementById('studySessionIntro');"
-        "const badge=document.getElementById('studyModeBadge');"
-        "const visible=id=>getComputedStyle(document.getElementById(id)).display!=='none';"
-        "return {introHidden:intro.hidden,badgeHidden:badge.hidden,"
-        "submit:visible('submitBtn'),timer:visible('timer'),pause:visible('pauseBtn'),"
-        "progressAfter:document.querySelector('.quiz-progress-card').previousElementSibling===bar};})()"
-    )
-    assert exam == {
-        "introHidden": True, "badgeHidden": True, "submit": True,
-        "timer": True, "pause": True, "progressAfter": True,
-    }
+    assert browser.evaluate("!examMode && !document.getElementById('studySessionIntro').hidden")
+    assert browser.evaluate("document.getElementById('quizRecoveryNotice').textContent.includes('Nothing was discarded')")
 
     browser.navigate(quiz_url)
     browser.wait_for("quizRecoveryReady === true && quiz.length === 4")
@@ -5238,6 +5255,7 @@ def test_quiz_question_tools_share_prompt_and_preserve_attempt_state(browser_sta
 
     browser.navigate(f"{quiz_url}?exam=1")
     browser.wait_for("quizRecoveryReady === true")
+    _explicitly_discard_fixture_checkpoint(browser)
     browser.click(".exam-mode-btn")
     assert browser.evaluate("getComputedStyle(document.getElementById('questionTools')).display") == "none"
     assert browser.evaluate("(() => {try {buildCurrentQuestionAIPrompt();return false}catch(error){return true}})()") is True
@@ -14900,6 +14918,7 @@ def test_dashboard_activity_saved_responses_exam_and_retry(browser_stack):
     assert browser.evaluate("document.querySelector('.dashboard-activity-context time').dateTime.endsWith('+00:00')")
     browser.navigate(quiz_url)
     _wait_for_quiz_mode_controls(browser)
+    _explicitly_discard_fixture_checkpoint(browser)
     browser.click(".exam-mode-btn")
     browser.click("#choices .choice[data-index='0']")
     browser.click("#nextBtn")
@@ -17214,6 +17233,8 @@ def test_matching_exam_round_identity_resume_and_lost_acknowledgement(browser_st
     b.click('.exam-mode-btn')
     b.wait_for(f"document.querySelectorAll('.matching-drop-target').length==={round_size}")
     variant = b.evaluate('quiz[0]._matching_variant')
+    first_order = b.evaluate('matchingOptionOrders.q0')
+    assert b.evaluate("JSON.parse(localStorage.getItem(quizRecoveryController.storageKey)).matchingVariants['0'].optionOrder") == first_order
     b.click('[data-match-answer="0"]')
     b.click('[data-match-target="0"]')
     preload=b.command('script.addPreloadScript', {'contexts':[b.context], 'functionDeclaration':
@@ -17232,6 +17253,7 @@ def test_matching_exam_round_identity_resume_and_lost_acknowledgement(browser_st
     b.click('.quiz-recovery-resume')
     b.wait_for(f"document.querySelectorAll('.matching-drop-target').length==={round_size}")
     assert b.evaluate('quiz[0]._matching_variant') == variant
+    assert b.evaluate('matchingOptionOrders.q0') == first_order
     for index in range(1, round_size):
         b.click(f'[data-match-answer="{index}"]')
         b.click(f'[data-match-target="{index}"]')
@@ -18425,6 +18447,7 @@ def test_walkthrough_distinct_browser_exam_and_server_study(browser_stack):
     # An explicitly started Exam is distinct work; its recovery must not be
     # routed into Study or overwritten by the server-only continuation button.
     b.navigate(browser_stack.base_url + '/quizzes/' + html); b.wait_for('quizRecoveryReady')
+    _explicitly_discard_fixture_checkpoint(b)
     b.click('.exam-mode-btn'); b.click('#choices .choice[data-index="1"]')
     b.navigate(browser_stack.base_url + '/quizzes/' + html); b.wait_for('quizRecoveryReady')
     assert b.evaluate("document.querySelectorAll('.quiz-recovery-panel:not([hidden]),#durableStudyResume').length") == 2
@@ -18446,6 +18469,7 @@ def test_walkthrough_server_takeover_preserves_new_browser_queue(browser_stack):
     b.click('#choices .choice[data-index="0"]'); b.wait_for('studyLearningEventSaves.size===0')
     key = b.evaluate('quizRecoveryController.storageKey')
     b.navigate(browser_stack.base_url + '/quizzes/' + html); b.wait_for('quizRecoveryReady')
+    _explicitly_discard_fixture_checkpoint(b)
     b.click('.exam-mode-btn'); b.click('#choices .choice[data-index="1"]')
     raw = b.evaluate('localStorage.getItem(' + json.dumps(key) + ')')
     # Simulate another tab retaining its distinct valid Exam checkpoint. The
@@ -18462,6 +18486,48 @@ def test_walkthrough_server_takeover_preserves_new_browser_queue(browser_stack):
     assert b.evaluate('localStorage.getItem(' + json.dumps(key) + ')') == raw
     assert b.evaluate('quizRecoveryController.ownsState') is False
     assert b.evaluate("!document.querySelector('#modeSelect').classList.contains('hidden')")
+
+
+def test_ordinary_study_start_keeps_exam_checkpoint_created_during_server_claim(browser_stack):
+    b = browser_stack.browser
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 2)
+    url = browser_stack.base_url + '/quizzes/' + html
+    b.click('.study-mode-btn')
+    b.wait_for("durableStudySession !== null")
+    b.click('#choices .choice[data-index="0"]')
+    b.wait_for("studyLearningEventSaves.size === 0")
+    prior_review = b.evaluate("learningSessionId")
+    b.navigate(url)
+    _wait_for_quiz_mode_controls(b)
+    _explicitly_discard_fixture_checkpoint(b)
+    first = b.context
+    b.evaluate("""window.__realFetch=window.fetch;window.fetch=async (...args)=>{
+      const r=await __realFetch(...args);if(String(args[0])==='/api/study/session'){
+        await new Promise(resolve=>window.__releaseModeClaim=resolve);}
+      return r;};true""")
+    b.click('.study-mode-btn')
+    b.wait_for("typeof window.__releaseModeClaim === 'function'")
+    second = b.command("browsingContext.create", {"type": "tab"})["context"]
+    try:
+        b.context = second
+        b.navigate(url)
+        _wait_for_quiz_mode_controls(b)
+        b.click('.exam-mode-btn')
+        b.click('#choices .choice[data-index="1"]')
+        raw = b.evaluate("stopExamTimer(); localStorage.getItem(quizRecoveryController.storageKey)")
+        assert json.loads(raw)["session"]["mode"] == "Exam"
+        b.context = first
+        b.wait_for("!!document.querySelector('.quiz-recovery-panel:not([hidden]) .quiz-recovery-resume')")
+        b.click(".quiz-recovery-resume")
+        assert b.evaluate("!quizRecoveryController.ownsState && document.querySelector('#quiz').classList.contains('hidden')")
+        b.evaluate("window.__releaseModeClaim(); true")
+        b.wait_for("document.querySelector('#quizRecoveryNotice')?.textContent.includes('Nothing was discarded')")
+        assert b.evaluate("localStorage.getItem(quizRecoveryController.storageKey)") == raw
+        assert b.evaluate("!quizRecoveryController.ownsState && document.querySelector('#quiz').classList.contains('hidden')")
+        assert b.evaluate("!!document.querySelector('.quiz-recovery-panel:not([hidden]) .quiz-recovery-resume')")
+        assert b.evaluate(f"fetch('/api/study/quiz/{quiz_id}').then(r => r.json()).then(data => data.session.id)") == prior_review
+    finally:
+        _close_context_after_pagehide(b, second, first)
 
 
 def test_walkthrough_missing_browser_record_restores_server_action(browser_stack):
