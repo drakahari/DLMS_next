@@ -274,8 +274,12 @@ class MedicalStudyPackConceptTests(unittest.TestCase):
         }, headers=csrf_headers(client))
         self.assertEqual(200, study.status_code, study.get_data(as_text=True))
 
+        # Use the real player fingerprint so these are verified Exam responses.
+        from tests.test_generated_practice_lifecycle import GeneratedPracticeLifecycleTests
+        fingerprint = GeneratedPracticeLifecycleTests.fingerprint(self, quiz_id)
         for index in range(5):
             exam = client.post("/record_attempt", json={
+                "fingerprint": fingerprint,
                 "quizId": quiz_id,
                 "quizTitle": "Medical Terms",
                 "attemptId": f"medical-exam-{index}",

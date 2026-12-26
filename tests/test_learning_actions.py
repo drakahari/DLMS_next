@@ -7,6 +7,7 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class LearningActionsTests(unittest.TestCase):
@@ -24,7 +25,8 @@ class LearningActionsTests(unittest.TestCase):
         conn = dlms.get_db(); cur = conn.cursor()
         qid = cur.execute("SELECT id FROM questions WHERE quiz_id=?", (quiz_id,)).fetchone()[0]
         for i, result in enumerate([False, False, True, False, False]):
-            dlms._record_learning_event(cur, event_type="exam_answer", quiz_id=quiz_id, question_id=qid, attempt_id=f"review-{i}", mode="Exam", was_correct=result)
+            dlms._record_learning_event(cur, event_type="exam_answer", quiz_id=quiz_id, question_id=qid, attempt_id=f"review-{i}", mode="Exam", was_correct=result,
+                response={"question_revision": question_revision(cur, qid)})
         conn.commit(); conn.close()
         return quiz_id, qid
 
@@ -171,6 +173,7 @@ class SmartReviewDiversityRegressionTests(unittest.TestCase):
         for i, result in enumerate([False, False, False, True, False]):
             dlms._record_learning_event(
                 cur,
+                response={"question_revision": question_revision(cur, question_id)},
                 event_type="exam_answer",
                 quiz_id=quiz_id,
                 question_id=question_id,

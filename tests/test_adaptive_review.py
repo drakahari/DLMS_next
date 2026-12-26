@@ -7,6 +7,7 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class AdaptiveReviewTests(unittest.TestCase):
@@ -64,6 +65,7 @@ class AdaptiveReviewTests(unittest.TestCase):
         for i, result in enumerate(results or [True, True, True, True, True]):
             dlms._record_learning_event(
                 cur, event_type="exam_answer", quiz_id=quiz_id, question_id=qid,
+                response={"question_revision": question_revision(cur, qid)},
                 attempt_id=f"adaptive-{i}-{uuid.uuid4()}", mode="Exam", was_correct=result,
             )
         conn.commit(); conn.close()

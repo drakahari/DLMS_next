@@ -7,6 +7,7 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class LearningIntelligenceTests(unittest.TestCase):
@@ -43,7 +44,8 @@ class LearningIntelligenceTests(unittest.TestCase):
         quiz_id, qid = self._make_tagged_quiz(concept)
         conn = dlms.get_db(); cur = conn.cursor()
         for i in range(2):
-            dlms._record_learning_event(cur, event_type="exam_answer", quiz_id=quiz_id, question_id=qid, attempt_id=f"attempt-{i}", mode="Exam", was_correct=True)
+            dlms._record_learning_event(cur, event_type="exam_answer", quiz_id=quiz_id, question_id=qid, attempt_id=f"attempt-{i}", mode="Exam", was_correct=True,
+                response={"question_revision": question_revision(cur, qid)})
         conn.commit()
         topic = next(t for t in dlms._learning_intelligence_topics(cur, now=datetime.now(timezone.utc)) if t["name"] == concept)
         conn.close()
@@ -56,7 +58,8 @@ class LearningIntelligenceTests(unittest.TestCase):
         conn = dlms.get_db(); cur = conn.cursor()
         results = [False, False, True, False, False]
         for i, result in enumerate(results):
-            dlms._record_learning_event(cur, event_type="exam_answer", quiz_id=quiz_id, question_id=qid, attempt_id=f"weak-attempt-{i}", mode="Exam", was_correct=result)
+            dlms._record_learning_event(cur, event_type="exam_answer", quiz_id=quiz_id, question_id=qid, attempt_id=f"weak-attempt-{i}", mode="Exam", was_correct=result,
+                response={"question_revision": question_revision(cur, qid)})
         conn.commit()
         topic = next(t for t in dlms._learning_intelligence_topics(cur, now=datetime.now(timezone.utc)) if t["name"] == concept)
         conn.close()

@@ -15,6 +15,7 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 from tests.csrf_test_utils import csrf_headers, csrf_token
 
 
@@ -132,6 +133,7 @@ class ImageWorkflowTests(unittest.TestCase):
         cur = conn.cursor()
         dlms._record_learning_event(
             cur, event_type="exam_answer", quiz_id=quiz_id, question_id=rows[1][0],
+            response={"question_revision": question_revision(cur, rows[1][0])},
             attempt_id="mixed-matching", mode="Exam", was_correct=False,
         )
         dlms._record_learning_event(
@@ -141,6 +143,7 @@ class ImageWorkflowTests(unittest.TestCase):
         for index, was_correct in enumerate((False, False, True, False, False)):
             dlms._record_learning_event(
                 cur, event_type="exam_answer", quiz_id=quiz_id, question_id=rows[0][0],
+                response={"question_revision": question_revision(cur, rows[0][0])},
                 attempt_id=f"mixed-choice-{index}", mode="Exam", was_correct=was_correct,
             )
         conn.commit()
@@ -211,8 +214,12 @@ class ImageWorkflowTests(unittest.TestCase):
             "wasCorrect": False, "questionType": "choice", "selected": ["B"],
         }, headers=csrf_headers(client))
         self.assertEqual(200, study.status_code, study.get_data(as_text=True))
+        # Submit the same current artifact fingerprint as the Exam player.
+        from tests.test_generated_practice_lifecycle import GeneratedPracticeLifecycleTests
+        fingerprint = GeneratedPracticeLifecycleTests.fingerprint(self, quiz_id)
         for index in range(5):
             exam = client.post("/record_attempt", json={
+                "fingerprint": fingerprint,
                 "quizId": quiz_id, "quizTitle": "Mixed — Practice", "attemptId": f"mixed-choice-{index}",
                 "score": 0, "total": 3, "percent": 0, "mode": "Exam",
                 "responseDetails": [

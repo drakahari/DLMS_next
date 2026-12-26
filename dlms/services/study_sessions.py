@@ -39,10 +39,22 @@ def generation(cur):
     return cur.execute("SELECT generation FROM study_state WHERE id = 1").fetchone()[0]
 
 
-def question_revision(cur, question_id):
+def question_revision(cur, question_id, *, ignore_copy_provenance=False):
     row = cur.execute("SELECT question_text, question_type, matching_round_size, matching_direction, explanation, media_json, correct_letters, correct_text FROM questions WHERE id = ?", (question_id,)).fetchone()
     if row is None:
         return None
+    # Keep the stored revision byte-for-byte compatible. Only when comparing
+    # a generated copy to its source can the mix's origin and number differ.
+    if ignore_copy_provenance:
+        try:
+            media = json.loads(row["media_json"] or "{}")
+            if not isinstance(media, dict):
+                return None
+            media.pop("composition_sources", None)
+            media.pop("source_number", None)
+            row = tuple(encode(media) if key == "media_json" else row[key] for key in row.keys())
+        except (TypeError, ValueError):
+            return None
     content = {"question": tuple(row), "choices": [tuple(r) for r in cur.execute("SELECT label, text, is_correct FROM choices WHERE question_id = ? ORDER BY choice_order, label, id", (question_id,))],
                "pairs": [tuple(r) for r in cur.execute("SELECT pair_order, left_text, right_text FROM matching_pairs WHERE question_id = ? ORDER BY pair_order, id", (question_id,))]}
     return hashlib.sha256(encode(content).encode()).hexdigest()

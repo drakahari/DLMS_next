@@ -13,7 +13,8 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.csrf_test_utils import csrf_headers
-from tests.current_schema import seed_current_quiz
+from tests.current_schema import link_generated_question, seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class AdaptiveStudySessionTests(unittest.TestCase):
@@ -68,6 +69,7 @@ class AdaptiveStudySessionTests(unittest.TestCase):
         for index, correct in enumerate(results, start=1):
             dlms._record_learning_event(
                 cur,
+                response={"question_revision": question_revision(cur, question_id)},
                 event_type="exam_answer",
                 quiz_id=quiz_id,
                 question_id=question_id,
@@ -256,6 +258,7 @@ class AdaptiveStudySessionTests(unittest.TestCase):
         clone_quiz = cur.execute(
             "SELECT quiz_id FROM questions WHERE id = ?", (clone_ids[-1],)
         ).fetchone()[0]
+        link_generated_question(cur, source_question, clone_ids[-1])
         self._record_results(
             cur,
             clone_quiz,

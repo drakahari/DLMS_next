@@ -1,5 +1,6 @@
 """Learning intelligence, diagnostics, and adaptive review domain services."""
 
+from collections import Counter
 import json
 import math
 import re
@@ -15,6 +16,7 @@ from .question_identity import (
     is_generated_question,
     is_generated_quiz,
     legacy_question_identity,
+    valid_question_uid,
 )
 
 
@@ -33,7 +35,70 @@ def _is_generated_review_source(source_file, title=""):
     )
 
 
-def _deduplicated_learning_answer_events(cur):
+def _current_exam_revisions(cur, question_ids):
+    """Return the quiz and exact revision each Exam answer must match."""
+    from .study_sessions import question_revision
+
+    if not question_ids:
+        return {}
+    # Source edits keep the row ID. A copy also keeps the original lineage
+    # after an edit, so that link alone cannot establish what was answered.
+    rows = cur.execute("""
+        SELECT q.id, q.quiz_id, q.source_question_uid, q.canonical_question_uid,
+               q.is_generated_copy, z.generation_kind, z.title AS quiz_title, z.source_file,
+               src.id AS source_id, src.canonical_question_uid AS source_canonical_uid
+        FROM questions q JOIN quizzes z ON z.id=q.quiz_id
+        LEFT JOIN questions src ON src.question_uid=q.source_question_uid
+                               AND src.is_generated_copy=0
+    """).fetchall()
+
+    # Cache source comparisons only for this read. Later edits must take
+    # effect immediately, including edits made after a mix was generated.
+    source_content, current = {}, {}
+    for row in rows:
+        qid = row["id"]
+        if qid not in question_ids:
+            continue
+        if is_generated_question(row):
+            # Never attach an orphan to a similarly worded source. The copy
+            # itself must still match the exact recorded revision below.
+            source_id = row["source_id"]
+            uid = row["source_question_uid"]
+            if (not source_id or not valid_question_uid(uid)
+                    or uid != row["canonical_question_uid"] or uid != row["source_canonical_uid"]):
+                continue
+            if source_id not in source_content:
+                source_content[source_id] = question_revision(cur, source_id, ignore_copy_provenance=True)
+            if not source_content[source_id] or source_content[source_id] != question_revision(
+                    cur, qid, ignore_copy_provenance=True):
+                continue
+        current[qid] = (row["quiz_id"], question_revision(cur, qid))
+    return current
+
+
+def _review_question_keys(cur, rows):
+    """Keep valid answers on their own source if old text groups disagree."""
+    from .study_sessions import question_revision
+
+    keys = {}
+    originals = {}
+    for row in rows:
+        key = canonical_learning_identity(row)
+        keys[row["id"]] = key
+        if key[0] == "legacy" and not is_generated_question(row):
+            originals.setdefault(key, []).append(row["id"])
+
+    # Two old quizzes may use the same prompt with different choices. Split
+    # those sources before assigning due dates or priority. An unlinked copy
+    # cannot tell us which of the conflicting originals it came from.
+    for ids in originals.values():
+        if len(ids) > 1 and len({question_revision(cur, qid) for qid in ids}) > 1:
+            for qid in ids:
+                keys[qid] = ("legacy-source", qid)
+    return keys
+
+
+def _deduplicated_learning_answer_events(cur, *, excluded_exam_answers=None):
     """Legacy final outcomes; new Study first difficulty with explicit assistance.
 
     Only learning_events feed estimates. Factual Study history is never replayed
@@ -48,6 +113,7 @@ def _deduplicated_learning_answer_events(cur):
           AND question_id IS NOT NULL ORDER BY occurred_at, id
     """).fetchall()
     deduplicated, ordered, revisions, source_revisions = {}, {}, {}, {}
+    exams = {}
     for record in rows:
         row = dict(record)
         try:
@@ -58,10 +124,26 @@ def _deduplicated_learning_answer_events(cur):
             payload = {}
         scope = (row["attempt_id"] if row["event_type"] == "exam_answer" else row["session_id"]) or f"event-{row['id']}"
         key = ("exam_answer" if row["event_type"] == "exam_answer" else "study_answer", scope, row["question_id"])
-        if payload.get("contract") == 2:
+        # Use the final graded response per attempt before checking its revision.
+        # An invalid retry must not resurrect an earlier answer for this key.
+        if row["event_type"] == "exam_answer":
+            if row["was_correct"] is not None:
+                exams[key] = (row, payload.get("question_revision"))
+        elif payload.get("contract") == 2:
             ordered.setdefault(key, []).append((payload.get("sequence", 0), row, payload))
         elif row["was_correct"] is not None and row["event_type"] != "study_action":
             deduplicated[key] = row
+    # Older players saved miss text at submission, possibly after a different
+    # tab edited the question. Keep that history, but do not infer a version
+    # from it for topics, recommendations, scheduling or Diagnostics.
+    current = _current_exam_revisions(cur, {row["question_id"] for row, rev in exams.values() if rev})
+    for key, (row, revision) in exams.items():
+        qid = row["question_id"]
+        if revision and current.get(qid) == (row["quiz_id"], revision):
+            deduplicated[key] = row
+        elif excluded_exam_answers is not None:
+            excluded_exam_answers[qid] += 1
+
     factual = cur.execute("""SELECT session_id, question_id, sequence, kind, payload_json FROM study_responses
                             WHERE session_id IN (SELECT DISTINCT session_id FROM learning_events WHERE event_type IN ('study_answer', 'study_action'))
                             ORDER BY session_id, sequence""").fetchall() if ordered else []
@@ -243,7 +325,9 @@ def _learning_intelligence_topics(cur, now=None, *, scope=None, answer_events=No
         identity = question_to_identity[row["question_id"]]
         if identity[0] == "lineage":
             concept_ids = source_concepts_by_identity.get(identity, set())
-            if not concept_ids:
+            # A mix may retain a tag removed from the original or inherit
+            # other sources' tags. Only the current source defines Exam topics.
+            if not concept_ids and row["event_type"] != "exam_answer":
                 concept_ids = concepts_by_question.get(row["question_id"], [])
         else:
             # Preserve the legacy behavior: historical rows are attributed only
@@ -494,7 +578,7 @@ def _native_question_schedule_entry(events, *, now):
         events = sorted(events, key=lambda event: (_parse_learning_datetime(event["occurred_at"]) or datetime.max.replace(tzinfo=timezone.utc), int(event["id"])))
     events = [dict(event, was_correct=int(event.get("independent_success", event["was_correct"]))) if isinstance(event, dict) and event.get("study_contract") == 2 else event for event in events]
     # New independent Study successes qualify only after the previous interval.
-    # Exam and legacy evidence preserve their established interpretation.
+    # Verified Exam and legacy Study evidence keep their established intervals.
     qualified = []
     streak = 0
     anchor = None
@@ -614,10 +698,9 @@ def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_even
         )
 
     groups = {}
-    question_to_key = {}
+    question_to_key = _review_question_keys(cur, question_rows)
     for row in question_rows:
-        key = canonical_learning_identity(row)
-        question_to_key[row["id"]] = key
+        key = question_to_key[row["id"]]
         group = groups.setdefault(
             key, {"source_rows": [], "concepts": {}, "events": []}
         )
@@ -790,10 +873,10 @@ def _learning_intelligence_payload(
             "recency_credit": "Recency credit is 100 within 7 days, 90 within 30 days, 75 within 90 days, 60 within 180 days, and 45 after 180 days; no activity receives 0",
             "minimum_evidence": "Fewer than 3 responses = Not enough data and mastery cannot exceed 59; 3-4 responses cannot exceed 74 mastery",
             "weak_area_rule": "At least 3 responses and mastery below 60 or accuracy below 60",
-            "deduplication": "Latest Study response per question/session and one Exam response per question/attempt",
+            "deduplication": "Latest Study response per question/session and one verified current Exam response per question/attempt",
             "trend": "At least 6 responses are required. DLMS compares two adjacent equal windows of 3-5 responses; a change under 15 percentage points is roughly stable.",
             "coverage": "Question and quiz counts include tagged source material across quizzes and Study Packs, but exclude generated practice copies.",
-            "generated_practice": "Answers in generated practice follow explicit question lineage back to the source question when available. Generated copies contribute learning evidence without becoming additional source-question or quiz coverage.",
+            "generated_practice": "Answers in generated practice follow explicit question lineage back to the source question when available. Exam copies must still match the source. Generated practice adds no source-question or quiz coverage.",
             "retention_separation": "Base mastery includes the existing recency component; retained mastery adds explicit post-due decay for review timing.",
         },
     }
@@ -1186,10 +1269,9 @@ def _adaptive_study_candidates(
         )
 
     groups = {}
-    question_to_key = {}
+    question_to_key = _review_question_keys(cur, question_rows)
     for row in question_rows:
-        key = canonical_learning_identity(row)
-        question_to_key[row["id"]] = key
+        key = question_to_key[row["id"]]
         group = groups.setdefault(
             key,
             {
@@ -1474,44 +1556,6 @@ def _response_selected_labels(value):
     return out
 
 
-def _legacy_exam_snapshots(cur):
-    """Index old Exam misses once, retaining only unambiguous attempt/ordinal pairs."""
-    has_public_id = any(row[1] == "attempt_id" for row in cur.execute("PRAGMA table_info(attempts)"))
-    public_id = "COALESCE(a.attempt_id, a.id)" if has_public_id else "a.id"
-    match_public = "OR m.attempt_id = a.attempt_id" if has_public_id else ""
-    snapshots = {}
-    for row in cur.execute(f"""
-        SELECT a.quiz_id, {public_id} AS public_id, m.attempt_question_number,
-               m.question_text, m.choices_text, m.correct_letters, m.selected_letters
-        FROM missed_questions m JOIN attempts a ON m.attempt_id = a.id {match_public}
-        WHERE m.question_type = 'choice' AND lower(a.mode) = 'exam'
-    """):
-        key = (row["quiz_id"], str(row["public_id"]), row["attempt_question_number"])
-        snapshots[key] = None if key in snapshots else row
-    return snapshots
-
-
-def _matches_legacy_exam_miss(event, payload, group, snapshots):
-    """Unversioned labels alone cannot identify the wording a learner saw."""
-    ordinal = payload.get("question_number")
-    selected = payload.get("selected")
-    if (event["was_correct"] or group["question_type"] != "choice"
-            or payload.get("question_type") != "choice" or type(ordinal) is not int
-            or not isinstance(selected, list) or not all(isinstance(x, str) for x in selected)):
-        return False
-    snapshot = snapshots.get((event["quiz_id"], event["attempt_id"], ordinal))
-    if snapshot is None:
-        return False
-    choices = group["choice_map"]
-    correct = [label for label in choices if label in group["correct_labels"]]
-    return (bool(correct) and snapshot["question_text"] == group["question_text"]
-            and snapshot["choices_text"] == "\n".join(f"{label} — {text}" for label, text in choices.items())
-            and snapshot["correct_letters"] == ",".join(correct)
-            and snapshot["selected_letters"] == ",".join(selected)
-            and len(set(selected)) == len(selected)
-            and set(selected) <= choices.keys() and set(selected) != set(correct))
-
-
 def _question_diagnostics_payload(
     cur,
     *,
@@ -1533,6 +1577,7 @@ def _question_diagnostics_payload(
 
     groups = {}
     question_to_key = {}
+    review_keys = _review_question_keys(cur, qrows)
     for q in qrows:
         if scope is not None and not scope.allows_question(q):
             continue
@@ -1543,7 +1588,7 @@ def _question_diagnostics_payload(
             "SELECT label,text,is_correct FROM choices WHERE question_id=? ORDER BY choice_order,label,id",
             (q['id'],)
         )) if qtype == 'choice' else ()
-        key = (canonical_learning_identity(q), qtype, q['question_text'], choices)
+        key = (review_keys[q['id']], qtype, q['question_text'], choices)
         question_to_key[q['id']] = key
         g = groups.setdefault(key, {
             'question_type': qtype, 'question_text': q['question_text'] or '',
@@ -1563,37 +1608,15 @@ def _question_diagnostics_payload(
             if is_correct:
                 g['correct_labels'].add(label)
 
-    from .study_sessions import question_revision
+    # Explain only exclusions in the learner's selected scope, including
+    # groups with no current answers. Count each deduplicated response once.
     evidence_by_group = {}
-    revisions = {}
-    legacy_snapshots = None
-    excluded_exam_answers = 0
-    for event in _deduplicated_learning_answer_events(cur):
-        qid = event['question_id']
-        key = question_to_key.get(qid)
-        if key not in groups:
-            continue
-        if event['event_type'] == 'exam_answer':
-            # Keep the learner informed even if every old response is unverified.
-            excluded_exam_answers += 1
-            try:
-                payload = json.loads(event['response_json'] or '{}')
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(payload, dict):
-                continue
-            if 'question_revision' in payload:
-                if qid not in revisions:
-                    revisions[qid] = question_revision(cur, qid)
-                if not revisions[qid] or payload['question_revision'] != revisions[qid]:
-                    continue
-            else:
-                if legacy_snapshots is None:
-                    legacy_snapshots = _legacy_exam_snapshots(cur)
-                if not _matches_legacy_exam_miss(event, payload, groups[key], legacy_snapshots):
-                    continue
-            excluded_exam_answers -= 1
-        evidence_by_group.setdefault(key, []).append(event)
+    excluded = Counter()
+    for event in _deduplicated_learning_answer_events(cur, excluded_exam_answers=excluded):
+        key = question_to_key.get(event['question_id'])
+        if key in groups:
+            evidence_by_group.setdefault(key, []).append(event)
+    excluded_exam_answers = sum(excluded[qid] for qid in question_to_key)
 
     question_rows = []
     confusion = {}

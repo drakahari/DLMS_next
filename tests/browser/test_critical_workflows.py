@@ -27,6 +27,7 @@ import pytest
 
 from dlms.rendering.quiz_artifacts import build_quiz_html
 from dlms.services.content_pack_mutations import _staged_pack_tree_sha256
+from dlms.services.study_sessions import question_revision
 from dlms.themes import THEME_IDS, THEME_REGISTRY
 from tests.browser._bidi import FirefoxBidi
 from tests.browser._help_screenshots import HELP_SCREENSHOTS, capture_help_screenshots
@@ -12895,6 +12896,13 @@ def test_portable_quiz_bundle_library_preview_and_import(browser_stack):
         ).fetchone()[0] == 1
 
 
+def _current_exam_response(connection, question_id, **response):
+    """Seed evidence for the question as shown, leaving legacy answers unversioned."""
+    revision = question_revision(connection.cursor(), question_id)
+    assert revision is not None
+    return json.dumps({**response, "question_revision": revision})
+
+
 def test_native_spaced_review_displays_due_reason_and_creates_session(browser_stack):
     """Exercise the DLMS-129 schedule UI and normal quiz-publication seam."""
     database_path = browser_stack.data_root / "results.db"
@@ -12927,9 +12935,10 @@ def test_native_spaced_review_displays_due_reason_and_creates_session(browser_st
             INSERT INTO learning_events (
                 event_type, quiz_id, question_id, attempt_id, mode,
                 was_correct, response_json, occurred_at
-            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, '{}', ?)
+            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, ?, ?)
             """,
-            (quiz_id, question_id, "browser-native-attempt", "2020-01-01T00:00:00+00:00"),
+            (quiz_id, question_id, "browser-native-attempt",
+             _current_exam_response(connection, question_id), "2020-01-01T00:00:00+00:00"),
         )
         for ordinal in range(2, 12):
             cursor = connection.execute(
@@ -12954,12 +12963,13 @@ def test_native_spaced_review_displays_due_reason_and_creates_session(browser_st
                 INSERT INTO learning_events (
                     event_type, quiz_id, question_id, attempt_id, mode,
                     was_correct, response_json, occurred_at
-                ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, '{}', ?)
+                ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, ?, ?)
                 """,
                 (
                     quiz_id,
                     batch_question_id,
                     f"browser-native-attempt-{ordinal}",
+                    _current_exam_response(connection, batch_question_id),
                     "2020-01-01T00:00:00+00:00",
                 ),
             )
@@ -12990,12 +13000,13 @@ def test_native_spaced_review_displays_due_reason_and_creates_session(browser_st
                     INSERT INTO learning_events (
                         event_type, quiz_id, question_id, attempt_id, mode,
                         was_correct, response_json, occurred_at
-                    ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 1, '{}', ?)
+                    ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 1, ?, ?)
                     """,
                     (
                         quiz_id,
                         filtered_question_id,
                         "browser-native-attempt-upcoming",
+                        _current_exam_response(connection, filtered_question_id),
                         datetime.now(timezone.utc).isoformat(),
                     ),
                 )
@@ -13307,12 +13318,13 @@ def test_dashboard_today_review_unifies_due_and_unfinished_actions(browser_stack
             INSERT INTO learning_events (
                 event_type, quiz_id, question_id, attempt_id, mode,
                 was_correct, response_json, occurred_at
-            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, '{}', ?)
+            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, ?, ?)
             """,
             (
                 source_quiz_id,
                 source_question_id,
                 "browser-daily-review-attempt",
+                _current_exam_response(connection, source_question_id),
                 "2020-01-01T00:00:00+00:00",
             ),
         )
@@ -13470,12 +13482,13 @@ def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
                 INSERT INTO learning_events (
                     event_type, quiz_id, question_id, attempt_id, session_id,
                     mode, was_correct, response_json, occurred_at
-                ) VALUES ('exam_answer', ?, ?, ?, NULL, 'Exam', 0, '{}', ?)
+                ) VALUES ('exam_answer', ?, ?, ?, NULL, 'Exam', 0, ?, ?)
                 """,
                 (
                     quiz_id,
                     question_id,
                     f"shared-due-history-{ordinal}",
+                    _current_exam_response(connection, question_id),
                     "2020-01-01T00:00:00+00:00",
                 ),
             )
@@ -14376,6 +14389,63 @@ def test_exam_diagnostics_do_not_relabel_past_answers(browser_stack):
     b.wait_for_page_ready("document.querySelector('#examEvidenceNotice:not([hidden])')")
     assert "2 Exam answers" in b.evaluate("document.querySelector('#examEvidenceNotice').innerText")
     assert b.evaluate("document.querySelector('#examEvidenceNotice a').pathname") == "/history"
+
+
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_exam_edit_resets_topic_recommendations(browser_stack):
+    """Past planet misses must not make an unanswered RGB question a weak topic."""
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id, filename = _new_regular_study_quiz(browser_stack, 1)
+
+    def edit(topic, question, choices):
+        _save_browser_edit(browser_stack, quiz_id, """
+            const [topic, question, choices] = """ + json.dumps([topic, question, choices]) + """;
+            document.querySelector('[name=quiz_title]').value = topic;
+            document.querySelector('.question-text').value = question;
+            document.querySelector('[name^=concepts_]').value = topic;
+            document.querySelectorAll('input[name^=choice_][type=text]').forEach((input, i) => {
+                input.value = choices[i];
+            })
+        """)
+        assert browser.evaluate("document.querySelector('.question-text').value") == question
+        assert browser.evaluate("document.querySelector('[name^=concepts_]').value") == topic
+
+    def recommendation():
+        browser.navigate(base + "/")
+        browser.wait_for("document.querySelector('#dailyReviewList .daily-review-item form button')")
+        return browser.evaluate("""(() => {
+            const item = document.querySelector('#dailyReviewList .daily-review-item');
+            return [item.querySelector('h3').innerText, item.querySelector('form').getAttribute('action')];
+        })()""")
+
+    edit("Planets", "Which planet is closest to the Sun?", ["Mercury", "Mars", "Earth", "Venus"])
+    for _ in range(3):
+        browser.navigate(base + "/quizzes/" + filename)
+        _wait_for_quiz_mode_controls(browser, 1)
+        browser.click(".exam-mode-btn")
+        assert "Mars" in browser.evaluate("document.querySelector('#choices .choice[data-index=\"1\"]').innerText")
+        browser.click("#choices .choice[data-index='1']")
+        assert browser.click_with_prompt("#submitBtn", accept=True)
+        browser.wait_for("result.textContent.includes('saved successfully')")
+
+    # Prove that the three genuine misses crossed the threshold before the edit.
+    assert recommendation() == ["Review Planets", "/concept-review/generate"]
+    browser.navigate(base + "/learning-intelligence")
+    browser.wait_for("document.getElementById('liLoading').hidden")
+    assert "3 responses · 0% accuracy" in browser.evaluate("document.querySelector('#liWeakList').innerText")
+
+    edit("Color theory", "Which color is primary in RGB?", ["Red", "Brown", "Gold", "Purple"])
+    assert recommendation() == ["Start with a practice set", "/adaptive-study/generate"]
+    browser.navigate(base + "/learning-intelligence")
+    browser.wait_for("document.getElementById('liLoading').hidden && window.dlmsCsrfToken")
+    assert browser.evaluate("!document.getElementById('liNoEvidence').hidden")
+    browser.click("#liToggleZeroEvidence")
+    row = browser.evaluate("document.querySelector('#liRows tr').innerText")
+    assert "Color theory" in row and "0 responses" in row
+    browser.click("#liSmartReviewButton")
+    browser.wait_for("document.getElementById('liSmartReviewStatus').textContent.includes('evidence threshold')")
+    assert browser.evaluate("document.getElementById('liSmartReviewStart').hidden")
 
 
 @pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
@@ -16244,8 +16314,8 @@ def test_dashboard_more_review_options_with_exam_plans(browser_stack, theme):
         for index, question in enumerate(ids):
             stamp = now if index < 3 else now - timedelta(days=10)
             conn.execute("""INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,
-                was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,'{}',?)""",
-                (qid, question, f'fixture-{index}', stamp.isoformat()))
+                was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,?,?)""",
+                (qid, question, f'fixture-{index}', _current_exam_response(conn, question), stamp.isoformat()))
     browser.navigate(base + '/exam-plans/new')
     browser.wait_for("document.getElementById('examPlanForm') && window.dlmsCsrfToken")
     browser.evaluate("""document.querySelector('[name=name]').value='CISM certification preparation';
@@ -16375,7 +16445,8 @@ def test_review_options_shared_eligibility_with_local_generated_resume(browser_s
         for n in range(104):
             q = conn.execute("INSERT INTO questions(quiz_id,question_number,question_text,question_type,explanation,media_json) VALUES (?, ?, ?, 'choice', 'Fixture explanation', '{}')", (source,n+1,f'Shared due question {n+1}?')).lastrowid
             conn.executemany('INSERT INTO choices(question_id,label,text,is_correct) VALUES (?,?,?,?)',[(q,'A','Expected',1),(q,'B','Alternative',0)])
-            conn.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,'{}','2020-01-01T00:00:00+00:00')",(source,q,f'shared-overdue-{n}'))
+            conn.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,?,'2020-01-01T00:00:00+00:00')",
+                         (source, q, f'shared-overdue-{n}', _current_exam_response(conn, q)))
     first.navigate(base+'/exam-plans/new')
     first.wait_for("document.getElementById('examPlanForm') && window.dlmsCsrfToken")
     first.evaluate("""document.querySelector('[name=name]').value='CISM';
@@ -18623,7 +18694,8 @@ def test_topic_preserved_concepts_rendered_visibility_after_reset(browser_stack,
     with sqlite3.connect(browser_stack.data_root / 'results.db') as c:
         question = c.execute('SELECT id FROM questions WHERE quiz_id=? ORDER BY question_number', (browser_stack.metadata['critical_id'],)).fetchone()[0]
         c.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',1,?,?)",
-                  (browser_stack.metadata['critical_id'], question, 'topic-visibility-fixture', '{"selected":["A"]}', '2026-01-01T12:00:00Z'))
+                  (browser_stack.metadata['critical_id'], question, 'topic-visibility-fixture',
+                   _current_exam_response(c, question, selected=["A"]), '2026-01-01T12:00:00Z'))
     b.navigate(base + '/learning-intelligence'); b.wait_for("document.getElementById('liLoading').hidden")
     assert b.evaluate('state.hasEvidence')
     assert b.evaluate("document.getElementById('liToggleZeroEvidence').getClientRects().length") == 0
