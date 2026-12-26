@@ -1,6 +1,6 @@
 # Reproducible DLMS 3.3.4 runtime environment.
 #
-# Candidate pins inherited from 3.3.3 await dependency review and qualification
+# Candidate pins still require dependency review and qualification
 # on Python 3.14.7 before distribution. Update intentionally: install the
 # supported ranges from requirements.txt, run the full suite, then regenerate
 # and review this file. Build tooling is deliberately not part of runtime.
@@ -19,7 +19,7 @@ Jinja2==3.1.6
 MarkupSafe==3.0.3
 Pillow==13.0.0
 pycparser==3.12
-pypdf==6.21.4
+pypdf==7.4.2
 pypdfium2==5.14.0
 PyYAML==6.0.3
 Werkzeug==3.1.9
