@@ -16,6 +16,9 @@ import zipfile
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+MAC_ORIGINAL_APPLICATION = "c90e68478f6b203c517fca70855267bcfef884fd"
+MAC_ORIGINAL_PACKAGING = "b5370e19389f1776e3809c4388dd03a185a63030"
+MAC_ORIGINAL_ASSET = "DLMS-3.3.4-macos-arm64.zip"
 
 
 @pytest.fixture
@@ -75,7 +78,8 @@ def scenario(tool, tmp_path, monkeypatch, request):
     manifest = remote / "SHA256SUMS.txt"
     manifest.write_text(f"{digest}  {asset}\n{'a' * 64}  another-package.zip\n")
 
-    def source(repository, tag, destination):
+    def source(repository, tag, destination, *, raw_objects=False):
+        assert not raw_objects
         (destination / "app.py").write_text('APP_VERSION = "3.2.1"\n')
         (destination / "release_assets").mkdir()
         for name in ("README.txt", "sample_quiz.txt"):
@@ -226,7 +230,8 @@ def test_tagged_source_uses_immutable_commit(tool, tmp_path, monkeypatch):
 
 def test_source_failure_has_evidence(tool, scenario, monkeypatch):
     args, _, calls = scenario
-    def fail(*a):
+    def fail(*a, **kw):
+        assert not kw.get("raw_objects")
         raise subprocess.CalledProcessError(128, ["git", "rev-parse"], stderr=b"private details")
     monkeypatch.setattr(tool, "tagged_source", fail)
     record, evidence = tool.accept(args)
@@ -235,11 +240,12 @@ def test_source_failure_has_evidence(tool, scenario, monkeypatch):
     assert "private details" not in evidence.read_text()
 
 
-def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False):
+def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False, mac_fault=None):
     """Synthetic release bytes and independent source/build receipts. No GitHub I/O."""
     layout = tool.LAYOUTS[tag]
     spec = layout["assets"][asset]
-    commit = layout.get("tag_commit", "a" * 40)
+    mac_original = (tag, asset) == ("v3.3.4", MAC_ORIGINAL_ASSET)
+    commit = layout.get("tag_commit", MAC_ORIGINAL_APPLICATION if mac_original else "a" * 40)
     packaging_child = tag in ("desktop-v3.3.2-windows", "desktop-v3.3.3-windows", "desktop-v3.3.4-windows")
     base = layout.get("application_commit", "b" * 40 if packaging_child else commit)
     remote = tmp_path / "remote"
@@ -248,11 +254,35 @@ def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False):
                 version=layout["version"], application_commit=base, tag_commit=commit,
                 packaging_commit=commit, build_id="historical")
     plan.update(spec)
+    if mac_original:
+        plan["packaging_commit"] = MAC_ORIGINAL_PACKAGING
     app = f'APP_VERSION = "{plan["version"]}"\n'.encode()
 
     def git(command, **kwargs):
+        # Exact Mac Original only: raw tag, each base file and packaging query.
+        assert ("--no-replace-objects" in command) == mac_original
+        assert command[:2] == (["git", "--no-replace-objects"] if mac_original else ["git", "-C"])
         if "rev-parse" in command:
+            if mac_fault == "wrong_tag_commit":
+                return "f" * 40 + "\n"
             return (base if command[-1] == commit + "^" else commit) + "\n"
+        if "cat-file" in command:
+            assert mac_original and "--no-replace-objects" in command
+            assert command[-2:] == ["commit", MAC_ORIGINAL_PACKAGING]
+            if mac_fault == "missing_child":
+                raise subprocess.CalledProcessError(1, command)
+            parents = {
+                "wrong_parent": ["d" * 40],
+                "merge_child": [commit, "d" * 40],
+                "root_child": [],
+            }.get(mac_fault, [commit])
+            return (
+                "tree " + "e" * 40 + "\n"
+                + "".join(f"parent {p}\n" for p in parents)
+                + f"\nTest message, not a header:\nparent {commit}\n"
+            ).encode()
+        if mac_fault == "different_app" and command[-1] == MAC_ORIGINAL_PACKAGING + ":app.py":
+            return b"changed application"
         return app if command[-1].endswith(":app.py") else Path(command[-1]).name.encode()
 
     monkeypatch.setattr(tool.subprocess, "check_output", git)
@@ -275,6 +305,8 @@ def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False):
         row = dict(plan, sha256=hashes)
         if bad_map:
             row["application_commit"] = "f" * 40
+        if mac_fault == "wrong_map_packaging":
+            row["packaging_commit"] = commit
         source_map = remote / "SOURCE_MAP.json"
         source_map.write_text(json.dumps({"assets": {asset: row}}))
         hashes[source_map.name] = tool.sha256_file(source_map)
@@ -375,6 +407,56 @@ def test_windows_desktop_requires_application_parent_and_matching_map(tool, tmp_
     assert record["automated_acceptance"] == "FAILED"
     expected = "Source map identity mismatch" if fault == "map" else "Release identity mismatch: application_commit"
     assert expected in record["errors"][0]
+
+
+@pytest.mark.parametrize("fault, error", [
+    ("wrong_tag_commit", "application/tag commit mismatch"),
+    ("missing_child", "cat-file"),
+    ("wrong_parent", "must have the application as its sole parent"),
+    ("merge_child", "must have the application as its sole parent"),
+    ("root_child", "must have the application as its sole parent"),
+    ("different_app", "Application differs at packaging_commit"),
+    ("wrong_map_packaging", "Source map identity mismatch"),
+    ("wrong_manifest_packaging", "Release identity mismatch: packaging_commit"),
+    ("base_as_packaging", "Release identity mismatch: packaging_commit"),
+    ("short_packaging", "Release identity mismatch: packaging_commit"),
+    ("child_as_application", "Release identity mismatch: application_commit"),
+])
+def test_mac_original_334_requires_exact_packaging_lineage(tool, tmp_path, monkeypatch, fault, error):
+    args, _ = mapped_download(tool, tmp_path, monkeypatch, "v3.3.4", MAC_ORIGINAL_ASSET, mac_fault=fault)
+    plan = json.loads(args.manifest.read_text())
+    if fault == "wrong_manifest_packaging":
+        plan["packaging_commit"] = "f" * 40
+    elif fault == "base_as_packaging":
+        plan["packaging_commit"] = MAC_ORIGINAL_APPLICATION
+    elif fault == "short_packaging":
+        plan["packaging_commit"] = MAC_ORIGINAL_PACKAGING[:12]
+    elif fault == "child_as_application":
+        plan["application_commit"] = MAC_ORIGINAL_PACKAGING
+    args.manifest.write_text(json.dumps(plan))
+    record, _ = tool.accept(args)
+    assert record["automated_acceptance"] == "FAILED"
+    assert record["package_verification_result"] == "NOT_RUN"
+    assert error in record["errors"][0]
+    if fault != "wrong_map_packaging":
+        assert not record["asset_sha256"]
+
+
+@pytest.mark.parametrize("tag,asset", [
+    ("v3.3.3", "DLMS-3.3.3-macos-arm64.zip"),
+    ("v3.3.4", "DLMS-3.3.4-windows11-x86_64.zip"),
+    ("v3.3.4", "DLMS-3.3.4-ubuntu24.04-x86_64.tar.gz"),
+    ("desktop-v3.3.4-macos", "DLMS-Desktop-3.3.4-macos-arm64.dmg"),
+])
+def test_mac_original_334_child_does_not_apply_to_other_assets(tool, tmp_path, monkeypatch, tag, asset):
+    args, _ = mapped_download(tool, tmp_path, monkeypatch, tag, asset)
+    plan = json.loads(args.manifest.read_text())
+    plan["packaging_commit"] = MAC_ORIGINAL_PACKAGING
+    args.manifest.write_text(json.dumps(plan))
+    record, _ = tool.accept(args)
+    assert record["automated_acceptance"] == "FAILED"
+    assert "Release identity mismatch: packaging_commit" in record["errors"][0]
+    assert record["asset_sha256"] is None
 
 
 @pytest.mark.parametrize("version", ["3.3.2", "3.3.3", "3.3.4"])

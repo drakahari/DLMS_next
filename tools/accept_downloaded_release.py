@@ -12,7 +12,7 @@ import sys
 import tempfile
 import uuid
 
-from release_manifest import LAYOUTS, acceptance_plan, verify_materials
+from release_manifest import LAYOUTS, MAC_ORIGINAL_334, acceptance_plan, verify_materials
 from verify_release_artifact import release_version, sha256_file, verify_checksum, _manifest_entries
 from verify_release_package import (
     clean_extract_and_smoke, expected_packages, verify_release_package,
@@ -21,15 +21,19 @@ from verify_release_package import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def tagged_source(repository: Path, tag: str, destination: Path) -> str:
+def tagged_source(repository: Path, tag: str, destination: Path, *, raw_objects: bool = False) -> str:
     """Read only the verifier's inputs from a local tag; never check it out."""
+    git = ["git"]
+    if raw_objects:
+        git.append("--no-replace-objects")
+    git.extend(["-C", str(repository)])
     commit = subprocess.check_output(
-        ["git", "-C", str(repository), "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"],
+        [*git, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"],
         stderr=subprocess.PIPE, text=True,
     ).strip()
     for name in ("app.py", "release_assets/README.txt", "release_assets/sample_quiz.txt"):
         payload = subprocess.check_output(
-            ["git", "-C", str(repository), "show", f"{commit}:{name}"],
+            [*git, "show", f"{commit}:{name}"],
             stderr=subprocess.PIPE,
         )
         path = destination / name
@@ -73,7 +77,12 @@ def accept(args) -> tuple[dict, Path]:
     try:
         with tempfile.TemporaryDirectory(prefix="dlms-download-source-") as temporary:
             source = Path(temporary)
-            record["source_tag_commit"] = tagged_source(args.source_root, args.tag, source)
+            # The pinned Mac packaging exception must compare raw tag/source
+            # objects to the same raw packaging commit used for lineage.
+            record["source_tag_commit"] = tagged_source(
+                args.source_root, args.tag, source,
+                raw_objects=(args.tag, args.asset) == MAC_ORIGINAL_334,
+            )
             stage = "release identity"
             plan = acceptance_plan(args, record["source_tag_commit"], source)
             desktop = plan and plan["edition"] == "Desktop"

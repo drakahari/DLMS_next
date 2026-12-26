@@ -9,6 +9,28 @@ from verify_release_artifact import sha256_file
 LAYOUTS = json.loads(Path(__file__).with_name("release_layouts.json").read_text())
 REPO = "drakahari/DLMS_next"
 
+# One reviewed packaging-only child for the exact stable Mac Original product.
+MAC_ORIGINAL_334 = ("v3.3.4", "DLMS-3.3.4-macos-arm64.zip")
+MAC_ORIGINAL_334_APPLICATION = "c90e68478f6b203c517fca70855267bcfef884fd"
+MAC_ORIGINAL_334_PACKAGING = "b5370e19389f1776e3809c4388dd03a185a63030"
+
+
+def mac_original_334_packaging(source_root, commit):
+    if commit != MAC_ORIGINAL_334_APPLICATION:
+        raise ValueError("Mac Original 3.3.4 application/tag commit mismatch")
+    child = subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(source_root), "cat-file",
+         "commit", MAC_ORIGINAL_334_PACKAGING],
+        stderr=subprocess.PIPE,
+    )
+    # Use the raw commit headers, so grafts, shallow history and replace refs
+    # cannot make a different parent relationship appear to pass the check.
+    parents = [line.removeprefix(b"parent ") for line in child.split(b"\n\n", 1)[0].splitlines()
+               if line.startswith(b"parent ")]
+    if parents != [commit.encode("ascii")]:
+        raise ValueError("Mac Original 3.3.4 packaging commit must have the application as its sole parent")
+    return MAC_ORIGINAL_334_PACKAGING
+
 
 def unique(pairs):
     result = {}
@@ -37,10 +59,14 @@ def acceptance_plan(args, commit, source):
         raise ValueError("Unknown release asset or invalid manifest")
     expected = dict(repository=REPO, tag=args.tag, tag_commit=commit, asset=args.asset,
                     version=layout["version"], edition=layout["edition"], **row)
+    raw_mac_original = (args.tag, args.asset) == MAC_ORIGINAL_334
     if "tag_commit" in layout:
         if commit != layout["tag_commit"]:
             raise ValueError("Historical tag commit mismatch")
         expected["application_commit"] = layout["application_commit"]
+    elif raw_mac_original:
+        expected["application_commit"] = commit
+        expected["packaging_commit"] = mac_original_334_packaging(args.source_root, commit)
     else:
         expected["packaging_commit"] = commit
         # Only the Windows Desktop tag is placed on a packaging child.
@@ -60,7 +86,8 @@ def acceptance_plan(args, commit, source):
     for key in ("application_commit", "packaging_commit"):
         revision = plan[key]
         if revision != commit:
-            app = subprocess.check_output(["git", "-C", str(args.source_root),
+            raw = ["--no-replace-objects"] if raw_mac_original else []
+            app = subprocess.check_output(["git", *raw, "-C", str(args.source_root),
                                            "show", revision + ":app.py"], stderr=subprocess.PIPE)
             if app != (source / "app.py").read_bytes():
                 raise ValueError(f"Application differs at {key}")
