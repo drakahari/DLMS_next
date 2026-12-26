@@ -1,7 +1,7 @@
-# Reproducible DLMS 3.3.3 runtime environment.
+# Reproducible DLMS 3.3.4 runtime environment.
 #
-# These direct and transitive versions are the dependency set exercised by the
-# release-readiness suite on Python 3.14.7. Update intentionally: install the
+# Candidate pins inherited from 3.3.3 await dependency review and qualification
+# on Python 3.14.7 before distribution. Update intentionally: install the
 # supported ranges from requirements.txt, run the full suite, then regenerate
 # and review this file. Build tooling is deliberately not part of runtime.
 blinker==1.9.0

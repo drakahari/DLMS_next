@@ -259,6 +259,13 @@ Matching and hotspot responses are not forced into that model. General
 question-quality classification also waits for enough evidence rather than
 judging a question from one or two responses.
 
+In the 3.3.4 candidate, **Diagnostics** tells you how many Exam responses it
+could not match to the current quiz. Older Exams may have saved the wording
+only for missed questions. If you saved an Exam in an older release after
+editing the quiz in another tab, that record can contain the edited wording.
+The miss can still count against the current question.
+Open **Exam History** to see the original saved scores.
+
 ## Interpret common combinations
 
 | What you see | A reasonable next step |

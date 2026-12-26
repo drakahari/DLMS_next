@@ -10,6 +10,8 @@ Study Mode saves durable sessions and ordered responses in **Study History**. Fi
 ## Browse Study History
 
 Open the Dashboard's **Study History** shortcut, or its link from Exam History.
+Choose **Review missed Study questions** to make a practice mix from Study
+mistakes. Use **Exam History** for questions missed on a saved Exam.
 Compact session rows show the quiz, browser-local saved time, full-quiz or focused
 scope, finished/unfinished state and reviewed count. Expand a row for first
 outcomes, corrections, observable assistance and recovery details. Individual

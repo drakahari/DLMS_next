@@ -1,8 +1,8 @@
 # DLMS learner workflow candidate
 
-Pending integrated and native qualification. No version, tag, installer or
-publication is assigned by this document. The current stable download links and
-older release notes still apply to the versions they name.
+The [3.3.4 candidate notes](3.3.4-candidate.md) describe the provisional
+Original and Desktop source. Native qualification is pending. Current stable
+download links and older release notes still apply to the versions they name.
 
 ## Changes for candidate review
 
@@ -10,11 +10,15 @@ older release notes still apply to the versions they name.
 | --- | --- |
 | Narrow navigation | Tab reaches the visible navigation button instead of hidden drawer controls. Enter opens the drawer and moves focus inside. Escape closes it and returns focus to the button. At wider sizes, the sidebar keeps its regular keyboard order. |
 | Study continuity | Reopen a saved Study session after a title-only edit or a rebuild that leaves the playable questions unchanged. The candidate keeps compatible progress; it does not repair an already incompatible checkpoint or rewrite history. |
+| Exam results | Edit the quiz in another tab during a browser Exam. Confirm that the old tab retains its answers and refuses a new save against the changed quiz. Check that saved scores and original missed-answer text remain intact. |
+| Diagnostics | Compare a saved response before and after editing the question. Confirm that changed wording is excluded from current confusion pairs and the omission explained. Also test a pre-upgrade stale Exam as described in the candidate notes. |
+| Marked questions | Select the first page, then activate **Next page** while eligibility updates. Check pointer and keyboard navigation, retained selections and export across both pages. |
 | Build and start | On **Build Quiz**, **Import PDF or images** takes you directly to the import page. A saved, playable quiz in the editor offers **Start Study** or **Start Exam**. Save any changes first. If DLMS finds interrupted work, recovery still takes priority. |
 | Review Study mistakes | Choose **Review missed Study questions** from Quiz Library or Study History. On an eligible quiz card, that action starts with that quiz selected. Check the source selection before creating a Mixed Quiz; Exam attempts still have their own review in Exam History. |
 | Focused review | Smart Review and **Study concept** show the saved quiz name and a **Start Study** action. When Smart Review cannot find qualifying material, alternatives lead to Quiz Library or Learning Scope. |
 | Optional sequence navigation | If a fully reviewed regular quiz is edited, the Dashboard can offer **Continue to next quiz** when the next quiz is eligible. Opening it neither completes the changed quiz nor earns credit. |
 | Question-bank PDFs | Review can recognize structured choices such as `A)` and some unambiguous answer shorthand. Conflicting answer markers are left for review, not silently used as the key. |
+| Answer review | Check signs, decimal places, punctuation, multiple answers and per-choice feedback. Reject duplicate choices before publication. A rejected save must preserve the other rows, answer order, notes and exclusions for correction. |
 | PDF interpretation | When **Review & Repair** offers another interpretation, switch between **Question bank** and **Glossary / terminology** without uploading the source again. Unsaved review edits do not follow the switch. |
 
 Read the [user manual](../user-manual/README.md) for the current stable

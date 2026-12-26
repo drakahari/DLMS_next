@@ -146,9 +146,15 @@ checkpoint as finished. The results panel shows the score and percentage and
 offers **Review This Attempt**, **View Full History**, **Retake Exam**, and
 **Return to Dashboard**.
 
-If the final attempt cannot be persisted, the result explicitly says it was
-not saved and offers **Retry Saving Attempt**. The exact pending attempt remains
-recoverable; DLMS does not clear it merely because a score appeared on screen.
+Wait for confirmation before closing the tab. If saving fails, keep the
+attempt open and follow the message. Use **Retry Saving Attempt** to resend
+the same attempt. If you see **Check This Attempt in History**, check for a
+saved result before taking another action.
+
+In the 3.3.4 candidate, editing the quiz in another tab can prevent a browser
+Exam from saving against changed questions. Keep the original tab open. Retry
+only when the original quiz is available again. The score on the screen alone
+does not confirm a save.
 
 ![Exam Mode in progress on a multi-answer question with timer and navigation controls](images/UM-08-exam-mode.png)
 
@@ -179,7 +185,7 @@ DLMS validates a checkpoint against the current playable quiz. A checkpoint
 that has expired, is malformed, or no longer matches an edited quiz is not
 silently applied to incompatible content.
 
-In the learner workflow candidate, a title-only edit or an unchanged rebuild
+In the 3.3.4 candidate, a title-only edit or an unchanged rebuild
 can preserve the current checkpoint if the playable question content is unchanged.
 A prior checkpoint that is already incompatible is not repaired, and changes to
 playable question content can still require a new review.

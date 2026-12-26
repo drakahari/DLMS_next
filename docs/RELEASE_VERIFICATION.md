@@ -6,11 +6,11 @@ and stage the release. It is deliberately small: it verifies the exact archives
 being published and requires real native UAT where desktop behavior cannot be
 established from another operating system.
 
-The development target is 3.3.0; the latest published release is 3.2.2.
-The commands below describe future release execution and do not establish that
-3.3.0 artifacts exist or passed native checks.
+Use the [3.3.4 candidate notes](releases/3.3.4-candidate.md) to check the
+proposed package names and source mapping. Public download links still refer
+to 3.3.3. The 3.3.0 commands below are historical examples for the
+[3.3.0 release review checklist](releases/3.3.0-RELEASE-CHECKLIST.md).
 
-For 3.3.0, follow the [release review checklist](releases/3.3.0-RELEASE-CHECKLIST.md).
 Every public native package must be rebuilt from the exact final frozen release
 commit after the final source/documentation changes are committed. Earlier
 3.2.0 builds and their hashes are not final release artifacts, including builds

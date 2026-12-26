@@ -8,6 +8,7 @@ stable_version=
 case "$release" in
     linux-332-stable1) stable_version=3.3.2 ;;
     linux-333-stable1) stable_version=3.3.3 ;;
+    linux-334-stable1) stable_version=3.3.4 ;;
 esac
 if [ -n "$stable_version" ]; then
     test -z "$source_tree"

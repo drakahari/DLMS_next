@@ -421,5 +421,105 @@
       "SOURCE_MAP.json",
       "RECIPIENT_MATERIALS.md"
     ]
+  },
+  "v3.3.4": {
+    "version": "3.3.4",
+    "edition": "Original",
+    "assets": {
+      "DLMS-3.3.4-fedora44-x86_64.tar.gz": {
+        "target": "fedora44-x86_64",
+        "build_id": "original-334-fedora44-x86-64-1",
+        "notices": "DLMS-3.3.4-original-fedora44-x86_64-source-notices.tar.zst"
+      },
+      "DLMS-3.3.4-ubuntu24.04-x86_64.tar.gz": {
+        "target": "ubuntu24.04-x86_64",
+        "build_id": "original-334-ubuntu2404-x86-64-1",
+        "notices": "DLMS-3.3.4-original-ubuntu24.04-x86_64-source-notices.tar.zst"
+      },
+      "DLMS-3.3.4-ubuntu26.04-x86_64.tar.gz": {
+        "target": "ubuntu26.04-x86_64",
+        "build_id": "original-334-ubuntu2604-x86-64-1",
+        "notices": "DLMS-3.3.4-original-ubuntu26.04-x86_64-source-notices.tar.zst"
+      },
+      "DLMS-3.3.4-windows11-x86_64.zip": {
+        "target": "windows11-x86_64",
+        "build_id": "original-334-windows11-x86-64-1",
+        "notices": "DLMS-3.3.4-original-windows11-x86_64-source-notices.tar.zst"
+      },
+      "DLMS-3.3.4-macos-arm64.zip": {
+        "target": "macos-arm64",
+        "build_id": "original-334-macos-arm64-1",
+        "notices": "DLMS-3.3.4-original-macos-arm64-source-notices.tar.zst"
+      }
+    },
+    "companions": [
+      "DLMS-3.3.4-source.tar.gz",
+      "SOURCE_MAP.json",
+      "RECIPIENT_MATERIALS.md"
+    ]
+  },
+  "desktop-v3.3.4-windows": {
+    "version": "3.3.4",
+    "edition": "Desktop",
+    "assets": {
+      "DLMS-Desktop-WebView2-Windows-x86_64-windows-334-stable1-Setup.exe": {
+        "target": "windows11-x86_64",
+        "build_id": "windows-334-stable1"
+      }
+    },
+    "companions": [
+      "DLMS-Desktop-3.3.4-windows-notices.zip",
+      "DLMS-Desktop-3.3.4-windows-source-application.zip",
+      "DLMS-Desktop-3.3.4-windows-source-native.zip",
+      "DLMS-Desktop-3.3.4-windows-source-python-extras.zip",
+      "DLMS-Desktop-3.3.4-windows-shared-source-python.tar.zst",
+      "DLMS-Desktop-3.3.4-windows-shared-source-qt-pyside.tar",
+      "DLMS-Desktop-3.3.4-windows-source-installer.tar.gz",
+      "DLMS-Desktop-3.3.4-windows-updated-python-sources.zip",
+      "Python-3.14.7.tar.xz",
+      "SOURCE_MAP.json",
+      "RECIPIENT_MATERIALS.md"
+    ]
+  },
+  "desktop-v3.3.4-macos": {
+    "version": "3.3.4",
+    "edition": "Desktop",
+    "assets": {
+      "DLMS-Desktop-3.3.4-macos-arm64.dmg": {
+        "target": "macos-arm64",
+        "build_id": "macos-334-stable1"
+      }
+    },
+    "companions": [
+      "DLMS-Desktop-3.3.4-macos-notices.tar.zst",
+      "DLMS-Desktop-3.3.4-macos-source-application.tar.zst",
+      "DLMS-Desktop-3.3.4-macos-source-native.tar.zst",
+      "DLMS-Desktop-3.3.4-macos-source-wheel-native.tar.zst",
+      "APPLICATION_SOURCE_MANIFEST.json",
+      "DLMS-Desktop-3.3.0-preview1-source-python.tar.zst",
+      "DLMS-Desktop-3.3.0-preview1-source-qt-pyside.tar",
+      "SOURCE_MAP.json",
+      "RECIPIENT_MATERIALS.md"
+    ]
+  },
+  "desktop-v3.3.4-linux": {
+    "version": "3.3.4",
+    "edition": "Desktop",
+    "assets": {
+      "DLMS-Desktop-3.3.4-linux-x86_64.AppImage": {
+        "target": "linux-x86_64",
+        "build_id": "linux-334-stable1"
+      },
+      "DLMS-Desktop-3.3.4-managed-linux-x86_64.tar.zst": {
+        "target": "managed-linux-x86_64",
+        "build_id": "linux-334-stable1"
+      }
+    },
+    "companions": [
+      "DLMS-Desktop-3.3.4-linux-source-application.tar.zst",
+      "DLMS-Desktop-3.3.4-linux-source-notices.tar.zst",
+      "SOURCE_MAP.json",
+      "RECIPIENT_MATERIALS.md"
+    ]
   }
 }

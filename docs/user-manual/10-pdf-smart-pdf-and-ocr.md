@@ -119,6 +119,22 @@ for review instead of being guessed. Prefer full labels such as
 `Correct Answer: B` in documents you control. This applies to PDF import, not
 to the separate Paste Questions format.
 
+### Check an answer before saving in 3.3.4
+
+Compare signs, decimal places and punctuation with the source. For example,
+if the answer line names option B but says `-2` while B reads `2`, inspect the
+PDF before choosing an answer. For a multiple-answer question, select every
+correct choice. Confirm the complete set when prompted.
+
+Make duplicate choices distinct or exclude the question. Check that any
+feedback for B or C still describes that answer after reordering. If saving
+returns you to review, correct the flagged row and submit again. Other edits
+remain in the temporary question draft. Finish before the draft expires.
+
+If an older saved bank contains duplicate choices, generating a quiz that
+includes that question stops. Choose another range or reimport the source
+and repair the choices.
+
 ## Save and use a source bank
 
 Choose **Save Reviewed Question Bank** or **Save Reviewed Terminology Bank**
