@@ -3,6 +3,7 @@
   "tokens": {
     "dark": {
       "--portal-bg": "none",
+      "--theme-paste-preview-hover-text": "#06192b",
       "--theme-color-scheme": "dark",
       "--theme-page-text": "#eaf2ff",
       "--theme-muted-text": "#b8c2cc",
@@ -69,6 +70,7 @@
     },
     "purple-gold": {
       "--portal-bg": "none",
+      "--theme-paste-preview-hover-text": "#241900",
       "--theme-color-scheme": "dark",
       "--theme-page-text": "#fff8e8",
       "--theme-muted-text": "#d7cbe6",
@@ -102,6 +104,7 @@
     },
     "maroon-gold": {
       "--portal-bg": "none",
+      "--theme-paste-preview-hover-text": "#211700",
       "--theme-color-scheme": "dark",
       "--theme-page-text": "#f5f2ed",
       "--theme-muted-text": "#bfc2c9",
@@ -135,6 +138,7 @@
     },
     "ethereal": {
       "--portal-bg": "none",
+      "--theme-paste-preview-hover-text": "#060b1e",
       "--theme-color-scheme": "dark",
       "--theme-page-text": "#ffcead",
       "--theme-muted-text": "#c9b8a6",

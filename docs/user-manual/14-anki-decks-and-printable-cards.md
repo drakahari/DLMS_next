@@ -50,20 +50,25 @@ completed attempts. You can filter the source before previewing or exporting:
 
 - **Quiz** selects one quiz or all quizzes.
 - **Minimum Times Missed** accepts a value from 1 to 100.
-- **All Missed Questions** includes every distinct recorded miss that matches
-  the other filters.
-- **Currently Weak** includes a missed question whose quiz has not been
-  completed again after its latest recorded miss.
-- **Repeatedly Missed** requires at least two recorded misses.
-- **Recovered Later** means the same quiz was completed again after the latest
-  miss; it does not by itself claim that every answer in that later attempt was
-  correct.
+- **All Missed Questions** includes verified current text multiple-choice
+  questions that match the other filters. DLMS skips misses it cannot safely
+  match to a current question; Exam History still offers the original cards
+  labeled **as taken**.
+- **Recovery Not Verified** means DLMS could not verify a later correct Exam answer
+  for this miss on the exact current version of the question.
+- **Repeatedly Missed** requires at least two recorded misses that can be linked.
+- **Recovered Later** means a later recorded Exam answer earned credit on
+  the exact current version of that question.
 - **Missed Once** includes questions with exactly one recorded miss.
+
+Whole Quiz and Custom decks label generated copies **As saved** when the saved
+answers cannot be verified against their current source. This does not update
+cards already exported or quiz tabs that are already open.
 
 Preview the result, then choose **Export Anki deck (.apkg)**. Each back includes the correct
 answer plus the number of recorded misses and the current DLMS status used by
 this export view. A question can belong to overlapping summaries—for example,
-it can be both Repeatedly Missed and Currently Weak.
+it can be both Repeatedly Missed and Recovery Not Verified.
 
 The attempt-specific Review page can also export the missed questions captured
 for that one completed attempt. Use that workflow when the attempt itself defines

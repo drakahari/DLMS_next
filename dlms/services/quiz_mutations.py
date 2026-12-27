@@ -629,6 +629,7 @@ def finish_quiz_mutation(
     restore_artifacts,
     remove_new_logo,
     remove_tree=shutil.rmtree,
+    before_promotion=None,
 ):
     """Publish one existing-quiz mutation or compensate every handled failure."""
     staged = None
@@ -647,6 +648,9 @@ def finish_quiz_mutation(
 
             staged = stage_artifacts(conn, quiz_id, quiz_entry)
             staged_json, current_json = staged["files"][0]
+            # Study corrections bind their continuation proof in the same SQL commit.
+            if before_promotion is not None:
+                before_promotion(staged_json, quiz_entry)
             if same_playable_quiz_json(current_json, staged_json):
                 # The study/resume fingerprint covers the original JSON bytes.
                 # Keep them for format-only changes, but still publish the HTML

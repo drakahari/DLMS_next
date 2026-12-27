@@ -51,7 +51,7 @@ class BlueprintClosureTests(unittest.TestCase):
         "quiz": 40,
         "settings": 19,
         "study_packs": 9,
-        "study": 7,
+        "study": 8,
         "study_mistakes": 3,
     }
     EXPECTED_FACTORY_NAMES = {
@@ -99,10 +99,10 @@ class BlueprintClosureTests(unittest.TestCase):
         "dlms.routes.quiz.dependencies.QuizLibraryDependencies": 21,
         "dlms.routes.settings.SettingsRouteDependencies": 12,
         "dlms.routes.study_packs.StudyPackRouteDependencies": 26,
-        "dlms.routes.study.StudyRouteDependencies": 5,
+        "dlms.routes.study.StudyRouteDependencies": 6,
     }
     EXPECTED_ROUTE_SIGNATURE_SHA256 = (
-        "bad43c68b1bdc20f334db2a3fd6f9380f0ad241f3ae8a2fbd838053ba68fd74e"
+        "024196de0cf23f69ab4afa2efb43380c39449f736c21e2df9e9dc4a30c12a119"
     )
     EXPECTED_CANONICAL_ALIASES = {
         "certifications.certification_form": ("/certifications/new", {}),
@@ -159,13 +159,13 @@ class BlueprintClosureTests(unittest.TestCase):
         rows.sort(key=lambda row: (row["rule"], row["endpoint"], row["methods"]))
         return json.dumps(rows, sort_keys=True, separators=(",", ":"))
 
-    def test_entire_explicit_url_map_matches_the_275_rule_closure_signature(self):
+    def test_entire_explicit_url_map_matches_the_276_rule_closure_signature(self):
         rules = self._explicit_rules()
-        self.assertEqual(275, len(rules))
+        self.assertEqual(276, len(rules))
 
         blueprint_rules = [rule for rule in rules if "." in rule.endpoint]
         app_rules = [rule for rule in rules if "." not in rule.endpoint]
-        self.assertEqual(274, len(blueprint_rules))
+        self.assertEqual(275, len(blueprint_rules))
         self.assertEqual([("/api/shutdown", "shutdown_app")], [
             (rule.rule, rule.endpoint) for rule in app_rules
         ])

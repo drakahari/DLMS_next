@@ -1,11 +1,24 @@
 """Anki row construction, naming, and export helpers."""
 
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime, timezone
 import html
+import json
 import os
 import random
 import re
 import tempfile
 import unicodedata
+
+
+_SAVED_COPY_NOTICE = ("Saved quiz copy: answers shown are as saved, not verified as current source answers.")
+
+
+def _has_unverified_quiz_copy(cur, quiz_id):
+    from .quiz_readiness import generated_choice_key_notice
+
+    return bool(generated_choice_key_notice(cur, quiz_id))
 
 
 def export_quiz_to_apkg(
@@ -93,6 +106,7 @@ def build_anki_rows_for_quiz(quiz_id, *, get_db):
 
     conn = get_db()
     cur = conn.cursor()
+    cur.execute("BEGIN")  # Match the notice and card answers to one read snapshot.
 
     quiz = cur.execute(
         """
@@ -117,6 +131,7 @@ def build_anki_rows_for_quiz(quiz_id, *, get_db):
         (quiz_id,)
     ).fetchall()
 
+    saved_copy = _has_unverified_quiz_copy(cur, quiz_id)
     deck_rows = []
 
     for question in questions:
@@ -145,204 +160,201 @@ def build_anki_rows_for_quiz(quiz_id, *, get_db):
             if choice["is_correct"]
         ]
 
-        back = "Correct Answer"
+        back = "Correct Answer (as saved)" if saved_copy else "Correct Answer"
         if correct_parts:
             back += "\n" + "\n".join(correct_parts)
 
+        if saved_copy:
+            front_parts.insert(0, _SAVED_COPY_NOTICE + "\n")
+            back += "\n\n" + _SAVED_COPY_NOTICE
         deck_rows.append({
             "front": "\n".join(front_parts).strip(),
             "back": back.strip(),
             "question_number": question["question_number"],
             "question_id": question["id"],
             "quiz_id": quiz_id,
+            **({"saved_copy": True} if saved_copy else {}),
         })
 
     conn.close()
     return quiz["title"] or "DLMS Quiz", deck_rows
 
 
-# Use the stored miss snapshots rather than rewriting the history from the current quiz. Older rows can lack a question ID.
-def build_anki_rows_for_missed(
-    quiz_id=None,
-    min_misses=1,
-    status_filter="all",
-    *,
-    get_db,
-):
-    """Build aggregate missed-question cards from DLMS snapshot data."""
+class MissedPracticeCards(list):
+    """Ordinary export rows plus the number of historical misses left out."""
+
+    skipped_misses = 0
+
+
+def _current_missed_choice(cur, quiz_id, question_id):
+    from .question_identity import is_generated_question, valid_question_uid
+    from .study_sessions import question_revision
+
+    row = cur.execute("""SELECT q.*, z.title AS quiz_title, z.source_file, z.generation_kind
+                         FROM questions q JOIN quizzes z ON z.id=q.quiz_id
+                         WHERE q.id=? AND q.quiz_id=?""", (question_id, quiz_id)).fetchone()
+    if (row is None or row["question_type"] != "choice" or is_generated_question(row)
+            or not valid_question_uid(row["question_uid"])
+            or row["question_uid"] != row["canonical_question_uid"] or row["source_question_uid"]
+            or not str(row["question_text"] or "").strip()):
+        return None
+    # Legacy or media-backed questions without a complete text grading key
+    # still belong to history, not to the current text-only practice deck.
+    try:
+        media = json.loads(row["media_json"] or "{}")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(media, dict) or set(media) - {"source_number", "composition_sources"}:
+        return None
+    if cur.execute("SELECT COUNT(*) FROM questions WHERE question_uid=?",
+                   (row["question_uid"],)).fetchone()[0] != 1:
+        return None
+    choices = cur.execute("""SELECT label, text, is_correct FROM choices WHERE question_id=?
+                             ORDER BY choice_order,label,id""", (question_id,)).fetchall()
+    if (len(choices) < 2 or len({c[0] for c in choices}) != len(choices)
+            or any(not re.fullmatch(r"[A-Z]", str(c[0])) or not str(c[1] or "").strip()
+                   or c[2] not in (0, 1) for c in choices)):
+        return None
+    key = [c[0] for c in choices if c[2]]
+    saved_key = str(row["correct_letters"] or "").split(",")
+    if not key or (row["correct_letters"] and sorted(key) != sorted(x.strip() for x in saved_key)):
+        return None
+    return row, choices, question_revision(cur, question_id)
+
+
+def _recorded_exam_instant(value):
+    """Use the server's event time, never an Exam timestamp sent by the browser."""
+    try:
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", value):
+            return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        instant = datetime.fromisoformat(value)
+        if instant.utcoffset() is not None:
+            return instant.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def build_anki_rows_for_missed(quiz_id=None, min_misses=1, status_filter="all", *, get_db):
+    """Build current practice only from recorded misses with unique source proof."""
     try:
         min_misses = max(1, min(int(min_misses or 1), 100))
     except (TypeError, ValueError):
         min_misses = 1
-
+    try:
+        selected_quiz = None if quiz_id in (None, "", "all") else int(quiz_id)
+    except (TypeError, ValueError):
+        selected_quiz = None
     status_filter = str(status_filter or "all").strip().lower()
-    valid_filters = {"all", "currently_weak", "repeated", "recovered", "once"}
-    if status_filter not in valid_filters:
-        status_filter = "all"
+    # Query within one read transaction so an edit cannot split the proof
+    # and card construction across different revisions.
+    with closing(get_db()) as conn:
+        cur = conn.cursor()
+        cur.execute("BEGIN")
+        scope = "" if selected_quiz is None else " AND a.quiz_id=?"
+        params = () if selected_quiz is None else (selected_quiz,)
+        misses = cur.execute("""
+            SELECT m.id, m.attempt_id, m.question_id, m.attempt_question_number, a.quiz_id,
+                   a.completed_at, COALESCE(m.question_type, 'choice') AS question_type
+            FROM missed_questions m JOIN attempts a ON a.id=m.attempt_id
+            WHERE a.completed_at IS NOT NULL
+            """ + scope + " ORDER BY a.completed_at DESC,a.id DESC,m.id DESC", params).fetchall()
+        events = defaultdict(list)
+        for event in cur.execute("""
+            SELECT e.attempt_id,e.quiz_id,e.question_id,e.was_correct,e.response_json,e.occurred_at
+            FROM learning_events e JOIN attempts a ON a.id=e.attempt_id AND a.quiz_id=e.quiz_id
+            WHERE e.event_type='exam_answer' AND a.completed_at IS NOT NULL
+                AND a.mode='Exam' AND e.mode='Exam'
+            """ + scope, params):
+            try:
+                proof = json.loads(event["response_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(proof, dict) or type(proof.get("question_number")) is not int:
+                continue
+            events[(event["attempt_id"], event["quiz_id"], proof["question_number"])].append((event, proof))
 
-    selected_quiz_id = None
-    if quiz_id not in (None, "", "all"):
-        try:
-            selected_quiz_id = int(quiz_id)
-        except (TypeError, ValueError):
-            selected_quiz_id = None
+        # A duplicate event or miss for an attempt slot isn't a unique answer.
+        miss_slots = defaultdict(int)
+        for miss in misses:
+            miss_slots[(miss["attempt_id"], miss["quiz_id"], miss["attempt_question_number"])] += 1
+        current = {}
+        groups = {}
+        cards = MissedPracticeCards()
+        for miss in misses:
+            slot = (miss["attempt_id"], miss["quiz_id"], miss["attempt_question_number"])
+            matches = events.get(slot, [])
+            if len(matches) != 1 or miss_slots[slot] != 1 or miss["question_type"] != "choice":
+                cards.skipped_misses += 1
+                continue
+            event, proof = matches[0]
+            qid = event["question_id"]
+            identity = (miss["quiz_id"], qid)
+            if (event["was_correct"] != 0 or proof.get("question_type") != "choice"
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("question_revision", "")))
+                    or (miss["question_id"] is not None and miss["question_id"] != qid)):
+                cards.skipped_misses += 1
+                continue
+            if identity not in current:
+                current[identity] = _current_missed_choice(cur, *identity)
+            candidate = current[identity]
+            if candidate is None:
+                cards.skipped_misses += 1
+                continue
+            row, choices, revision = candidate
+            uid = proof.get("question_uid")
+            # Older server receipts can prove only an unchanged revision.
+            # A revised question requires the stable identity captured at grading.
+            if ((uid is not None and uid != row["question_uid"])
+                    or (uid is None and proof["question_revision"] != revision)):
+                cards.skipped_misses += 1
+                continue
+            group = groups.setdefault(identity, [0, None, True, False])
+            group[0] += 1
+            instant = _recorded_exam_instant(event["occurred_at"])
+            if uid is None or instant is None:
+                group[2] = False
+            if uid is None:
+                group[3] = True
+            if instant is not None and (group[1] is None or instant > group[1]):
+                group[1] = instant
 
-    conn = get_db()
-    cur = conn.cursor()
-
-    attempt_sql = """
-        SELECT id, quiz_id, completed_at
-        FROM attempts
-        WHERE completed_at IS NOT NULL
-    """
-    attempt_params = []
-
-    if selected_quiz_id is not None:
-        attempt_sql += " AND quiz_id = ? "
-        attempt_params.append(selected_quiz_id)
-
-    attempt_sql += """
-        ORDER BY
-            completed_at ASC,
-            id ASC
-    """
-
-    attempt_rows = cur.execute(attempt_sql, attempt_params).fetchall()
-
-    attempts_by_quiz = {}
-    attempt_order = {}
-
-    for position, row in enumerate(attempt_rows):
-        qid = row["quiz_id"]
-        attempts_by_quiz.setdefault(qid, []).append(row["id"])
-        attempt_order[row["id"]] = position
-
-    sql = """
-        SELECT
-            mq.id AS missed_id,
-            mq.attempt_id,
-            mq.question_id,
-            mq.attempt_question_number,
-            mq.question_text,
-            mq.choices_text,
-            mq.correct_text,
-            mq.correct_letters,
-            a.quiz_id,
-            a.completed_at,
-            qu.title AS quiz_title
-        FROM missed_questions mq
-        JOIN attempts a ON a.id = mq.attempt_id
-        LEFT JOIN quizzes qu ON qu.id = a.quiz_id
-        WHERE a.completed_at IS NOT NULL
-    """
-    params = []
-
-    if selected_quiz_id is not None:
-        sql += " AND a.quiz_id = ? "
-        params.append(selected_quiz_id)
-
-    sql += """
-        ORDER BY
-            a.completed_at DESC,
-            a.id DESC,
-            mq.id DESC
-    """
-
-    rows = cur.execute(sql, params).fetchall()
-    conn.close()
-
-    aggregated = {}
-
-    for row in rows:
-        question_text = (row["question_text"] or "").strip()
-        if not question_text:
-            continue
-
-        question_id = row["question_id"]
-        if question_id is not None:
-            key = ("id", row["quiz_id"], question_id)
-        else:
-            key = ("text", row["quiz_id"], question_text.casefold())
-
-        if key not in aggregated:
-            aggregated[key] = {
-                "question_text": question_text,
-                "choices_text": (row["choices_text"] or "").strip(),
-                "correct_text": (row["correct_text"] or "").strip(),
-                "correct_letters": (row["correct_letters"] or "").strip(),
-                "quiz_title": row["quiz_title"] or "Unknown Quiz",
-                "quiz_id": row["quiz_id"],
-                "question_number": row["attempt_question_number"],
-                "question_id": row["question_id"],
-                "miss_count": 0,
-                "latest_miss_attempt_id": row["attempt_id"],
-            }
-
-        aggregated[key]["miss_count"] += 1
-
-    cards = []
-
-    for item in aggregated.values():
-        if item["miss_count"] < min_misses:
-            continue
-
-        latest_miss_attempt_id = item["latest_miss_attempt_id"]
-        quiz_attempt_ids = attempts_by_quiz.get(item["quiz_id"], [])
-        latest_miss_position = attempt_order.get(latest_miss_attempt_id, -1)
-
-        has_later_attempt = any(
-            attempt_order.get(attempt_id, -1) > latest_miss_position
-            for attempt_id in quiz_attempt_ids
-        )
-
-        recovery_status = "recovered" if has_later_attempt else "currently_weak"
-
-        if status_filter == "currently_weak" and recovery_status != "currently_weak":
-            continue
-        if status_filter == "recovered" and recovery_status != "recovered":
-            continue
-        if status_filter == "repeated" and item["miss_count"] < 2:
-            continue
-        if status_filter == "once" and item["miss_count"] != 1:
-            continue
-
-        front_parts = [item["question_text"]]
-        if item["choices_text"]:
-            front_parts.extend(["", item["choices_text"]])
-
-        correct = item["correct_text"] or item["correct_letters"]
-        back_parts = ["Correct Answer"]
-        if correct:
-            back_parts.append(correct)
-
-        back_parts.extend([
-            "",
-            f"Missed in DLMS: {item['miss_count']} "
-            + ("times" if item["miss_count"] != 1 else "time"),
-            "DLMS status: "
-            + ("Currently Weak" if recovery_status == "currently_weak" else "Recovered Later"),
-        ])
-
-        cards.append({
-            "front": "\n".join(front_parts).strip(),
-            "back": "\n".join(back_parts).strip(),
-            "quiz_title": item["quiz_title"],
-            "quiz_id": item["quiz_id"],
-            "question_number": item["question_number"],
-            "question_id": item["question_id"],
-            "miss_count": item["miss_count"],
-            "recovery_status": recovery_status,
-        })
-
-    cards.sort(
-        key=lambda item: (
-            0 if item["recovery_status"] == "currently_weak" else 1,
-            -item["miss_count"],
-            str(item["quiz_title"]).casefold(),
-            item["question_number"] if isinstance(item["question_number"], int) else 999999,
-        )
-    )
-
+        correct_after = {}
+        for slot, proofs in events.items():
+            if len(proofs) != 1:
+                continue
+            event, proof = proofs[0]
+            identity = (event["quiz_id"], event["question_id"])
+            if identity not in groups or event["was_correct"] != 1:
+                continue
+            row, choices, revision = current[identity]
+            if (proof.get("question_type") != "choice" or proof.get("question_revision") != revision
+                    or proof.get("question_uid") != row["question_uid"]):
+                continue
+            # Equal timestamps cannot prove which answer came later.
+            instant = _recorded_exam_instant(event["occurred_at"])
+            if instant is not None and (identity not in correct_after or instant > correct_after[identity]):
+                correct_after[identity] = instant
+        for identity, (count, latest_miss, durable_identity, older_match) in groups.items():
+            recovered = (durable_identity and identity in correct_after
+                         and latest_miss is not None and correct_after[identity] > latest_miss)
+            if (count < min_misses or (status_filter == "currently_weak" and recovered)
+                    or (status_filter == "recovered" and not recovered)
+                    or (status_filter == "repeated" and count < 2)
+                    or (status_filter == "once" and count != 1)):
+                continue
+            row, choices, revision = current[identity]
+            front = "\n".join([row["question_text"], "", *[f"{c[0]} — {c[1]}" for c in choices]])
+            back = "\n".join(["Correct Answer (current)", *[f"{c[0]} — {c[1]}" for c in choices if c[2]],
+                              "", f"Missed in DLMS: {count} " + ("time" if count == 1 else "times"),
+                              "DLMS status: " + ("Recovered Later" if recovered else "Recovery not verified")])
+            if older_match:
+                back += "\nOlder record: exact saved question and answer match; original identity not independently verified."
+            cards.append(dict(front=front, back=back, quiz_title=row["quiz_title"] or "DLMS Quiz",
+                              quiz_id=identity[0], question_number=row["question_number"], question_id=identity[1],
+                              miss_count=count, recovery_status="recovered" if recovered else "currently_weak"))
+        cards.sort(key=lambda card: (card["recovery_status"] == "recovered", -card["miss_count"],
+                                    card["quiz_title"].casefold(), card["question_number"]))
     return cards
 
 
@@ -353,6 +365,7 @@ def get_anki_missed_summary(quiz_id=None, *, build_rows_for_missed):
 
     return {
         "total": len(all_cards),
+        "skipped_misses": getattr(all_cards, "skipped_misses", 0),
         "currently_weak": sum(
             1 for card in all_cards
             if card.get("recovery_status") == "currently_weak"
@@ -444,16 +457,19 @@ def get_anki_quiz_choices(*, get_db):
         ORDER BY LOWER(qu.title), qu.id
         """
     ).fetchall()
-    conn.close()
+    try:
+        return [
+            {
+                "id": row["id"],
+                "title": row["title"] or f"Quiz {row['id']}",
+                "question_count": row["question_count"] or 0,
+                **({"saved_copy": True} if _has_unverified_quiz_copy(conn.cursor(), row["id"]) else {}),
+            }
+            for row in rows
+        ]
+    finally:
+        conn.close()
 
-    return [
-        {
-            "id": row["id"],
-            "title": row["title"] or f"Quiz {row['id']}",
-            "question_count": row["question_count"] or 0,
-        }
-        for row in rows
-    ]
 
 
 def get_anki_law_case_choices(*, load_law_registry, load_law_flashcards_for_case):
@@ -590,6 +606,7 @@ def get_anki_custom_sources(
     return {
         "quiz_groups": quiz_groups,
         "missed_cards": missed_cards,
+        "skipped_misses": getattr(missed_cards, "skipped_misses", 0),
         "law_groups": law_groups,
     }
 
@@ -707,6 +724,7 @@ def make_safe_anki_deck_name(name, fallback="DLMS Anki Deck"):
 def export_anki_tsv_for_quiz(quiz_id, *, get_db):
     conn = get_db()
     cur = conn.cursor()
+    cur.execute("BEGIN")  # Match the notice and card answers to one read snapshot.
 
     cur.execute("""
         SELECT
@@ -734,6 +752,7 @@ def export_anki_tsv_for_quiz(quiz_id, *, get_db):
     """, (quiz_id,))
 
     rows = cur.fetchall()
+    saved_copy = _has_unverified_quiz_copy(cur, quiz_id)
     conn.close()
 
     lines = ["Front\tBack\tTags"]
@@ -748,6 +767,11 @@ def export_anki_tsv_for_quiz(quiz_id, *, get_db):
             f"<b>Correct answer:</b> {row['correct_letters']}<br><br>"
             + "<br>".join((row["correct_text"] or "").split("\n"))
         ).replace("\t", " ")
+
+        if saved_copy:
+            front = _SAVED_COPY_NOTICE + "<br><br>" + front
+            back = back.replace("<b>Correct answer:</b>", "<b>Correct answer (as saved):</b>", 1)
+            back += "<br><br>" + _SAVED_COPY_NOTICE
 
         quiz_tag = (row["quiz_title"] or "autoquiz").replace(" ", "_")
         tags = quiz_tag

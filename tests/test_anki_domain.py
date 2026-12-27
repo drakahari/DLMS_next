@@ -1,5 +1,6 @@
 """Golden characterization coverage for the Anki domain/export helpers."""
 
+import json
 import os
 import tempfile
 import types
@@ -12,6 +13,22 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import bootstrap_current_schema_database
+
+
+def seed_exam_proof(conn, attempt, quiz_id, qid, slot, correct, instant, *, include_uid=True):
+    """Attach the same server facts that the ordinary Exam route now saves."""
+    from dlms.services.question_identity import new_question_uid
+    from dlms.services.study_sessions import question_revision
+
+    row = conn.execute("SELECT question_uid FROM questions WHERE id=?", (qid,)).fetchone()
+    uid = row[0] or new_question_uid()
+    conn.execute("UPDATE questions SET question_uid=?,canonical_question_uid=? WHERE id=?", (uid, uid, qid))
+    proof = dict(question_number=slot, question_type="choice", question_revision=question_revision(conn.cursor(), qid))
+    if include_uid:
+        proof["question_uid"] = uid
+    conn.execute("""INSERT INTO learning_events
+        (event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at)
+        VALUES ('exam_answer',?,?,?,'Exam',?,?,?)""", (quiz_id,qid,attempt,correct,json.dumps(proof),instant))
 
 
 class AnkiDomainTests(unittest.TestCase):
@@ -68,8 +85,9 @@ class AnkiDomainTests(unittest.TestCase):
             "Security Quiz",
             "security-quiz.html",
             [
-                {"id": 11, "number": 1, "question": "Recovered?"},
-                {"id": 12, "number": 2, "question": "Weak?"},
+                {"id": i, "number": i - 10, "question": prompt,
+                 "choices": [{"label": "A", "text":"No"}, {"label":"B", "text":"Yes", "is_correct":True}]}
+                for i, prompt in [(11, "Recovered?"), (12, "Weak?")]
             ],
             quiz_id=1,
         )
@@ -100,6 +118,10 @@ class AnkiDomainTests(unittest.TestCase):
                     (3, "a3", 12, 2, "Weak?", "A. No\nB. Yes", "B. Yes", "B"),
                 ],
             )
+            seed_exam_proof(connection, "a1", 1, 11, 1, 0, "2026-01-01 10:00:00")
+            seed_exam_proof(connection, "a2", 1, 11, 1, 1, "2026-01-01T11:00:00-01:00")
+            seed_exam_proof(connection, "a2", 1, 12, 2, 0, "2026-01-02 10:00:00")
+            seed_exam_proof(connection, "a3", 1, 12, 2, 0, "2026-01-03 10:00:00")
             connection.commit()
         finally:
             connection.close()
@@ -115,14 +137,60 @@ class AnkiDomainTests(unittest.TestCase):
             ],
             list(rows[0]),
         )
-        self.assertEqual("Weak?\n\nA. No\nB. Yes", rows[0]["front"])
+        self.assertEqual("Weak?\n\nA — No\nB — Yes", rows[0]["front"])
         self.assertEqual(
-            "Correct Answer\nB. Yes\n\nMissed in DLMS: 2 times\n"
-            "DLMS status: Currently Weak",
+            "Correct Answer (current)\nB — Yes\n\nMissed in DLMS: 2 times\n"
+            "DLMS status: Recovery not verified",
             rows[0]["back"],
         )
         self.assertEqual(2, rows[0]["miss_count"])
         self.assertEqual("DLMS status: Recovered Later", rows[1]["back"].splitlines()[-1])
+
+    def test_missed_current_export_fails_closed_and_uses_server_utc(self):
+        from contextlib import closing
+        from dlms.services.question_identity import new_question_uid
+
+        database = self._database("strict-misses.db")
+        database.seed_quiz("Synthetic", "synthetic.html", [{
+            "id": 11, "number": 1, "question": "Verified prompt?",
+            "choices": [{"label": "A", "text": "First", "is_correct": True},
+                        {"label": "B", "text": "Second"}],
+        }], quiz_id=1)
+        with closing(database.connect()) as conn, conn:
+            conn.executemany(
+                "INSERT INTO attempts(id,quiz_id,score,total,percent,mode,completed_at) VALUES(?,1,0,1,0,'Exam',?)",
+                [("miss-1", "2026-01-02T06:00:00+08:00"),
+                 ("miss-2", "2026-01-01T23:00:00-02:00"),
+                 ("success", "2026-01-03T00:00:00+00:00"),
+                 ("no-identity", "2026-01-04T00:00:00+00:00")])
+            conn.executemany("""INSERT INTO missed_questions
+                (attempt_id,attempt_question_number,question_text) VALUES (?,1,'Original')""",
+                [("miss-1",), ("miss-2",), ("no-identity",)])
+            seed_exam_proof(conn, "miss-1", 1, 11, 1, 0, "2026-01-02T06:00:00+08:00")
+            seed_exam_proof(conn, "miss-2", 1, 11, 1, 0, "2026-01-01T23:00:00-02:00")
+            seed_exam_proof(conn, "success", 1, 11, 1, 1, "2026-01-02T02:00:00+02:00")
+
+        with mock.patch.object(dlms, "get_db", side_effect=database.connect):
+            rows = dlms.build_anki_rows_for_missed(1)
+            self.assertEqual(1, rows.skipped_misses)
+            self.assertEqual(2, rows[0]["miss_count"])
+            self.assertIn("Recovery not verified", rows[0]["back"])
+            with closing(database.connect()) as conn, conn:
+                # A tie after normalizing offsets still does not prove later recovery.
+                conn.execute("UPDATE learning_events SET occurred_at='2026-01-02T03:00:00+02:00' WHERE attempt_id='success'")
+            self.assertEqual([], dlms.build_anki_rows_for_missed(1, 1, "recovered"))
+            with closing(database.connect()) as conn, conn:
+                # Two claims for one ordinal do not identify which answer was graded.
+                seed_exam_proof(conn, "miss-2", 1, 11, 1, 0, "2026-01-02 01:00:00")
+            rows = dlms.build_anki_rows_for_missed(1)
+            self.assertEqual(2, rows.skipped_misses)
+            self.assertEqual(1, rows[0]["miss_count"])
+            with closing(database.connect()) as conn, conn:
+                uid = new_question_uid()
+                conn.execute("UPDATE questions SET question_uid=?,canonical_question_uid=?", (uid, uid))
+            rows = dlms.build_anki_rows_for_missed(1)
+            self.assertEqual([], rows)
+            self.assertEqual(3, rows.skipped_misses)
 
     def test_law_parser_preserves_aliases_headings_unicode_and_schema(self):
         cards = dlms.parse_law_flashcards_text(

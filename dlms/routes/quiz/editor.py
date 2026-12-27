@@ -66,11 +66,15 @@ def serve_quiz(dependencies, filename):
     registry = dependencies.load_registry()
     entry = next((q for q in registry if q.get('html') == filename), None)
     readiness = None
+    snapshot = None
     if entry and str(entry.get('id') or '').isdigit():
-        from dlms.services.quiz_readiness import quiz_readiness
+        from dlms.services.quiz_readiness import generated_choice_key_notice, quiz_readiness
         connection = dependencies.get_db()
         try:
-            readiness = quiz_readiness(connection.cursor(), int(entry['id']))
+            cur = connection.cursor()
+            readiness = quiz_readiness(cur, int(entry['id']))
+            if readiness['ready']:
+                snapshot = generated_choice_key_notice(cur, int(entry['id']))
         finally:
             connection.close()
         if not readiness['ready']:
@@ -83,11 +87,21 @@ def serve_quiz(dependencies, filename):
     markup.feed(source)
     if readiness and readiness['actual_labels_required'] and not markup.shared:
         return render_template('quiz/needs-review.html', entry=entry, readiness={'issues': [{'reason': 'This self-contained page uses an older answer mapping. Regenerate its HTML explicitly in the editor before graded use. Retained recovery and saved history have not been changed.'}]}), 409
-    if markup.shared:
+    if markup.shared and not snapshot:
         response.cache_control.no_store = True
         return response
     # Presentation only: never rewrite or automatically regenerate user artifacts.
-    notice = render_template("quiz/_legacy-study-notice.html")
+    notice = "" if markup.shared else render_template("quiz/_legacy-study-notice.html")
+    if snapshot:
+        source_links = []
+        for item in registry:
+            html_name = item.get("html")
+            if (str(item.get("id", "")).isdigit() and int(item["id"]) in snapshot["changed_sources"]
+                    and isinstance(html_name, str) and os.path.basename(html_name) == html_name
+                    and html_name.lower().endswith(".html")
+                    and os.path.isfile(os.path.join(QUIZ_FOLDER, html_name))):
+                source_links.append((html_name, item.get("title") or "Current source quiz"))
+        notice += render_template("quiz/_generated-answer-notice.html", snapshot=snapshot, source_links=source_links)
     response.set_data((source[:markup.body_end] + notice + source[markup.body_end:]).encode("utf-8", errors="surrogateescape"))
     response.headers.pop("ETag", None)
     response.headers.pop("Last-Modified", None)

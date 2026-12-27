@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 
 
@@ -89,10 +88,13 @@ def test_lifecycle_pages_clear_only_after_successful_destructive_operations():
     assert "clearAllStoredRecords" not in RESTORE_FAILED_TEMPLATE
 
 
+def _checkpoint_builder():
+    start = RECOVERY.index("    function buildSnapshot(")
+    return RECOVERY[start:RECOVERY.index("\n    }", start)]
+
+
 def test_recovery_record_does_not_embed_quiz_content_or_scoring_results():
-    record_block = RECOVERY[
-        RECOVERY.index("const record = {") : RECOVERY.index("if (!validateRecord(record", RECOVERY.index("const record = {"))
-    ]
+    record_block = _checkpoint_builder()
     for forbidden in (
         "rawQuizText",
         "questionText",
@@ -106,6 +108,16 @@ def test_recovery_record_does_not_embed_quiz_content_or_scoring_results():
     ):
         assert forbidden not in record_block
     assert "pendingAttempt: snapshot.pendingAttempt" in record_block
+    # Both checkpoint writers must use the same field-limited builder and
+    # validate the record before passing its serialized bytes to storage.
+    for name in ("writeSnapshot", "replaceEditedStudyCheckpoint"):
+        start = RECOVERY.index(f"    function {name}(")
+        writer = RECOVERY[start:RECOVERY.index("\n    }", start)]
+        assert writer.index("const record = buildSnapshot(") < writer.index(
+            "if (!validateRecord(record, context, now)"
+        ) < writer.index("const raw = JSON.stringify(record)") < writer.index(
+            "localStorage.setItem(storageKey, raw)"
+        )
     assert "responses: quiz.map" in SCRIPT
 
 
@@ -158,9 +170,7 @@ def test_all_playable_question_state_shapes_and_exact_matching_variant_are_cover
     assert "sourcePairIndexes" in RECOVERY
     assert "optionOrder" in RECOVERY
     assert "matchingInteractionMode" in RECOVERY
-    assert "matchingPendingRightIndex" not in re.search(
-        r"const record = \{.*?if \(!validateRecord\(record", RECOVERY, re.S
-    ).group(0)
+    assert "matchingPendingRightIndex" not in _checkpoint_builder()
 
 
 def test_timer_is_checkpointed_without_wall_clock_subtraction():

@@ -707,6 +707,7 @@ def _attempt_retry_matches_existing(
         # Content provenance is server metadata, not part of the submitted answer.
         if isinstance(durable_response, dict):
             durable_response.pop("question_revision", None)
+            durable_response.pop("question_uid", None)
         if (
             event["question_id"] != response["questionId"]
             or event["was_correct"] != (1 if response["wasCorrect"] else 0)
@@ -971,9 +972,20 @@ def persist_attempt(
                   **({"web_exam_receipt": receipt} if receipt else {})},
     )
 
+    from .question_identity import valid_question_uid
     from .study_sessions import question_revision
     for detail in response_details:
         question_number = detail["attemptQuestionNumber"]
+        proof = {}
+        if receipt or verify_exam_artifact is None:
+            proof["question_revision"] = question_revision(cur, detail["questionId"])
+            identity = cur.execute(
+                "SELECT question_uid FROM questions WHERE id=? AND quiz_id=?",
+                (detail["questionId"], quiz_id),
+            ).fetchone()
+            # Keep the identity in the verified Exam event, not the historical miss.
+            if mode == "Exam" and identity and valid_question_uid(identity[0]):
+                proof["question_uid"] = identity[0]
         record_learning_event(
             cur,
             event_type="exam_answer",
@@ -987,8 +999,7 @@ def persist_attempt(
                 "question_number": question_number,
                 "question_type": detail.get("questionType") or "choice",
                 "selected": detail.get("selected"),
-                **({"question_revision": question_revision(cur, detail["questionId"])}
-                   if receipt or verify_exam_artifact is None else {}),
+                **proof,
                 **({'matching_variant': detail['matchingVariant']} if 'matchingVariant' in detail else {}),
             },
         )

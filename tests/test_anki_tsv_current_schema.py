@@ -86,6 +86,10 @@ class AnkiTsvCurrentSchemaTests(unittest.TestCase):
                  ("attempt-current", 32, 2, "Other synthetic question", "A. Other A\nB. Other B", "A. Other A", "A"),
                  ("attempt-previous", 31, 1, "What is <x>?", "A. Alpha value\nB. Beta", "B. Beta", "B")],
             )
+            conn.row_factory = sqlite3.Row
+            from tests.test_anki_domain import seed_exam_proof
+            seed_exam_proof(conn, "attempt-current", 3, 31, 1, 0, "2026-01-01 10:00:00")
+            seed_exam_proof(conn, "attempt-previous", 3, 31, 1, 0, "2025-12-20 10:00:00", include_uid=False)
             conn.commit()
         finally:
             conn.close()
@@ -128,7 +132,7 @@ class AnkiTsvCurrentSchemaTests(unittest.TestCase):
         self.assertNotIn(b"Front\tBack\tTags", response.data)
         self.assertNotEqual(b"PK", response.data[:2])
 
-    def _assert_anki_deck_download(self, response):
+    def _assert_anki_deck_download(self, response, separator=". "):
         self.assertEqual(200, response.status_code)
         self.assertIn(".apkg", response.headers["Content-Disposition"])
         try:
@@ -141,12 +145,12 @@ class AnkiTsvCurrentSchemaTests(unittest.TestCase):
         with closing(sqlite3.connect(collection)) as conn:
             self.assertEqual(("ok",), conn.execute("PRAGMA quick_check").fetchone())
             (fields,), = conn.execute("SELECT flds FROM notes JOIN cards ON notes.id = cards.nid")
-        front, back = fields.split(chr(31))
+        front, back = (field.replace("\t", " ") for field in fields.split(chr(31)))
         self.assertIn("What is &lt;x&gt;?", front)
         self.assertNotIn("<x>", front)
-        self.assertLess(front.index("A. Alpha value"), front.index("B. Beta"))
-        self.assertIn("B. Beta", back)
-        self.assertNotIn("A. Alpha value", back)
+        self.assertLess(front.index("A" + separator + "Alpha value"), front.index("B" + separator + "Beta"))
+        self.assertIn("B" + separator + "Beta", back)
+        self.assertNotIn("A" + separator + "Alpha value", back)
 
     def test_exam_review_exports_selected_missed_questions_as_apkg(self):
         self._insert_missed_attempt()
@@ -162,7 +166,7 @@ class AnkiTsvCurrentSchemaTests(unittest.TestCase):
             "/anki/export/missed",
             data={"quiz_id": "3", "min_misses": "2", "missed_status": "all"},
             headers={"X-CSRFToken": csrf_token(self.client, "/anki")},
-        ))
+        ), separator=" — ")
 
 
 if __name__ == "__main__":

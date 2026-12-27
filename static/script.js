@@ -35,6 +35,8 @@ let studyModeStartPending = false;
 let studyLearningEventSequence = 0;
 const studyLearningEventSaves = new Map();
 let quizContentFingerprint = null;
+let studyQuestionEditedOnPage = false;
+let studyQuestionEditorOpening = false;
 let generatedPracticeStatus = null;
 let studyCompletionInProgress = false;
 let studyCompletionFailed = false;
@@ -226,7 +228,9 @@ function renderDurableStudyResume(recoveryStatus) {
     button.addEventListener("click", async () => {
         if (studyModeStartPending) return;
         const recovery = quizRecoveryController?.savedSessionSummary;
-        if (recovery) {
+        const cleanEditedCheckpoint = recovery?.stale && Object.keys(saved.edited_question_snapshots || {}).length
+            ? quizRecoveryController?.editedStudyCheckpoint?.(saved.id, saved.edited_study_carrier_fingerprint) : null;
+        if (recovery && !cleanEditedCheckpoint) {
             if (recovery.stale) {
                 quizRecoveryController.showModeStartConflict();
             } else if (recovery.mode === "Study" && recovery.learningSessionId === saved.id) {
@@ -255,6 +259,7 @@ function renderDurableStudyResume(recoveryStatus) {
             studyLearningEventSequence = saved.sequence;
             durableStudyReady = claimDurableStudy(true, {serverRecovery: true});
             const current = await durableStudyReady;
+            applyStudyEditSnapshots(current);
             userAnswers = {};
             Object.entries(current.answers).forEach(([i, answer]) => {
                 userAnswers[`q${i}`] = answer.type === "choice" ? choiceIndexesForLabels(quiz[Number(i)], answer.selected) : answer.selected;
@@ -262,7 +267,13 @@ function renderDurableStudyResume(recoveryStatus) {
             index = current.position;
             // Another tab may have created recovery while the claim was in
             // flight. Never replace that record with this server-only resume.
-            if (quizRecoveryReady && !quizRecoveryController.claimNew({preserveExisting: true})) {
+            if (cleanEditedCheckpoint) {
+                const view = quizRecoveryController.replaceEditedStudyCheckpoint(
+                    saved.id, saved.edited_study_carrier_fingerprint, cleanEditedCheckpoint);
+                if (!view) throw new Error("The updated browser checkpoint could not be saved. The previous checkpoint was not discarded. Select Resume and take over to retry.");
+                studyAnkiSelections = new Set(view.ankiQuestionIndexes);
+                matchingInteractionMode = view.matchingInteractionMode;
+            } else if (quizRecoveryReady && !quizRecoveryController.claimNew({preserveExisting: true})) {
                 throw new Error("Saved work appeared in this browser while this review was loading. Its recovery record is retained. Resume that work or reload to choose between the sessions.");
             }
             showActiveQuizUI();
@@ -368,6 +379,7 @@ function ensureStudyLearningEventStatus() {
 }
 
 function updateStudyLearningEventStatus() {
+    updateStudyQuestionEditControl();
     const failed = Array.from(studyLearningEventSaves.values())
         .filter(record => record.state === "failed");
     const retrying = Array.from(studyLearningEventSaves.values())
@@ -867,12 +879,192 @@ function restoreAnswerFocus(choices, previous) {
 }
 
 
+function frozenStudyQuestion() {
+    return !examMode && Boolean(durableStudySession?.edited_question_snapshots?.[String(index)]);
+}
+
+function applyStudyEditSnapshots(session) {
+    // Do not replace the fresh source array or let Exam inherit an old key.
+    for (const [position, question] of Object.entries(session?.edited_question_snapshots || {})) {
+        quiz[Number(position)] = prepareQuestionForAttempt({...question, type: "choice",
+            correct: question.correct || question.choices.filter(choice => choice.is_correct).map(choice => choice.label)});
+    }
+}
+
+function studyQuestionCanEdit() {
+    const question = quiz[index];
+    return !examMode && !studyCompletionInProgress && !studyQuestionEditorOpening
+        && durableStudySession?.purpose === "regular" && !durableStudySession.completed_at
+        && durableStudySession.editable_question_positions?.includes(index)
+        && !frozenStudyQuestion() && question?.type === "choice"
+        && !question.image_url && !question.target
+        && studyLearningEventSaves.size === 0
+        && studyAnswerIsComplete(question, userAnswers[`q${index}`]);
+}
+
+function updateStudyQuestionEditControl() {
+    const prompt = document.getElementById("qText");
+    if (!prompt) return;
+    let control = document.getElementById("studyQuestionEditControl");
+    if (!control) {
+        control = document.createElement("div");
+        control.id = "studyQuestionEditControl";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Edit this question";
+        button.addEventListener("click", openStudyQuestionEditor);
+        const notice = document.createElement("span");
+        notice.setAttribute("aria-live", "polite");
+        control.append(button, notice);
+        prompt.insertAdjacentElement("afterend", control);
+    }
+    const button = control.querySelector("button");
+    button.hidden = !studyQuestionCanEdit();
+    control.querySelector("span").textContent = frozenStudyQuestion()
+        ? "Correction saved for future attempts. This review keeps the original question and saved answer." : "";
+    control.hidden = button.hidden && !frozenStudyQuestion();
+}
+
+async function openStudyQuestionEditor() {
+    if (!studyQuestionCanEdit()) return;
+    studyQuestionEditorOpening = true;
+    updateStudyQuestionEditControl();
+    const position = index;
+    const identity = {...studyCredentials(), position, sequence: studyLearningEventSequence,
+        carrierFingerprint: quizContentFingerprint};
+    try {
+        await durableStudyPositionSave;
+        const {question} = await studyRequest("/api/study/question-edit", identity);
+        if (examMode || index !== position || learningSessionId !== identity.sessionId
+                || studyLearningEventSaves.size || studyLearningEventSequence !== identity.sequence) return;
+        const dialog = document.createElement("dialog");
+        const heading = document.createElement("h2");
+        heading.id = "study-question-edit-title";
+        heading.textContent = "Edit this question";
+        dialog.id = "studyQuestionEditDialog";
+        dialog.setAttribute("aria-labelledby", heading.id);
+        const form = document.createElement("form");
+        const intro = document.createElement("p");
+        intro.textContent = "The source quiz updates immediately. This answered card keeps its original wording and grade.";
+        form.append(heading, intro);
+        function input(labelText, value, limit, required) {
+            const label = document.createElement("label");
+            const description = document.createElement("span");
+            description.textContent = labelText;
+            const field = document.createElement("textarea");
+            field.required = required;
+            field.maxLength = limit;
+            field.rows = 2;
+            field.value = value;
+            label.append(description, field);
+            form.append(label);
+            return field;
+        }
+        const prompt = input("Question", question.question, 10000, true);
+        const rows = question.choices.map(choice => {
+            const text = input(`Choice ${choice.label}`, choice.text, 10000, true);
+            const label = document.createElement("label");
+            const check = document.createElement("input");
+            check.type = "checkbox";
+            check.checked = question.correct.includes(choice.label);
+            label.append(check, `Choice ${choice.label} is correct`);
+            form.append(label);
+            return {label: choice.label, text, check};
+        });
+        const explanation = input("Explanation", question.explanation, 20000, false);
+        const error = document.createElement("p");
+        error.setAttribute("role", "status");
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.textContent = "Cancel";
+        const save = document.createElement("button");
+        save.type = "submit";
+        save.textContent = "Save & keep studying";
+        form.append(error, cancel, save);
+        dialog.append(form);
+        document.body.append(dialog);
+        let payload = null;
+        let saving = false;
+        const fields = [prompt, explanation, ...rows.flatMap(row => [row.text, row.check])];
+        cancel.addEventListener("click", () => { if (!saving && !payload) dialog.close(); });
+        dialog.addEventListener("cancel", event => { if (saving || payload) event.preventDefault(); });
+        dialog.addEventListener("close", () => {
+            dialog.remove();
+            studyQuestionEditorOpening = false;
+            updateStudyQuestionEditControl();
+            const focus = document.querySelector("#studyQuestionEditControl button:not([hidden])")
+                || document.getElementById("qHeader");
+            focus?.focus();
+        });
+        form.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (saving) return;
+            if (examMode || index !== position || learningSessionId !== identity.sessionId
+                    || studyLearningEventSaves.size || studyLearningEventSequence !== identity.sequence) {
+                error.textContent = "The current Study answer or position changed. Cancel and reopen the editor.";
+                return;
+            }
+            if (!payload) {
+                payload = {...identity, editId: createLearningSessionId(), questionUid: question.uid,
+                    expectedRevision: question.revision, correction: {
+                    question: prompt.value,
+                    choices: rows.map(row => ({label: row.label, text: row.text.value})),
+                    correct: rows.filter(row => row.check.checked).map(row => row.label),
+                    explanation: explanation.value,
+                }};
+            }
+            saving = true;
+            cancel.disabled = save.disabled = true;
+            fields.forEach(field => field.disabled = true);
+            error.textContent = "";
+            try {
+                const res = await studyRequest("/api/study/question-edit", payload);
+                if (!res.saved || res.position !== position) throw new Error("Correction acknowledgement was not verified.");
+                durableStudySession.edited_question_snapshots ||= {};
+                // The currently rendered question is still the exact old card.
+                durableStudySession.edited_question_snapshots[String(position)] = {...quiz[position]};
+                studyQuestionEditedOnPage = true;
+                payload = null;
+                dialog.close();
+                renderQuestion();
+                checkpointQuizRecovery();
+            } catch (problem) {
+                if (problem.status === 400 || problem.status === 409) {
+                    payload = null;
+                    fields.forEach(field => field.disabled = false);
+                    cancel.disabled = false;
+                    error.textContent = problem.message;
+                } else {
+                    // An uncertain acknowledgement keeps one immutable request
+                    // available for retry. It must not mint another correction.
+                    error.textContent = "Save not confirmed. Select Retry to check this same correction.";
+                    save.textContent = "Retry save";
+                }
+            } finally {
+                saving = false;
+                save.disabled = false;
+            }
+        });
+        dialog.showModal();
+        prompt.focus();
+        return;
+    } catch (error) {
+        showQuizRecoveryNotice(error.message);
+    } finally {
+        if (!document.getElementById("studyQuestionEditDialog")) {
+            studyQuestionEditorOpening = false;
+            updateStudyQuestionEditControl();
+        }
+    }
+}
+
 function renderQuestion() {
     if (!quiz.length) return;
 
     const q = quiz[index];
     const key = `q${index}`;
     const selected = userAnswers[key] || [];
+    updateStudyQuestionEditControl();
 
     const headerEl = document.getElementById("qHeader");
     const textEl = document.getElementById("qText");
@@ -894,8 +1086,8 @@ function renderQuestion() {
     const studyAiBtn = document.getElementById("studyAiBtn");
     const studyCopyBtn = document.getElementById("studyCopyBtn");
     const studyAnkiBtn = document.getElementById("studyAnkiBtn");
-    if (studyAiBtn) studyAiBtn.style.display = (!examMode && q.type === "choice") ? "inline-block" : "none";
-    if (studyCopyBtn) studyCopyBtn.style.display = (!examMode && q.type === "choice") ? "inline-block" : "none";
+    if (studyAiBtn) studyAiBtn.style.display = (!examMode && q.type === "choice" && !frozenStudyQuestion()) ? "inline-block" : "none";
+    if (studyCopyBtn) studyCopyBtn.style.display = (!examMode && q.type === "choice" && !frozenStudyQuestion()) ? "inline-block" : "none";
     if (studyAnkiBtn) studyAnkiBtn.style.display = (!examMode && q.type === "choice") ? "inline-block" : "none";
     const copyStatus = document.getElementById("questionCopyStatus");
     if (copyStatus) copyStatus.textContent = "";
@@ -950,6 +1142,7 @@ if (examMode && selected.includes(i)) {
         choiceElement.setAttribute(
             "aria-label", `${String(choice.label ?? "")}. ${String(choice.text ?? "")}`
         );
+        if (frozenStudyQuestion()) choiceElement.disabled = true;
         choiceElement.addEventListener("click", () => selectChoice(i));
 
         const labelElement = document.createElement("b");
@@ -1090,6 +1283,7 @@ function renderHotspotQuestion(q, key, selected, choicesEl) {
 }
 
 function answerChangesBlocked() {
+    if (studyQuestionEditorOpening) return true;
     if (examMode) return paused;
     if (studyCompletionInProgress) {
         showQuizRecoveryNotice("Review is finishing. Wait for confirmation before changing answers.");
@@ -1366,7 +1560,7 @@ function choiceStudyState(q, selected) {
    SELECT CHOICE
 ===================================================== */
 function selectChoice(i) {
-    if (answerChangesBlocked()) return;
+    if (answerChangesBlocked() || frozenStudyQuestion()) return;
     if (!quiz.length) return;
 
     const q = quiz[index];
@@ -1438,6 +1632,7 @@ function focusQuestionAfterKeyboardNavigation(event) {
 }
 
 function next(event) {
+    if (studyQuestionEditorOpening) return;
     if (paused || !quiz.length) return;
     if (index < quiz.length - 1) {
         index++;
@@ -1449,6 +1644,7 @@ function next(event) {
 }
 
 function prev(event) {
+    if (studyQuestionEditorOpening) return;
     if (paused || !quiz.length) return;
     if (index > 0) {
         index--;
@@ -1718,16 +1914,24 @@ async function loadReviewMarks() {
     if (reviewMarkPending) reviewMarkStatus('A mark request is awaiting confirmation. Select the mark button to retry it; your previous browser marks are retained.');
     return data;
 }
+function editableLegacyReviewIndexes() {
+    // Keep local selections but do not adopt an old frozen card as a mark for
+    // the corrected source. Existing server marks remain revision-bound.
+    return [...studyAnkiSelections].filter(position => !durableStudySession?.edited_question_snapshots?.[String(position)]);
+}
 function offerLegacyReviewMarks() {
-    // Recovery validation already checked the fingerprint before restoring this set.
     // Adoption is explicit and never removes the local recovery record on failure.
-    if (legacyReviewMarksAdopted || !studyAnkiSelections.size || document.getElementById('adoptLegacyMarks')) return;
+    const existing = document.getElementById('adoptLegacyMarks');
+    const available = editableLegacyReviewIndexes();
+    if (!available.length || legacyReviewMarksAdopted) { existing?.remove(); return; }
+    if (existing) return;
     const button=document.createElement('button'); button.id='adoptLegacyMarks'; button.type='button';
     button.textContent='Save previous browser marks to DLMS';
-    button.onclick=()=>saveReviewMarkIndexes([...studyAnkiSelections],true,button);
+    button.onclick=()=>saveReviewMarkIndexes(editableLegacyReviewIndexes(),true,button);
     document.getElementById('questionTools')?.append(button);
 }
 async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
+    if (!indexes.length) return;
     const button=document.getElementById('studyAnkiBtn'); if (button) button.disabled=true;
     let reviewCommitted=false;
     try {
@@ -1779,12 +1983,12 @@ async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
     finally { if (button) button.disabled=false; updateStudyAnkiButton(); }
 }
 function toggleCurrentQuestionForAnki() {
-    if (examMode) return;
+    if (examMode || frozenStudyQuestion()) return;
     saveReviewMarkIndexes([index],!reviewMarkContext?.indexes.includes(index));
 }
 function updateStudyAnkiButton() {
     const btn=document.getElementById('studyAnkiBtn'); if (!btn) return;
-    btn.style.display=examMode?'none':'inline-block';
+    btn.style.display=(examMode || frozenStudyQuestion())?'none':'inline-block';
     const marked=reviewMarkContext?.indexes.includes(index) || false;
     btn.textContent=reviewMarkPending ? (reviewMarkPending.indexes.length===1 ? `Retry mark for question ${reviewMarkPending.indexes[0]+1}` : `Retry saving ${reviewMarkPending.indexes.length} marks`) : marked?'✓ Marked for review':'☆ Mark for review';
     if (reviewMarkPending) btn.removeAttribute('aria-pressed'); else btn.setAttribute('aria-pressed',String(marked));
@@ -1924,6 +2128,7 @@ function completeStudyRecoveryIfReady() {
 async function finishGeneratedPracticeReview() {
     if (
         examMode
+        || studyQuestionEditorOpening
         || !quiz.length
         || index !== quiz.length - 1
         || studyCompletionInProgress
@@ -2132,6 +2337,7 @@ async function restoreQuizRecoveryState(record) {
             if (studyLearningEventSaves.size) throw new Error(studyCompletionMessage || "Some Study saves still need retrying. Resume again to retry, or use Start Over to discard this browser queue; saved history is retained.");
             durableStudyReady = claimDurableStudy(false);
             const current = await durableStudyReady;
+            applyStudyEditSnapshots(current);
             userAnswers = {};
             Object.entries(current.answers).forEach(([i, answer]) => {
                 userAnswers[`q${i}`] = answer.type === "choice" ? choiceIndexesForLabels(quiz[Number(i)], answer.selected) : answer.selected;
@@ -2166,6 +2372,10 @@ async function restoreQuizRecoveryState(record) {
    START QUIZ (Study or Exam)
 ===================================================== */
 async function startQuiz(isExam) {
+    if (studyQuestionEditedOnPage) {
+        showQuizRecoveryNotice("Reload the quiz to start another Study or Exam with the corrected questions.");
+        return;
+    }
     if (paused || !quiz.length) return;
     if (isExam && !quizContentFingerprint) {
         showQuizRecoveryNotice("DLMS could not verify this quiz. Reload the page before starting an Exam.");

@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from .attempts import LearningPayloadError, _learning_identifier, _learning_integer, _validate_question_response
 from .generated_practice_lifecycle import _verify_artifact, quiz_artifact_fingerprint, quiz_is_transient
-from .question_identity import is_generated_question, valid_question_uid
+from .question_identity import is_generated_question, is_generated_quiz, valid_question_uid
 
 
 class StudyConflict(LearningPayloadError):
@@ -173,7 +174,10 @@ def artifact(cur, quiz_id, fingerprint, *, registry, data_folder, artifact_names
 
 
 def manifest(cur, quiz_id, questions, variants):
-    rows = cur.execute("SELECT id, source_question_uid, is_generated_copy FROM questions WHERE quiz_id = ? ORDER BY question_number, id", (quiz_id,)).fetchall()
+    rows = cur.execute("""SELECT id, source_question_uid, is_generated_copy, question_uid,
+        canonical_question_uid, media_json FROM questions WHERE quiz_id = ? ORDER BY question_number,id""", (quiz_id,)).fetchall()
+    source = cur.execute("SELECT generation_kind,source_file,title FROM quizzes WHERE id=?", (quiz_id,)).fetchone()
+    editable_quiz = bool(source and not is_generated_quiz(**dict(source)))
     if len(rows) != len(questions) or not rows:
         raise StudyConflict("The quiz question set changed. Reload before studying.")
     if not isinstance(variants, dict):
@@ -187,6 +191,15 @@ def manifest(cur, quiz_id, questions, variants):
                 item["source_id"] = source["id"]
                 item["source_revision"] = question_revision(cur, row["id"])
         question = questions[index]
+        if (editable_quiz and question.get("type", "choice") == "choice"
+                and not row["is_generated_copy"] and not row["source_question_uid"]
+                and valid_question_uid(row["question_uid"]) and row["question_uid"] == row["canonical_question_uid"]
+                and not question.get("image_url") and not question.get("target")):
+            try:
+                if json.loads(row["media_json"] or "{}") == {}:
+                    item["study_editable_source"] = True
+            except (TypeError, ValueError):
+                pass
         if question.get("type", "choice") in {"choice", "matching"} and not (
             question.get("image_url") or question.get("target")
         ):
@@ -218,6 +231,20 @@ def manifest(cur, quiz_id, questions, variants):
     return result
 
 
+def inline_question_edit_allowed():
+    """The protected Desktop Local backend keeps its native action journal."""
+    return not os.environ.get("DLMS_DESKTOP_PROFILE")
+
+
+def continuation_descriptor(row):
+    """Separate live edit fencing from the original, immutable evidence identity."""
+    manifest = json.loads(row["manifest_json"])
+    continuation = manifest[0].get("study_continuation") if manifest else None
+    if continuation:
+        return continuation["revision"], continuation["fingerprint"]
+    return row["assessment_revision"], row["fingerprint"]
+
+
 def public_session(cur, row):
     if row is None:
         return None
@@ -225,10 +252,20 @@ def public_session(cur, row):
     result.pop("owner", None)
     # Evidence snapshots are for server-side projections, not the browser's
     # resume contract. Keep the public manifest shape unchanged.
+    private_manifest = json.loads(result.pop("manifest_json"))
+    snapshots = {
+        str(index): item["study_edit"]["question"] for index, item in enumerate(private_manifest) if "study_edit" in item
+    }
+    if snapshots:
+        result["edited_question_snapshots"] = snapshots
+        result["edited_study_carrier_fingerprint"] = private_manifest[0]["study_continuation"]["carrier_fingerprint"]
+    editable_positions = [i for i,item in enumerate(private_manifest) if item.get("study_editable_source") and "study_edit" not in item]
+    if editable_positions and inline_question_edit_allowed():
+        result["editable_question_positions"] = editable_positions
     result["manifest"] = [
         {key: value for key, value in item.items()
-         if key not in {"question_evidence_v1", "source_evidence_v1"}}
-        for item in json.loads(result.pop("manifest_json"))
+         if key not in {"question_evidence_v1", "source_evidence_v1", "study_edit", "study_continuation", "study_editable_source"}}
+        for item in private_manifest
     ]
     responses = cur.execute("SELECT * FROM study_responses WHERE session_id = ? ORDER BY sequence", (row["id"],)).fetchall()
     result["sequence"] = max((r["sequence"] for r in responses), default=0)
@@ -302,15 +339,22 @@ def recovery_choice(cur, quiz_id, *, registry, data_folder, quiz_folder, artifac
         eligible = cur.execute("""
             SELECT s.* FROM study_sessions s
             WHERE s.quiz_id=? AND s.completed_at IS NULL AND s.last_activity_at IS NOT NULL
-              AND s.assessment_revision=? AND s.fingerprint=?
+              AND (
+                 (json_extract(s.manifest_json,'$[0].study_continuation.revision') IS NULL
+                      AND s.assessment_revision=? AND s.fingerprint=?)
+                 OR (? AND json_extract(s.manifest_json,'$[0].study_continuation.revision')=?
+                      AND json_extract(s.manifest_json,'$[0].study_continuation.fingerprint')=?)
+              )
               AND (SELECT count(*) FROM study_responses WHERE session_id=s.id) =
                   (SELECT coalesce(max(sequence),0) FROM study_responses WHERE session_id=s.id)
             ORDER BY s.last_activity_at DESC,s.rowid DESC LIMIT 1
-        """, (quiz_id, revision, fingerprint)).fetchone()
+        """, (quiz_id, revision, fingerprint, inline_question_edit_allowed(), revision, fingerprint)).fetchone()
         if eligible is not None:
             return eligible, None, html
 
-    if relevant["assessment_revision"] != revision or relevant["fingerprint"] != fingerprint:
+    descriptor = (continuation_descriptor(relevant) if inline_question_edit_allowed()
+                  else (relevant["assessment_revision"], relevant["fingerprint"]))
+    if descriptor != (revision, fingerprint):
         return None, "older_revision", html
     count, maximum = cur.execute(
         "SELECT count(*),coalesce(max(sequence),0) FROM study_responses WHERE session_id=?",
@@ -337,7 +381,9 @@ def claim(conn, data, *, registry, data_folder, artifact_names):
     revision = assessment_revision(cur, quiz_id)
     row = cur.execute("SELECT * FROM study_sessions WHERE id = ?", (session_id,)).fetchone()
     if row:
-        if row["quiz_id"] != quiz_id or row["assessment_revision"] != revision or row["fingerprint"] != data.get("fingerprint"):
+        descriptor = (continuation_descriptor(row) if inline_question_edit_allowed()
+                      else (row["assessment_revision"], row["fingerprint"]))
+        if row["quiz_id"] != quiz_id or descriptor != (revision, data.get("fingerprint")):
             raise StudyConflict("This session uses an older assessment. Start a new review; its history is retained.")
         if data.get("serverRecovery") is True:
             if data.get("takeover") is not True or row["completed_at"] or not row["last_activity_at"]:
@@ -373,7 +419,9 @@ def owned(cur, data):
         raise StudyConflict("Data was reset or restored. Reload; this queued save is no longer valid.")
     if row["owner"] != data.get("owner"):
         raise StudyConflict("This session was taken over by another tab. Reload and explicitly resume to take it back.")
-    if row["assessment_revision"] != data.get("assessmentRevision") or row["assessment_revision"] != assessment_revision(cur, row["quiz_id"]):
+    current_revision = (continuation_descriptor(row)[0] if inline_question_edit_allowed()
+                        else row["assessment_revision"])
+    if row["assessment_revision"] != data.get("assessmentRevision") or current_revision != assessment_revision(cur, row["quiz_id"]):
         raise StudyConflict("The questions changed. Reload and start a new review; saved history is retained.")
     from .quiz_readiness import require_ready
     require_ready(cur, row["quiz_id"], encoding=data.get("answerEncoding"), check_encoding=True)
@@ -385,7 +433,7 @@ def save_response(conn, data, *, registry, data_folder, artifact_names, record_l
     cur = conn.cursor()
     session = owned(cur, data)
     # Check artifact as well as DB assessment, including media/hotspot geometry.
-    questions = artifact(cur, session["quiz_id"], session["fingerprint"], registry=registry, data_folder=data_folder, artifact_names=artifact_names)
+    questions = artifact(cur, session["quiz_id"], continuation_descriptor(session)[1], registry=registry, data_folder=data_folder, artifact_names=artifact_names)
     event_id = _learning_identifier(data.get("eventId"), "eventId")
     sequence = _learning_integer(data.get("sequence"), "sequence", minimum=1, maximum=1000000)
     ordinal = _learning_integer(data.get("questionOrdinal"), "questionOrdinal", minimum=1, maximum=len(questions))
@@ -409,6 +457,8 @@ def save_response(conn, data, *, registry, data_folder, artifact_names, record_l
     if cur.execute("SELECT 1 FROM study_responses WHERE session_id = ? AND sequence = ?", (session["id"], sequence)).fetchone():
         raise StudyConflict("This response sequence is already used. Reload to resume saved progress.")
     item = json.loads(session["manifest_json"])[ordinal - 1]
+    if "study_edit" in item:
+        raise StudyConflict("This historical answer is retained as saved. The corrected question is only for new reviews.")
     question = cur.execute("SELECT * FROM questions WHERE id = ?", (item["id"],)).fetchone()
     correct = None
     if kind == "response":
@@ -455,7 +505,7 @@ def finish(conn, data, **artifact_options):
     conn.execute("BEGIN IMMEDIATE")
     cur = conn.cursor()
     row = owned(cur, data)
-    artifact(cur, row["quiz_id"], row["fingerprint"], **artifact_options)
+    artifact(cur, row["quiz_id"], continuation_descriptor(row)[1], **artifact_options)
     session = public_session(cur, row)
     count = cur.execute("SELECT COUNT(*) FROM study_responses WHERE session_id = ?", (row["id"],)).fetchone()[0]
     if data.get("sequence") != session["sequence"] or count != session["sequence"]:
@@ -488,10 +538,14 @@ def regular_continuity(cur, registry, *, data_folder, quiz_folder, artifact_name
                 url = "/quizzes/" + quote(html, safe="")
         except (OSError, ValueError):
             pass
-    unchanged = row["assessment_revision"] == assessment_revision(cur, row["quiz_id"])
+    # An active corrected review may resume its historical cards. Finished
+    # history remains older than the newly corrected source.
+    revision, fingerprint = ((row["assessment_revision"], row["fingerprint"])
+                             if row["completed_at"] or not inline_question_edit_allowed() else continuation_descriptor(row))
+    unchanged = revision == assessment_revision(cur, row["quiz_id"])
     if available and unchanged:
         try:
-            artifact(cur, row["quiz_id"], row["fingerprint"], registry=registry, data_folder=data_folder, artifact_names=artifact_names)
+            artifact(cur, row["quiz_id"], fingerprint, registry=registry, data_folder=data_folder, artifact_names=artifact_names)
         except StudyConflict:
             unchanged = False
     # Factual display must not let a legacy completion marker conceal gaps.

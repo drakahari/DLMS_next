@@ -303,7 +303,7 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     return path
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.3.8"
+APP_VERSION = "3.3.9"
 APP_DATA_DIR = get_app_data_dir(APP_NAME)
 # Before secret/config/bootstrap/recovery writes; released once startup settles.
 _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
@@ -3850,7 +3850,7 @@ def _remove_new_quiz_logo(filename, original_registry):
 
 @_profile_guard
 def _finish_quiz_mutation(
-    conn, quiz_id, registry_updates=None, new_logo_filename=None
+    conn, quiz_id, registry_updates=None, new_logo_filename=None, *, before_promotion=None
 ):
     return _quiz_mutation_service.finish_quiz_mutation(
         conn,
@@ -3867,6 +3867,7 @@ def _finish_quiz_mutation(
         restore_artifacts=_restore_quiz_mutation_artifacts,
         remove_new_logo=_remove_new_quiz_logo,
         remove_tree=shutil.rmtree,
+        before_promotion=before_promotion,
     )
 
 
@@ -6471,6 +6472,7 @@ app.register_blueprint(create_study_blueprint(StudyRouteDependencies(
     get_db=lambda: get_db(), artifact_options=_study_artifact_options, quiz_folder=lambda: QUIZ_FOLDER,
     run_delete=lambda: _run_reset_with_backup("study-history", lambda: _restore_service.delete_study_history_core(DB_PATH)),
     operation_error=lambda exc, operation: _destructive_operation_error(exc, operation),
+    publish_question_edit=lambda conn, qid, hook: _finish_quiz_mutation(conn, qid, before_promotion=hook),
 )))
 
 

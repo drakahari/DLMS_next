@@ -8,6 +8,7 @@ from flask import Blueprint, jsonify, render_template, request, abort, url_for
 from dlms.persistence import exam_workspace
 from dlms.services import study_sessions as study
 from dlms.services import study_history as history_view
+from dlms.services import study_question_edit
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,7 @@ class StudyRouteDependencies:
     quiz_folder: Callable
     run_delete: Callable
     operation_error: Callable
+    publish_question_edit: Callable
 
 
 def create_study_blueprint(dependencies):
@@ -84,13 +86,29 @@ def create_study_blueprint(dependencies):
     def position():
         def save(conn, data):
             conn.execute("BEGIN IMMEDIATE")
-            row = study.owned(conn.cursor(), data)
+            cur = conn.cursor()
+            row = study.owned(cur, data)
+            expected_revision, expected_fingerprint = study.continuation_descriptor(row)
+            if (expected_revision, expected_fingerprint) != (row["assessment_revision"], row["fingerprint"]):
+                # A fenced review must not update even navigation against an
+                # externally replaced artifact that left its DB rows unchanged.
+                study.artifact(cur, row["quiz_id"], expected_fingerprint, **artifact_options())
             value = study._learning_integer(data.get("position"), "position", minimum=0, maximum=len(study.json.loads(row["manifest_json"])) - 1)
             if not row["completed_at"]:
                 conn.execute("UPDATE study_sessions SET position = ? WHERE id = ?", (value, row["id"]))
             conn.commit()
             return {"ok": True}
         return write(save)
+
+    @bp.post("/api/study/question-edit")
+    def question_edit():
+        # Do not route around native Desktop Local acknowledged-action recovery.
+        if not study.inline_question_edit_allowed():
+            return jsonify(error="In-place Study editing is available in a browser or Desktop Server mode only."), 409
+        if request.content_length is not None and request.content_length > 2 * 1024 * 1024:
+            return jsonify(error="The correction is too large."), 400
+        return write(lambda conn, data: study_question_edit.edit(
+            conn, data, publish=dependencies.publish_question_edit, **artifact_options()))
 
     @bp.get("/study-history")
     def history():

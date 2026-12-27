@@ -84,12 +84,12 @@
             </div>
             <div class="dashboard-stat-card anki-summary-card anki-missed-summary-card" role="group" aria-labelledby="ankiMissedSummaryTitle" aria-describedby="ankiMissedOverlapNote">
                 <p class="anki-summary-primary anki-missed-summary-total" id="ankiMissedSummaryTitle">
-                    <span>Questions ever missed</span>
+                    <span>Current missed-question cards</span>
                     <strong>{{ total_missed_cards }}</strong>
                 </p>
                 <ul class="anki-missed-summary-metrics" aria-label="Missed-question details">
-                    <li><strong>{{ missed_summary.currently_weak }}</strong> <span>not yet revisited</span></li>
-                    <li><strong>{{ missed_summary.recovered }}</strong> <span>revisited later</span></li>
+                    <li><strong>{{ missed_summary.currently_weak }}</strong> <span>recovery not verified</span></li>
+                    <li><strong>{{ missed_summary.recovered }}</strong> <span>verified recovered later</span></li>
                     <li><strong>{{ missed_summary.repeated }}</strong> <span>missed more than once</span></li>
                 </ul>
                 <small class="anki-missed-summary-note" id="ankiMissedOverlapNote">Repeat count overlaps revisit status.</small>
@@ -111,7 +111,7 @@
                     <div>
                         <span class="anki-source-kicker">EXISTING QUIZ</span>
                         <h2>Quiz → Anki</h2>
-                        <p>Create one card per quiz question with all choices on the front and the correct answer on the back.</p>
+                        <p>Create one card per quiz question with all choices on the front and the correct answer on the back. Generated copies marked “As saved” may differ from the current source.</p>
                     </div>
                 </div>
 
@@ -124,7 +124,7 @@
                             <option value="">Choose a quiz...</option>
                             {% for quiz in quizzes %}
                             <option value="{{ quiz.id }}" {% if selected_quiz_id|string == quiz.id|string %}selected{% endif %}>
-                                {{ quiz.title }} ({{ quiz.question_count }})
+                                {{ quiz.title }} ({{ quiz.question_count }}){% if quiz.saved_copy %} · As saved{% endif %}
                             </option>
                             {% endfor %}
                         </select>
@@ -139,7 +139,7 @@
                             <option value="">Choose a quiz...</option>
                             {% for quiz in quizzes %}
                             <option value="{{ quiz.id }}" {% if selected_quiz_id|string == quiz.id|string %}selected{% endif %}>
-                                {{ quiz.title }}
+                                {{ quiz.title }}{% if quiz.saved_copy %} · As saved{% endif %}
                             </option>
                             {% endfor %}
                         </select>
@@ -157,10 +157,13 @@
                     <div>
                         <span class="anki-source-kicker">PERFORMANCE DATA</span>
                         <h2>Missed Questions → Anki</h2>
-                        <p>Build a focused deck from questions DLMS has recorded as missed across your attempt history.</p>
+                        <p>Practice the current versions of verified missed questions. Original answers remain in Exam History.</p>
                     </div>
                 </div>
 
+                {% if missed_summary.skipped_misses %}
+                <p>{{ missed_summary.skipped_misses }} recorded miss{% if missed_summary.skipped_misses != 1 %}es{% endif %} across all quizzes left out: DLMS could not confirm a current, gradable question. Use Exam History to export original cards as taken.</p>
+                {% endif %}
                 <form method="GET" action="/anki" class="anki-source-form" id="missedAnkiForm">
                     <input type="hidden" name="source" value="missed">
 
@@ -187,7 +190,7 @@
                         <span>Focus</span>
                         <select name="missed_status">
                             <option value="all" {% if selected_missed_status == "all" %}selected{% endif %}>All Missed Questions</option>
-                            <option value="currently_weak" {% if selected_missed_status == "currently_weak" %}selected{% endif %}>Currently Weak</option>
+                            <option value="currently_weak" {% if selected_missed_status == "currently_weak" %}selected{% endif %}>Recovery Not Verified</option>
                             <option value="repeated" {% if selected_missed_status == "repeated" %}selected{% endif %}>Repeatedly Missed</option>
                             <option value="recovered" {% if selected_missed_status == "recovered" %}selected{% endif %}>Recovered Later</option>
                             <option value="once" {% if selected_missed_status == "once" %}selected{% endif %}>Missed Once</option>

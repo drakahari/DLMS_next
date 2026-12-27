@@ -173,9 +173,10 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         templates = sorted(TEMPLATE_ROOT.rglob("*.html"))
         # Includes the issuer-neutral certification tracking, matches, progress and relationship partials.
         # Both PDF review screens share the interpretation switch.
-        self.assertEqual(92, len(templates))
+        self.assertEqual(93, len(templates))
         for fragment in ("certifications/_training_edit_impact.html",
-                         "settings/_publication-recovery-attention.html"):
+                         "settings/_publication-recovery-attention.html",
+                         "quiz/_generated-answer-notice.html"):
             self.assertIn(TEMPLATE_ROOT / fragment, templates)
         switch = "pdf_import/_review-interpretation.html"
         self.assertIn(TEMPLATE_ROOT / switch, templates)

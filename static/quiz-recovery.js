@@ -626,6 +626,36 @@
       }
     }
 
+    function buildSnapshot(snapshot, now, nextRevision, creationTime) {
+      return {
+        schemaVersion: SCHEMA_VERSION,
+        runtimeVersion: RUNTIME_VERSION,
+        quiz: {
+          id: context.quizId,
+          file: context.quizFile,
+          fingerprint: context.fingerprint,
+          examMinutes: context.examMinutes,
+        },
+        session: {
+          id: snapshot.recoverySessionId,
+          mode: snapshot.mode,
+          phase: snapshot.phase,
+          ownerToken,
+          revision: nextRevision,
+          createdAt: creationTime,
+          updatedAt: now,
+          expiresAt: now + EXPIRY_MS,
+        },
+        view: snapshot.view,
+        answers: snapshot.answers,
+        matchingVariants: snapshot.matchingVariants,
+        timer: snapshot.timer,
+        learningSessionId: snapshot.learningSessionId,
+        unacknowledgedStudyEvents: snapshot.unacknowledgedStudyEvents,
+        pendingAttempt: snapshot.pendingAttempt,
+      };
+    }
+
     // Reread the saved record before writing so a stale tab cannot silently claim another session.
     function writeSnapshot({allowTakeover = false, preserveExisting = false} = {}) {
       if (!owned) return false;
@@ -676,33 +706,7 @@
       const snapshot = options.capture();
       const now = Date.now();
       revision = Math.max(revision, Number(current?.session?.revision) || 0) + 1;
-      const record = {
-        schemaVersion: SCHEMA_VERSION,
-        runtimeVersion: RUNTIME_VERSION,
-        quiz: {
-          id: context.quizId,
-          file: context.quizFile,
-          fingerprint: context.fingerprint,
-          examMinutes: context.examMinutes,
-        },
-        session: {
-          id: snapshot.recoverySessionId,
-          mode: snapshot.mode,
-          phase: snapshot.phase,
-          ownerToken,
-          revision,
-          createdAt,
-          updatedAt: now,
-          expiresAt: now + EXPIRY_MS,
-        },
-        view: snapshot.view,
-        answers: snapshot.answers,
-        matchingVariants: snapshot.matchingVariants,
-        timer: snapshot.timer,
-        learningSessionId: snapshot.learningSessionId,
-        unacknowledgedStudyEvents: snapshot.unacknowledgedStudyEvents,
-        pendingAttempt: snapshot.pendingAttempt,
-      };
+      const record = buildSnapshot(snapshot, now, revision, createdAt);
       if (!validateRecord(record, context, now)) {
         console.warn("Quiz recovery refused an invalid runtime snapshot.");
         return false;
@@ -720,6 +724,60 @@
         storageWarning();
         return false;
       }
+    }
+
+    // A Study edit may advance the source file without changing what the owner
+    // already studied. Replace only that exact, fully acknowledged checkpoint
+    // after an explicit server resume. Never discard a pending request.
+    function editedStudyCheckpoint(learningSessionId, fingerprint) {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw || storageBytes(raw) > MAX_RECORD_BYTES) return null;
+        const record = JSON.parse(raw);
+        if (!isOlderQuizRecord(record) || record.session.mode !== "Study"
+            || record.session.phase !== "active" || record.learningSessionId !== learningSessionId
+            || record.quiz.fingerprint !== fingerprint || record.quiz.file !== context.quizFile
+            || record.quiz.examMinutes !== context.examMinutes
+            || record.unacknowledgedStudyEvents.length !== 0
+            || !record.view.ankiQuestionIndexes.every(value => finiteInteger(value, 0, context.descriptors.length - 1))
+            || new Set(record.view.ankiQuestionIndexes).size !== record.view.ankiQuestionIndexes.length
+            || !["drag", "select"].includes(record.view.matchingInteractionMode)) return null;
+        return raw;
+      } catch (_error) {
+        return null;
+      }
+    }
+
+    function replaceEditedStudyCheckpoint(learningSessionId, fingerprint, expected) {
+      if (!expected || editedStudyCheckpoint(learningSessionId, fingerprint) !== expected) return null;
+      const previous = JSON.parse(expected);
+      const {ankiQuestionIndexes, matchingInteractionMode} = previous.view;
+      const view = {ankiQuestionIndexes, matchingInteractionMode};
+      const snap = options.capture();
+      if (snap.mode !== "Study" || snap.learningSessionId !== learningSessionId
+          || snap.unacknowledgedStudyEvents.length) return null;
+      // Answers and position come from the server; preserve the checked
+      // browser-only view settings. Never remove the earlier checkpoint first.
+      const now = Date.now();
+      const nextRevision = previous.session.revision + 1;
+      const record = buildSnapshot({...snap, view: {...snap.view, ...view}}, now,
+        nextRevision, previous.session.createdAt);
+      if (!validateRecord(record, context, now)) return null;
+      const raw = JSON.stringify(record);
+      if (storageBytes(raw) > MAX_RECORD_BYTES) return null;
+      try {
+        if (localStorage.getItem(storageKey) !== expected) return null;
+        localStorage.setItem(storageKey, raw);
+      } catch (_error) {
+        storageWarning();
+        return null;
+      }
+      owned = true;
+      revision = nextRevision;
+      createdAt = previous.session.createdAt;
+      savedRecord = record;
+      hidePanel();
+      return view;
     }
 
     function claimNew({preserveExisting = false} = {}) {
@@ -943,6 +1001,8 @@
     return {
       initialize,
       claimNew,
+      editedStudyCheckpoint,
+      replaceEditedStudyCheckpoint,
       showModeStartConflict,
       checkpoint: writeSnapshot,
       complete,
