@@ -22,13 +22,14 @@
 </section>
 <section class="settings-form-section"><div class="settings-section-heading"><div class="settings-section-icon icon-green" aria-hidden="true"><svg class="dlms-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#download"></use></svg></div><div><h2>Portable Backup</h2><p>Create one ZIP snapshot containing your persistent DLMS data.</p></div></div>
 <div class="settings-image-guidance"><strong>Included:</strong> quizzes and runtime JSON, database/history, settings, Study/Content Packs, quiz assets, PDF &amp; Image Import source banks, PDF and image-builder drafts, Law Study content, backgrounds, and persistent logos.<br><strong>Excluded:</strong> temporary uploads, Content Pack staging files, temporary logo previews, older backup archives, and unfinished External AI and OCR Matching reviews. This exclusion applies to portable and safety backup ZIPs. To keep an External AI review, use Download Draft JSON in Review &amp; Repair.</div>
+<p class="settings-image-guidance"><strong>This ZIP is not encrypted.</strong> It can contain private study material, history, and other files in the DLMS data folder. Keep it private. DLMS also keeps a copy on the computer running DLMS. If you are connected to a server, that copy stays on the server, not on the device you use to download it.</p>
 <form method="POST" action="/settings/backup/create"><div class="settings-form-actions"><button type="submit" class="settings-primary-button">⇩ Create &amp; Download Backup</button></div></form>
 <section class="backup-inventory" aria-labelledby="backupInventoryHeading">
-<h3 id="backupInventoryHeading">Recent safety backups kept on this device</h3>
+<h3 id="backupInventoryHeading">Recent backups kept where DLMS runs</h3>
 {% if recent_backups %}
 <div class="backup-inventory-table-wrap">
 <table class="backup-inventory-table">
-<caption>Up to five newest backup ZIP files stored in the DLMS data folder.</caption>
+<caption>Up to five newest ZIPs in the DLMS data folder, including manual exports and automatic safety backups.</caption>
 <thead><tr><th scope="col">Backup</th><th scope="col" class="backup-size-column">Size</th><th scope="col">Created</th></tr></thead>
 <tbody>{% for item in recent_backups %}<tr>
 <th scope="row"><span class="backup-mobile-label" aria-hidden="true">Backup</span><strong class="backup-display-label">{{ item.label }}</strong><span class="backup-full-name" title="{{ item.name }}">{{ item.name }}</span></th>
@@ -37,7 +38,7 @@
 </tr>{% endfor %}</tbody>
 </table>
 </div>
-{% else %}<p class="backup-inventory-empty">No safety backups are currently stored in the DLMS data folder.</p>{% endif %}
+{% else %}<p class="backup-inventory-empty">No backups are currently stored in the DLMS data folder.</p>{% endif %}
 </section>
 </section>
 

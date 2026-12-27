@@ -29,6 +29,7 @@ else:
 
 from flask import Flask, send_from_directory, send_file, request, redirect, render_template, jsonify, Response, flash, url_for, has_request_context, g
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
+from contextlib import closing
 import os, re, json, time, sqlite3, sys, shutil, signal, threading, csv, io, random, secrets, zipfile, tempfile, html, warnings, unicodedata, ipaddress, copy
 from datetime import datetime
 from pathlib import Path
@@ -302,7 +303,7 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     return path
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.3.6"
+APP_VERSION = "3.3.7"
 APP_DATA_DIR = get_app_data_dir(APP_NAME)
 # Before secret/config/bootstrap/recovery writes; released once startup settles.
 _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
@@ -559,7 +560,7 @@ def coordinate_profile_snapshot():
         "maintenance.reset_quiz_library", "maintenance.reset_learning_intelligence",
         "maintenance.reset_source_content", "maintenance.reset_app_settings",
         "maintenance.reset_all_data", "maintenance.remove_all_dlms_data",
-        "maintenance.wipe_database", "study.delete_history",
+        "maintenance.wipe_database", "study.delete_history", "history.clear_db_history",
     }
     if os.environ.get("DLMS_DESKTOP_PROFILE") and request.endpoint in {
         "quiz.confirm_portable_quiz_bundle", "quiz.cancel_portable_quiz_bundle",
@@ -1959,7 +1960,7 @@ def _migrate_schema_to_v3(conn):
     )
 
 
-DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: _database.study_schema.migrate, 5: _database.exam_plan_schema.migrate, 6: _database.review_mark_schema.migrate, 7: _database.certification_schema.migrate, 8: _database.certification_schema.migrate_periods, 9: _database.certification_schema.migrate_minutes, 10: _database.certification_schema.migrate_deadlines, 11: _database.choice_schema.migrate, 12: _database.study_mistake_schema.migrate}
+DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: _database.study_schema.migrate, 5: _database.exam_plan_schema.migrate, 6: _database.review_mark_schema.migrate, 7: _database.certification_schema.migrate, 8: _database.certification_schema.migrate_periods, 9: _database.certification_schema.migrate_minutes, 10: _database.certification_schema.migrate_deadlines, 11: _database.choice_schema.migrate, 12: _database.study_mistake_schema.migrate, 13: _database.exam_workspace.migrate}
 
 
 def _read_database_schema_version(conn, tables):
@@ -2276,7 +2277,7 @@ def _regenerate_staged_quiz_html(staged_data_root, database_path):
     )
 
 
-def _prepare_staged_restore_database(staged_data_root):
+def _prepare_staged_restore_database(staged_data_root, *, replace_exam_workspace=True):
     return _restore_service.prepare_staged_restore_database(
         staged_data_root,
         staged_database_path=_staged_restore_database_path,
@@ -2286,6 +2287,7 @@ def _prepare_staged_restore_database(staged_data_root):
         unsupported_schema_error=UnsupportedDatabaseSchemaVersionError,
         future_schema_error=RestoreFutureSchemaError,
         future_schema_public_error=RESTORE_FUTURE_SCHEMA_PUBLIC_ERROR,
+        replace_exam_workspace=replace_exam_workspace,
         print_message=print,
     )
 
@@ -2588,7 +2590,7 @@ def _rollback_restore_operation(journal_path, journal, paths):
         validate_backup=_validate_dlms_backup,
         extract_backup=_extract_validated_backup,
         validate_semantics=_validate_staged_backup_semantics,
-        prepare_database=_prepare_staged_restore_database,
+        prepare_database=lambda root: _prepare_staged_restore_database(root, replace_exam_workspace=False),
         safe_target=_restore_operation_target,
         app_data_dir=APP_DATA_DIR,
         apply_data=_apply_restored_data,
@@ -4072,12 +4074,18 @@ def _reset_app_settings_core():
     )
 
 
+def _initialize_cleared_workspace():
+    ensure_db_initialized()
+    with closing(get_db()) as conn, conn:
+        _database.exam_workspace.replace(conn)
+
+
 def _full_data_reset_core():
     return _restore_service.full_data_reset_core(
         app_data_dir=APP_DATA_DIR,
         data_root_marker=DLMS_DATA_ROOT_MARKER,
         ensure_runtime_dirs=_ensure_runtime_data_dirs,
-        ensure_db_initialized=ensure_db_initialized,
+        ensure_db_initialized=_initialize_cleared_workspace,
         save_registry=save_registry,
         load_portal_config=load_portal_config,
     )
@@ -5002,11 +5010,14 @@ def _complete_staged_restore(token):
 
 
 def _send_settings_backup_file(path):
-    return send_from_directory(
+    response = send_from_directory(
         BACKUP_FOLDER,
         os.path.basename(path),
         as_attachment=True,
     )
+    # Backup ZIPs contain the private profile, even when downloaded from a server.
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _discard_restore_stage(stage_dir):
@@ -5777,14 +5788,13 @@ def _missed_rows_for_attempt(cur, attempt_row):
 
 
 def _clear_persistent_history():
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("PRAGMA foreign_keys = ON")
-    cur.execute("DELETE FROM attempt_answers")
-    cur.execute("DELETE FROM missed_questions")
-    cur.execute("DELETE FROM attempts")
-    conn.commit()
-    conn.close()
+    with closing(get_db()) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM attempt_answers")
+        conn.execute("DELETE FROM missed_questions")
+        conn.execute("DELETE FROM attempts")
+        _database.exam_workspace.replace(conn)
 
 
 
@@ -6164,11 +6174,12 @@ def dbg(*msg):
     PARSE_LOG.append(text)
 
 
-def parse_questions(source):
+def parse_questions(source, *, issues=None):
     return _quiz_text_parser.parse_questions(
         source,
         parse_log=PARSE_LOG,
         debug_log=dbg,
+        issues=issues,
     )
 
 
@@ -6539,6 +6550,7 @@ app.register_blueprint(create_learning_blueprint(LearningRouteDependencies(
         data,
         validate_attempt_payload=_validate_attempt_payload,
         attempt_retry_matches_existing=_attempt_retry_matches_existing,
+        enforce_exam_workspace=True,
         verify_exam_artifact=lambda quiz_id, fingerprint: _generated_practice_lifecycle._verify_artifact(
             _quiz_registry_entry(load_registry(), quiz_id), quiz_id, fingerprint,
             data_folder=DATA_FOLDER, quiz_artifact_names=_quiz_artifact_names,
@@ -7057,7 +7069,7 @@ app.register_blueprint(create_quiz_blueprint(
         save_preview_logo=lambda *args, **kwargs: save_preview_logo(*args, **kwargs),
         get_confidence_setting=lambda: get_confidence_setting(),
         analyze_confidence=lambda text: analyze_confidence(text),
-        parse_questions=lambda source: parse_questions(source),
+        parse_questions=lambda source, **kwargs: parse_questions(source, **kwargs),
     ),
     QuizBundleDependencies(
         app_version=lambda: APP_VERSION,

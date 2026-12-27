@@ -3,6 +3,7 @@
 Unknown requirements stay unknown. Numeric totals describe saved allocations, not
 eligibility verification. Dates here are calendar dates, never UTC timestamps.
 """
+from collections import Counter
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -68,7 +69,12 @@ def _remaining(required, recorded):
     return float(max(Decimal(0), Decimal(str(required))-Decimal(str(recorded))))
 
 
-def progress(cycle, *, include_unclassified=False):
+def _category_key(name):
+    # Compare labels without case or spacing differences; never rewrite saved labels.
+    return ' '.join(name.split()).casefold() if isinstance(name, str) else ''
+
+
+def progress(cycle):
     """One activity per cycle is enforced in storage. Never count reuse as hours."""
     data = cycle['data']; rules = data.get('tracking', {})
     known = rules.get('requirement_known', bool(data['required']))
@@ -79,15 +85,25 @@ def progress(cycle, *, include_unclassified=False):
         return row['data'].get('reporting_date') or row['training']['data']['completed']
     included = [a for a in allocations if not bounded or start <= reporting_day(a) <= end]
     excluded = [a for a in allocations if a not in included]
+    category_rules = rules.get('categories', [])
+    rule_keys = Counter(_category_key(rule['name']) for rule in category_rules)
+    # A blank or a key shared by several rules cannot identify an issuer category.
+    resolved = {key for key, count in rule_keys.items() if key and count == 1}
+
+    def classify(row):
+        key = _category_key(row['data'].get('category'))
+        return key if key in resolved else None
+
+    categorized = [(row, classify(row)) for row in included]
     categories = []
-    for rule in rules.get('categories', []):
-        accepted = _sum(a['data']['accepted'] for a in included if a['data'].get('category') == rule['name'])
+    for rule in category_rules:
+        key = _category_key(rule['name'])
+        accepted = _sum(row['data']['accepted'] for row, assigned in categorized if assigned == key)
         cap = rule['cap']
         categories.append({**rule, 'accepted': accepted, 'over_cap': _remaining(accepted, cap) if cap is not None else 0,
                            'remaining': _remaining(rule['minimum'], accepted) if rule['minimum'] is not None else None})
-    names={c['name'] for c in categories}
-    unclassified=[a for a in included if names and a['data'].get('category') not in names]
-    accepted = _sum(a['data']['accepted'] for a in included if include_unclassified or a not in unclassified)
+    unclassified = [row for row, key in categorized if categories and key is None]
+    accepted = _sum(row['data']['accepted'] for row, key in categorized if not categories or key is not None)
     capped = _remaining(accepted, _sum(c['over_cap'] for c in categories))
     annual = []
     basis = rules.get('year_basis', 'unknown')
@@ -117,15 +133,14 @@ def progress(cycle, *, include_unclassified=False):
             # for prorating a mandatory minimum or optional target for part of a year.
             partial = (begin != full_start or finish != full_end or year < 1
                        or (next_start is None and (anchor.month, anchor.day) != (1, 1)))
-            year_rows = [a for a in included if begin_text <= reporting_day(a) <= finish_text]
-            recorded = _sum(a['data']['accepted'] for a in year_rows)
-            unmatched = _sum(a['data']['accepted'] for a in year_rows
-                             if names and a['data'].get('category') not in names)
+            year_rows = [(row, key) for row, key in categorized if begin_text <= reporting_day(row) <= finish_text]
+            recorded = _sum(row['data']['accepted'] for row, _ in year_rows)
+            unmatched = _sum(row['data']['accepted'] for row, key in year_rows if categories and key is None)
             counted = []
             shared_cap = False
             for category in categories:
-                year_credit = _sum(a['data']['accepted'] for a in year_rows
-                                   if a['data'].get('category') == category['name'])
+                key = _category_key(category['name'])
+                year_credit = _sum(row['data']['accepted'] for row, assigned in year_rows if assigned == key)
                 cap = category['cap']
                 # The cap belongs to the whole period. If a binding cap has
                 # positive credit in several years, don't assign its reduction
@@ -133,7 +148,7 @@ def progress(cycle, *, include_unclassified=False):
                 if category['over_cap'] and cap and 0 < year_credit < category['accepted']:
                     shared_cap = True
                 counted.append(year_credit if cap is None else min(year_credit, cap))
-            applicable = None if shared_cap else (_sum(counted) if names else recorded)
+            applicable = None if shared_cap else (_sum(counted) if categories else recorded)
             remaining = (
                 _remaining(rules['annual_amount'], applicable)
                 if rules.get('annual_kind') in ('minimum', 'pacing') and rules.get('annual_amount', 0)
@@ -174,7 +189,8 @@ def planning_progress(cycle):
         value = contribution(row)
         if value is None:unknown += 1
         row['data']['accepted'] = value or 0
-    result = progress(estimate, include_unclassified=True)
+    result = progress(estimate)
+    result['unclassified_amount'] = _sum(row['data']['accepted'] for row in result['unclassified'])
     result['unknown'] = unknown
     result['today'] = date.today().isoformat()
     return result

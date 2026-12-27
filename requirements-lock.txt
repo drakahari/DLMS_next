@@ -1,4 +1,4 @@
-# Reproducible DLMS 3.3.5 runtime environment.
+# Reproducible DLMS 3.3.7 runtime environment.
 #
 # Candidate pins still require dependency review and qualification
 # on Python 3.14.7 before distribution. Update intentionally: install the

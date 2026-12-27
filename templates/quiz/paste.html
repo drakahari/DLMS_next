@@ -64,7 +64,7 @@
             <div>
                 <div class="build-eyebrow">PASTE QUESTIONS</div>
                 <h1>Create from Pasted Text</h1>
-                {% set sample = request.args.get("sample") == "1" %}
+                {% set sample = not retry and request.args.get("sample") == "1" %}
                 {% if sample %}
                 <p>The sample is ready to edit. Choose <strong>Preview &amp; Continue</strong> to review the text. Only <strong>Yes, Build My Quiz</strong> saves it to your Quiz Library.</p>
                 {% else %}
@@ -73,7 +73,23 @@
             </div>
         </header>
 
+        {% if retry %}
+        <section class="dashboard-panel build-section" tabindex="-1" autofocus aria-labelledby="pasteRetryHeading">
+            <h2 id="pasteRetryHeading">Quiz Import Needs Corrections</h2>
+            <p id="pasteRetryDetails"><strong>No quiz was saved.</strong>
+                {% if issue_count %}{{ accepted_count }} recognized; {{ issue_count }} need correction.{% else %}No valid questions were found.{% endif %}
+                Edit your retained text below, then preview and try again.</p>
+            {% if parse_issues %}<ul>
+                {% for issue in parse_issues %}
+                <li><strong>{% if issue.number is not none %}Question {{ issue.number }} (block {{ issue.block }}){% else %}Block {{ issue.block }}{% endif %}:</strong> {{ issue.reasons | join(' ') }}</li>
+                {% endfor %}
+            </ul>{% endif %}
+            {% if issue_count > parse_issues|length %}<p>Showing the first {{ parse_issues|length }} affected blocks.</p>{% endif %}
+        </section>
+        {% endif %}
         <form class="build-workspace" action="/preview_paste" method="POST" enctype="multipart/form-data">
+            {% if retry and retry.logo %}<input type="hidden" name="temp_logo_name" value="{{ retry.logo }}">{% endif %}
+            {% if retry and retry.options.auto_cleanup %}<input type="hidden" name="auto_cleanup" value="1">{% endif %}
             <section class="dashboard-panel build-section">
                 <div class="build-section-heading">
                     <div class="build-step-number">1</div>
@@ -81,16 +97,16 @@
                 </div>
                 <label class="build-field">
                     <span>Quiz Display Title</span>
-                    <input type="text" name="quiz_title"{% if sample %} value="Sample Quiz"{% endif %} placeholder="Example: Linux+ Practice Set" required>
+                    <input type="text" name="quiz_title"{% if retry %} value="{{ retry.title }}"{% elif sample %} value="Sample Quiz"{% endif %} placeholder="Example: Linux+ Practice Set" required>
                 </label>
                 <label class="build-field">
                     <span>Exam Mode Timer <em>Optional</em></span>
-                    <input type="number" name="exam_minutes" min="1" max="1440" value="90" inputmode="numeric">
+                    <input type="number" name="exam_minutes" min="1" max="1440" value="{{ retry.exam_minutes if retry else 90 }}" inputmode="numeric">
                     <small>Minutes available in Exam Mode. Leave blank or use 90 for the standard DLMS timer.</small>
                 </label>
                 <label class="build-field">
                     <span>Questions + Answers</span>
-                    <textarea class="build-source-textarea" name="quiz_text" required placeholder="Paste your formatted questions here...">{% if sample %}{% include "quiz/sample_quiz.txt" %}{% endif %}</textarea>
+                    <textarea class="build-source-textarea" name="quiz_text" required{% if retry %} aria-describedby="pasteRetryDetails"{% endif %} placeholder="Paste your formatted questions here...">{% if retry %}{{ "\n" }}{{ retry.source }}{% elif sample %}{% include "quiz/sample_quiz.txt" %}{% endif %}</textarea>
                 </label>
                 <div class="build-format-note">
                     <strong>Required answer format</strong>
@@ -107,7 +123,7 @@
                     <span>Remove Unwanted Lines <em>Optional</em></span>
                     <textarea name="strip_text" class="build-small-textarea" placeholder="Topic
 Exam Version
-Practice Only"></textarea>
+Practice Only">{% if retry %}{{ "\n" }}{{ retry.options.strip_text }}{% endif %}</textarea>
                     <small>One value per line, case-insensitive. Any matching line will be removed.</small>
                 </label>
 
@@ -123,14 +139,14 @@ Practice Only"></textarea>
                     <label class="build-field">
                         <span>Manual Rules <em>Optional</em></span>
                         <textarea name="replace_rules" class="build-small-textarea" placeholder="^\d+\.\s* => 
-Question\s*#\d+ => "></textarea>
+Question\s*#\d+ => ">{% if retry %}{{ "\n" }}{{ retry.options.replace_rules }}{% endif %}</textarea>
                         <small>Format: REGEX =&gt; REPLACEMENT. Rules run before parsing.</small>
                     </label>
                     {% endif %}
                     <div class="build-preset-list">
-                        <label><input type="checkbox" name="preset_number_prefix" value="1"><span><strong>Remove numbered prefixes</strong><small>Advanced: removes prefixes such as 1. Keep question numbering; removing it can merge questions.</small></span></label>
-                        <label><input type="checkbox" name="preset_pdf_spacing" value="1"><span><strong>Fix PDF / Microsoft wrapping</strong><small>Attempts to repair broken line wrapping and hyphenation.</small></span></label>
-                        <label><input type="checkbox" name="preset_headers" value="1"><span><strong>Remove page headers / footers</strong><small>Attempts to strip repeating header and footer text.</small></span></label>
+                        <label><input type="checkbox" name="preset_number_prefix" value="1"{% if retry and retry.options.preset_number_prefix %} checked{% endif %}><span><strong>Remove numbered prefixes</strong><small>Advanced: removes prefixes such as 1. Keep question numbering; removing it can merge questions.</small></span></label>
+                        <label><input type="checkbox" name="preset_pdf_spacing" value="1"{% if retry and retry.options.preset_pdf_spacing %} checked{% endif %}><span><strong>Fix PDF / Microsoft wrapping</strong><small>Attempts to repair broken line wrapping and hyphenation.</small></span></label>
+                        <label><input type="checkbox" name="preset_headers" value="1"{% if retry and retry.options.preset_headers %} checked{% endif %}><span><strong>Remove page headers / footers</strong><small>Attempts to strip repeating header and footer text.</small></span></label>
                     </div>
                 </div>
             </section>

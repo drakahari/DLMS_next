@@ -44,9 +44,16 @@ def test_readonly_certification_validator_closes_connection(tmp_path,monkeypatch
 def test_stage_transaction_commits_or_rolls_back_and_closes(tmp_path,monkeypatch,refuse):
     from desktop.frozen_runtime import source_import_path
     source_import_path()
+    from dlms.persistence import exam_workspace
     from dlms.services import restore
     database=tmp_path/"results.db"
-    connection=sqlite3.connect(database);connection.execute("CREATE TABLE synthetic(value TEXT)");connection.close()
+    connection=sqlite3.connect(database)
+    try:
+        connection.execute("CREATE TABLE synthetic(value TEXT)")
+        exam_workspace.migrate(connection)
+        original_workspace=exam_workspace.state(connection)
+        connection.commit()
+    finally:connection.close()
     opened=[]
     class Tracked(sqlite3.Connection):
         closed=False
@@ -72,6 +79,10 @@ def test_stage_transaction_commits_or_rolls_back_and_closes(tmp_path,monkeypatch
     else:restore.prepare_staged_restore_database(tmp_path,**kwargs)
     assert len(opened)==1 and opened[0].closed
     connection=sqlite3.connect(database)
-    try:assert connection.execute("SELECT COUNT(*) FROM synthetic").fetchone()[0]==(0 if refuse else 5)
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM synthetic").fetchone()[0]==(0 if refuse else 5)
+        generation, replaced=exam_workspace.state(connection)
+        assert replaced==(0 if refuse else 1)
+        assert (generation==original_workspace[0])==refuse
     finally:connection.close()
     database.unlink()

@@ -307,14 +307,19 @@ class LocalSettingsSurface(QFrame):
              "Excluded from portable and safety backup ZIPs: unfinished External AI and OCR Matching reviews, "
              "temporary uploads, staging files, temporary previews and older backup archives. "
              "To keep an External AI review, use Download Draft JSON in Review & Repair. "
-             "Accepted pending Desktop work must settle first."],
+             "Accepted pending Desktop work must settle first.",
+             "This ZIP is not encrypted. It can contain private study material, history, and other files in this Local profile. "
+             "Keep it private. DLMS also keeps a copy in this Local profile on this computer."],
             "create_backup", "Save Backup As…", profile, activate)
-        inventory_heading = QLabel("Recent safety backups kept on this device", self)
+        inventory_heading = QLabel("Recent backups kept in this Local profile", self)
         inventory_heading.setObjectName("cardHeading")
         portable.addWidget(inventory_heading)
+        inventory_note = QLabel("Includes manual exports and automatic safety backups.", self)
+        inventory_note.setWordWrap(True)
+        portable.addWidget(inventory_note)
         self.inventory_label = QLabel("Checking recent backups…", self)
         self.inventory_label.setWordWrap(True)
-        self.inventory_label.setAccessibleName("Recent local safety backups")
+        self.inventory_label.setAccessibleName("Recent local backups")
         portable.addWidget(self.inventory_label)
         self._section(column, "Restore from Backup",
             "Select a DLMS portable-backup ZIP. Desktop validates a retained copy before changing this profile.",

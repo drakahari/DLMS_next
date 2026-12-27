@@ -304,7 +304,9 @@
     if (record.pendingAttempt !== null && (typeof record.pendingAttempt !== "object" || Array.isArray(record.pendingAttempt))) return false;
     if (session.mode === "Exam") {
       if (!record.timer || typeof record.timer !== "object" || Array.isArray(record.timer)) return false;
-      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt"])) return false;
+      const workspaceGeneration = record.timer.workspaceGeneration;
+      if (workspaceGeneration !== undefined && (typeof workspaceGeneration !== "string" || !/^[a-f0-9]{32}$/.test(workspaceGeneration))) return false;
+      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt", ...(workspaceGeneration === undefined ? [] : ["workspaceGeneration"])])) return false;
       if (!finiteInteger(record.timer.remainingSeconds, 0, quiz.examMinutes * 60)) return false;
       if (typeof record.timer.paused !== "boolean") return false;
       if (!boundedString(record.timer.startedAt, 128) || Number.isNaN(Date.parse(record.timer.startedAt))) return false;
@@ -353,7 +355,9 @@
     if (session.mode === "Exam" && record.unacknowledgedStudyEvents.length !== 0) return false;
     if (session.mode === "Exam") {
       if (!record.timer || typeof record.timer !== "object" || Array.isArray(record.timer)) return false;
-      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt"])) return false;
+      const workspaceGeneration = record.timer.workspaceGeneration;
+      if (workspaceGeneration !== undefined && (typeof workspaceGeneration !== "string" || !/^[a-f0-9]{32}$/.test(workspaceGeneration))) return false;
+      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt", ...(workspaceGeneration === undefined ? [] : ["workspaceGeneration"])])) return false;
       if (!finiteInteger(record.timer.remainingSeconds, 0, context.examMinutes * 60) || typeof record.timer.paused !== "boolean") return false;
       if (!boundedString(record.timer.startedAt, 128) || Number.isNaN(Date.parse(record.timer.startedAt))) return false;
     } else if (record.timer !== null) return false;

@@ -9864,9 +9864,15 @@ a.settings-hub-card:active {
     color: #a9c9e9; font-size: 11px;
 }
 .content-pack-upload-form {
-    display: grid; gap: 10px; padding: 15px;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 15px;
+    min-inline-size: 0;
     border: 1px solid rgba(78, 148, 220, .25);
     border-radius: 12px; background: rgba(3, 15, 32, .44);
+}
+/* A native file input's intrinsic filename width must not widen the card. */
+.content-pack-upload-form .build-field { min-inline-size: 0; }
+.content-pack-upload-form input[type="file"] {
+    box-sizing: border-box; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%;
 }
 .content-pack-upload-form button { margin: 0; width: 100%; }
 .pack-review-summary {
@@ -9928,7 +9934,7 @@ a.settings-hub-card:active {
 }
 
 @media (max-width: 850px) {
-    .content-pack-upload-panel { grid-template-columns: 1fr; }
+    .content-pack-upload-panel { grid-template-columns: minmax(0, 1fr); }
     .pack-validation-check { grid-template-columns: 58px 1fr; }
     .pack-validation-check > span:last-child { grid-column: 2; }
 }

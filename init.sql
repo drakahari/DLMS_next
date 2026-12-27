@@ -210,7 +210,15 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 );
 
 INSERT OR IGNORE INTO schema_meta (id, version)
-VALUES (1, 12);
+VALUES (1, 13);
+
+-- The Exam workspace identity travels with the database, not a browser tab.
+CREATE TABLE IF NOT EXISTS exam_workspace (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    generation TEXT NOT NULL,
+    replaced INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO exam_workspace VALUES (1, lower(hex(randomblob(16))), 0);
 
 /* =====================================================
    CONCEPTS / TAGS (DLMS-006)

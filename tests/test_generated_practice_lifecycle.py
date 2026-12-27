@@ -115,6 +115,7 @@ class GeneratedPracticeLifecycleTests(unittest.TestCase):
         attempt = self.client.post("/record_attempt", headers=self.headers, json={
             "quizId": new_id, "attemptId": "after-library-reset", "score": 1, "total": 1,
             "percent": 100, "mode": "Exam",
+            "workspaceGeneration": self.client.get(f"/api/study/quiz/{new_id}?recover=1").json["examGeneration"],
             "startedAt": "2026-12-26T18:00:00+00:00",
             "completedAt": "2026-12-26T18:05:00+00:00",
             "timeRemaining": 300, "sessionId": "after-library-reset", "missedDetails": [],

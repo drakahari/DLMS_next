@@ -9,6 +9,7 @@ from flask import Blueprint, jsonify, redirect, render_template, request
 from dlms.services.storage_health import is_low_space_error, LOW_SPACE_MESSAGE, storage_snapshot
 from dlms.persistence.profile_snapshot import ProfileBusyError, BUSY_MESSAGE
 from dlms.services.backups import BackupRestoreLimitError, BACKUP_RESTORE_LIMIT_MESSAGE, SnapshotConsistencyError
+from dlms.services.restore import RestoreFutureSchemaError
 
 
 Dependency = Callable[..., Any]
@@ -206,6 +207,10 @@ def settings_stage_restore(dependencies):
                 "DLMS could not prepare the restore because there was not enough disk space. "
                 "Free space on the data and temporary-file drives, then prepare a new restore from your backup ZIP. "
                 "Keep your backups and recovery files." if low_space else
+                "This backup reports a newer DLMS database format than this version can restore. "
+                "Open it with the DLMS version that created it or a newer compatible version. "
+                "If you are rolling back, use a backup made before the upgrade."
+                if isinstance(exc, RestoreFutureSchemaError) else
                 "The backup failed validation and was not accepted. Select an intact "
                 "DLMS backup ZIP or copy it again from its original location."
             ),

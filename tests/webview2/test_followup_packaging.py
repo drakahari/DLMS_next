@@ -7,7 +7,7 @@ from package_windows_webview2.build import ROOT, source_backend_version
 
 
 def test_captured_backend_identity_is_literal_without_import():
-    assert source_backend_version() == '3.3.4'
+    assert source_backend_version() == '3.3.7'
 
 
 @pytest.mark.parametrize('version', ['3.3.1', '3.3.2 RC1', '3.4.0 RC12'])
@@ -179,11 +179,16 @@ def test_public_windows_version_resource_and_setup_name():
                  __package__="package_windows_webview2")
     exec(textwrap.dedent(recipe), scope)
     resource = scope["version_text"]
-    assert "flags=0x0" in resource and resource.count("(3,3,4,0)") == 2
-    assert "'FileVersion', '3.3.4.0'" in resource and "'ProductVersion', '3.3.4'" in resource
+    assert "flags=0x0" in resource and resource.count("(3,3,7,0)") == 2
+    assert "'FileVersion', '3.3.7.0'" in resource and "'ProductVersion', '3.3.7'" in resource
     assert "Preview" not in resource and "Candidate" not in resource
     script = (root / "installer.iss").read_text()
     assert "AppVerName=DLMS Desktop {#BackendVersion} ({#Release}) (unsigned)" in script
     filename = script.split("OutputBaseFilename=")[1].splitlines()[0] + ".exe"
+    # Pin the separately verified name on the published 3.3.7 Windows release.
+    assert filename.replace("{#Release}", "windows-337-stable1") == (
+        "DLMS-Desktop-WebView2-Windows-x86_64-windows-337-stable1-Setup.exe"
+    )
+    # Keep checking the older historical layout too; it is not a 3.3.7 manifest.
     layout = json.loads((ROOT / "tools/release_layouts.json").read_text())
     assert filename.replace("{#Release}", "windows-334-stable1") in layout["desktop-v3.3.4-windows"]["assets"]

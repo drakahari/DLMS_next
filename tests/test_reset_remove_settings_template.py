@@ -141,7 +141,7 @@ class ResetRemoveSettingsTemplateTests(unittest.TestCase):
         page = self._page()
 
         self.assertIn(
-            "Clear all saved quiz attempts and missed-question history?\\n\\nYour quizzes will remain available.\\n\\nCreate a backup first if you may need this history later.",
+            "Clear all saved quiz attempts and missed-question history?\\n\\nYour quizzes will remain available, but pending Exam submissions from open tabs cannot be saved afterward.\\n\\nCreate a backup first if you may need this history later.",
             page,
         )
         self.assertIn('fetch("/api/clear_db_history",{method:"POST"})', page)

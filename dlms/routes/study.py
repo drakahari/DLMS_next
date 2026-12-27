@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from flask import Blueprint, jsonify, render_template, request, abort, url_for
 
+from dlms.persistence import exam_workspace
 from dlms.services import study_sessions as study
 from dlms.services import study_history as history_view
 
@@ -64,8 +65,8 @@ def create_study_blueprint(dependencies):
                     cur, quiz_id, requested=request.args.get("resumeId"),
                     readiness=readiness, quiz_folder=dependencies.quiz_folder(), **artifact_options(),
                 )
-                return jsonify(generation=study.generation(cur), session=study.public_session(cur, row),
-                               recovery_blocked=blocked, readiness=readiness)
+                return jsonify(generation=study.generation(cur), examGeneration=exam_workspace.state(cur)[0],
+                               session=study.public_session(cur, row), recovery_blocked=blocked, readiness=readiness)
             row = cur.execute("SELECT * FROM study_sessions WHERE quiz_id = ? AND last_activity_at IS NOT NULL ORDER BY last_activity_at DESC, rowid DESC LIMIT 1", (quiz_id,)).fetchone()
             return jsonify(generation=study.generation(cur), session=study.public_session(cur, row), readiness=quiz_readiness(cur, quiz_id))
         finally:

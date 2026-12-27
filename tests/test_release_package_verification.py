@@ -100,7 +100,7 @@ class ReleasePackageVerificationTests(unittest.TestCase):
             check=False,
         )
 
-    def make_linux(self, platform_name, *, executable_mode=0o755, extra=None):
+    def make_linux(self, platform_name, *, executable_mode=0o755, extra=None, readme=None):
         wrapper = f"DLMS-{FILE_VERSION}-{platform_name}"
         path = self.root / f"{wrapper}.tar.gz"
         with tarfile.open(path, "w:gz") as archive:
@@ -109,7 +109,7 @@ class ReleasePackageVerificationTests(unittest.TestCase):
             directory.mode = 0o755
             archive.addfile(directory)
             add_tar_file(archive, f"{wrapper}/{wrapper}", elf_x86_64(), executable_mode)
-            add_tar_file(archive, f"{wrapper}/README.txt", self.readme)
+            add_tar_file(archive, f"{wrapper}/README.txt", self.readme if readme is None else readme)
             add_tar_file(archive, f"{wrapper}/sample_quiz.txt", self.sample)
             if extra:
                 add_tar_file(archive, f"{wrapper}/{extra}", b"unwanted")
@@ -499,6 +499,17 @@ class ReleasePackageVerificationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("execute permission bit", result.stdout)
 
+    def test_linux_archive_rejects_stale_embedded_release_instructions(self):
+        stale = self.readme.replace(
+            b"Package guide for Original DLMS.",
+            b"Provisional package guide for Original DLMS. Native qualification is pending.",
+            1,
+        )
+        self.assertNotEqual(stale, self.readme)
+        result = self.verify(self.make_linux("fedora44-x86_64", readme=stale))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("packaged README.txt does not match release_assets/README.txt", result.stdout)
+
     def test_package_rejects_development_or_runtime_junk(self):
         package = self.make_linux("ubuntu24.04-x86_64", extra="results.db")
 
@@ -788,6 +799,18 @@ class ReleasePackageVerificationTests(unittest.TestCase):
                 f"DLMS-{FILE_VERSION}-fedora44-x86_64"
             )
             self.assertEqual(executable.mode, 0o755)
+            readme = archive.extractfile(
+                f"DLMS-{FILE_VERSION}-fedora44-x86_64/README.txt"
+            ).read()
+            self.assertEqual(readme, self.readme)
+            self.assertIn(
+                b"Check the matching release notes for available\n"
+                b"downloads and the platforms tested for that release.",
+                readme,
+            )
+            self.assertNotIn(b"Native qualification is pending", readme)
+            self.assertNotIn(b"Public downloads remain at", readme)
+
 
         macos = self.root / "single-macos-arm64" / (
             f"DLMS-{FILE_VERSION}-macos-arm64.zip"

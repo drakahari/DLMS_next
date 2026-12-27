@@ -210,7 +210,7 @@ questions with a qualifying incorrect Study answer. This is historical-mistake
 practice, not a list that automatically removes mastered questions. Creating a
 mix does not award learning credit or finish a source review.
 
-In the 3.3.6 candidate, you can also choose **Review missed Study
+In the 3.3.7 candidate, you can also choose **Review missed Study
 questions** in Quiz Library or Study History. Using this action on an eligible
 quiz card preselects only that source quiz. Confirm the checked source scope
 and eligible count before creating a mix. After the save is confirmed, choose

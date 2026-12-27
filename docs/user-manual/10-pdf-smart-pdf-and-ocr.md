@@ -119,7 +119,7 @@ for review instead of being guessed. Prefer full labels such as
 `Correct Answer: B` in documents you control. This applies to PDF import, not
 to the separate Paste Questions format.
 
-### Check an answer before saving in 3.3.6
+### Check an answer before saving in 3.3.7
 
 Compare signs, decimal places and punctuation with the source. For example,
 if the answer line names option B but says `-2` while B reads `2`, inspect the

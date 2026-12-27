@@ -77,6 +77,21 @@ class BackupTransientInventoryTests(unittest.TestCase):
             platform="test",
         )
 
+    def test_backup_manifest_discloses_excluded_review_drafts_and_secret(self):
+        (self.root / ".secret_key").write_text("synthetic secret marker")
+        draft_root = self.root / "external_ai_drafts"
+        draft_root.mkdir()
+        (draft_root / "fictional.json").write_text("{}")
+        (self.root / "ordinary-notes.txt").write_text("synthetic profile note")
+
+        path, manifest = self._create_backup()
+        self.assertIn(".secret_key", manifest["excluded_runtime_paths"])
+        self.assertIn("external_ai_drafts/", manifest["excluded_runtime_paths"])
+        with zipfile.ZipFile(path) as archive:
+            self.assertNotIn("DLMS_DATA/.secret_key", archive.namelist())
+            self.assertNotIn("DLMS_DATA/external_ai_drafts/fictional.json", archive.namelist())
+            self.assertIn("DLMS_DATA/ordinary-notes.txt", archive.namelist())
+
     def test_inventory_and_manifest_exclude_only_repository_atomic_temps(self):
         files = {
             "config/portal.json": b'{"title":"durable"}',

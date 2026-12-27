@@ -1482,14 +1482,25 @@ class DesktopWindow(QMainWindow):
                 self._set_server_page_exposed(True)
                 self._update_mode_toolbar()
                 self._poll_mode_theme()
-            self.statusBar().showMessage(
+            message = (
                 f"{mode.title()} request returned HTTP {info.errorCode()}. Read the page for details; no successful save is implied.")
+            if mode == "local":
+                self._local_http_refusal_status = message
+            self.statusBar().showMessage(message)
             return
         ok = status == QWebEngineLoadingInfo.LoadStatus.LoadSucceededStatus
         if mode == "server":
             self._server_load_finished(ok)
         else:
             self._settings_page_loaded(ok, view)
+            # A successful current Local document retires its old refusal, not
+            # newer guidance (for example a backup or import outcome).
+            if (ok and not info.isErrorPage() and allowed_internal(info.url(), self.port)
+                    and bytes(info.url().toEncoded()) == bytes(view.url().toEncoded())):
+                previous = getattr(self, "_local_http_refusal_status", None)
+                self._local_http_refusal_status = None
+                if previous is not None and self.statusBar().currentMessage() == previous:
+                    self.statusBar().clearMessage()
 
     def _local_load_started(self):
         self._local_previous_document = self._local_document_identity
@@ -1777,7 +1788,7 @@ class DesktopWindow(QMainWindow):
                 recent = data["recent_backups"]
                 self.settings_panel.inventory_label.setText(
                     "\n".join(f"{item['label']} · {item['size']} · {item['created']}\n{item['name']}" for item in recent)
-                    if recent else "No safety backups are currently stored in this profile.")
+                    if recent else "No backups are currently stored in this profile.")
                 self.settings_panel.action_status["refresh_storage"].setText("Storage check completed.")
             except (ValueError, KeyError, TypeError) as exc:
                 self.settings_panel.storage_composition.clear()
@@ -3130,7 +3141,7 @@ class DesktopWindow(QMainWindow):
             return
         if self._backup_creating and not self._active_outputs():
             message = ("A backup request has no confirmed download outcome yet. Closing may leave a retained backup "
-                       "in this disposable profile. Reopen and inspect Recent safety backups before retrying.")
+                       "in this disposable profile. Reopen and inspect Recent backups before retrying.")
             if (os.environ.get("DLMS_DESKTOP_AUTOMATED") != "1"
                     and QMessageBox.question(self, "Backup outcome pending", message,
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

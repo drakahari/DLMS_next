@@ -45,6 +45,10 @@ let pendingGeneratedPracticeCompletion = null;
 const durableStudySupported = Number.isSafeInteger(Number(window.QUIZ_ID)) && Number(window.QUIZ_ID) > 0;
 let durableStudySession = null;
 let durableStudyGeneration = null;
+// Capture the workspace when this page opens and retain the original value
+// through normal replay; a fresh read must never relabel pending Exam answers.
+let pageExamWorkspaceGeneration = null;
+let activeExamWorkspaceGeneration = null;
 let durableStudyReady = Promise.resolve();
 let durableStudyPositionSave = Promise.resolve();
 const durableStudyOwner = createLearningSessionId();
@@ -163,6 +167,7 @@ async function loadDurableStudy() {
     if (!response.ok) throw new Error("Saved Study progress could not be loaded. Reload before starting Study.");
     const data = await response.json();
     durableStudyGeneration = data.generation;
+    pageExamWorkspaceGeneration = data.examGeneration || null;
     return {saved: data.session, blocked: data.recovery_blocked, requested};
 }
 
@@ -511,6 +516,15 @@ async function recordStudyLearningEvent(q, wasCorrect, selected, kind = "respons
    LEGACY QUIZ HTML COMPATIBILITY
 ===================================================== */
 document.addEventListener("DOMContentLoaded", () => {
+    // Replace the saved page's inline handlers rather than adding a second
+    // activation. Older generated quizzes then get the same event-aware behavior.
+    const nextButton = document.getElementById("nextBtn") ||
+        document.querySelector('#quiz button[onclick="next()"]');
+    const previousButton = document.getElementById("prevBtn") ||
+        document.querySelector('#quiz button[onclick="prev()"]');
+    if (nextButton) nextButton.onclick = next;
+    if (previousButton) previousButton.onclick = prev;
+
     // Existing saved quiz pages may still contain the old generated subtitle.
     // New pages omit it in build_quiz_html; remove only that known legacy markup.
     const hero = document.querySelector("#quizWrapper > .container > .hero-title");
@@ -1411,23 +1425,37 @@ function selectChoice(i) {
 /* =====================================================
    NAVIGATION
 ===================================================== */
-function next() {
+function focusQuestionAfterKeyboardNavigation(event) {
+    // Native keyboard and assistive activation clicks have no pointer count.
+    // Focus the new prompt (not an answer) so the next Tab enters the answers.
+    // Mouse, touch and scripted navigation retain their previous behavior.
+    if (!event?.isTrusted || event.detail !== 0) return;
+    const prompt = document.getElementById("qText");
+    if (!prompt) return;
+    prompt.tabIndex = -1;
+    prompt.focus({ preventScroll: true });
+    prompt.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
+}
+
+function next(event) {
     if (paused || !quiz.length) return;
     if (index < quiz.length - 1) {
         index++;
         saveDurableStudyPosition();
         renderQuestion();
         checkpointQuizRecovery();
+        focusQuestionAfterKeyboardNavigation(event);
     }
 }
 
-function prev() {
+function prev(event) {
     if (paused || !quiz.length) return;
     if (index > 0) {
         index--;
         saveDurableStudyPosition();
         renderQuestion();
         checkpointQuizRecovery();
+        focusQuestionAfterKeyboardNavigation(event);
     }
 }
 
@@ -1998,6 +2026,7 @@ function captureQuizRecoveryState() {
             remainingSeconds: Math.max(0, Math.floor(timeRemaining)),
             paused,
             startedAt: examStartTime,
+            ...(activeExamWorkspaceGeneration ? {workspaceGeneration: activeExamWorkspaceGeneration} : {}),
         } : null,
         learningSessionId,
         unacknowledgedStudyEvents: Array.from(studyLearningEventSaves.values()).map(record => ({
@@ -2088,6 +2117,7 @@ async function restoreQuizRecoveryState(record) {
         // A legacy pending submission can still carry a stale pause flag.
         paused = record.session.phase === "active" && record.timer.paused;
         examStartTime = record.timer.startedAt;
+        activeExamWorkspaceGeneration = record.timer.workspaceGeneration || null;
     } else {
         paused = false;
         examStartTime = null;
@@ -2141,11 +2171,16 @@ async function startQuiz(isExam) {
         showQuizRecoveryNotice("DLMS could not verify this quiz. Reload the page before starting an Exam.");
         return;
     }
+    if (isExam && durableStudySupported && !pageExamWorkspaceGeneration) {
+        showQuizRecoveryNotice("The Exam workspace could not be verified. Reload before starting an Exam.");
+        return;
+    }
     if (quizRecoveryReady && quizRecoveryController.showModeStartConflict()) return;
     // Loading verifies readiness before enabling mode controls. Durable claims
     // and every save independently recheck the current server assessment.
     setQuizModeButtonsEnabled(false);
     examMode = isExam;
+    activeExamWorkspaceGeneration = isExam ? pageExamWorkspaceGeneration : null;
     quiz = prepareQuizForAttempt();
     index = 0;
     userAnswers = {};
@@ -2290,12 +2325,14 @@ function renderExamResult(pending, state) {
     const saving = state === "saving";
     const uncertainExisting = state === "uncertain-existing";
     const uncertainValidation = state === "uncertain-validation";
-    const needsHistoryCheck = uncertainExisting || uncertainValidation;
+    const needsHistoryCheck = uncertainExisting || uncertainValidation || pending.workspaceChanged;
     const reviewAttempt = encodeURIComponent(String(pending.attemptId));
     const persistenceStatus = saved
         ? `<p role="status">Your attempt was saved successfully.</p>${pending.cleanupPending ? '<p role="alert">Desktop recovery-record cleanup is pending and will retry on restart.</p>' : ''}`
         : saving
             ? `<p role="status">Saving your attempt…</p>`
+            : pending.workspaceChanged
+                ? `<p role="alert">This workspace was restored or cleared. This pending Exam was not saved, and retrying cannot add it. Check History for saved results, then reopen the quiz. If the page offers the earlier pending work, select Start Over and confirm before starting a new Exam.</p>`
             : pending.sourceChanged
                 ? `<p role="alert">The quiz changed or could not be verified. This attempt was not saved. Keep this tab open and retry after restoring the original quiz. Your answers are still pending here.</p>`
             : uncertainExisting
@@ -2357,6 +2394,7 @@ async function savePendingExamAttempt() {
         const data = await response.json().catch(() => ({}));
         pending.retained = data.retained === true;
         pending.sourceChanged = data.code === "exam_source_changed";
+        pending.workspaceChanged = data.code === "exam_workspace_changed";
         pending.uncertainExisting = data.code === "exam_existing_unverifiable";
         pending.uncertainValidation = data.code === "exam_validation_unconfirmed";
         if (
@@ -2654,6 +2692,7 @@ async function submitQuiz(force = false, recoveredAttempt = null) {
 
     const attemptPayload = {
             fingerprint: quizContentFingerprint,
+            ...(activeExamWorkspaceGeneration ? {workspaceGeneration: activeExamWorkspaceGeneration} : {}),
             quizTitle: window.quiz_title || QUIZ_FILE || "Unknown Quiz",
             quizId: window.QUIZ_ID,
             answerEncoding: CHOICE_ANSWER_ENCODING,

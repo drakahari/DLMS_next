@@ -2,9 +2,8 @@
 
 **Build quizzes. Practice with purpose. Keep your learning history yours.**
 
-> Candidate source: **3.3.6** for Original and Desktop.
-> [Review the proposed changes](docs/releases/3.3.6-candidate.md).
-> The links in the [downloads section](#downloads) document 3.3.3. The latest published packages are listed on the [releases page](https://github.com/drakahari/DLMS_next/releases).
+> Latest published downloads: **DLMS 3.3.7** for Original and Desktop. [Choose your package](#downloads).
+> These packages come from their release tags, not the protected default branch or unreleased source changes in this checkout.
 
 DLMS is a free, open-source learning workspace for students, certification candidates,
 professionals tracking continuing education, and anyone studying independently.
@@ -87,7 +86,7 @@ help you go further. These capabilities predate the 3.3.1 maintenance fixes belo
 
 ## 🌐 Browser or 🖥️ Desktop? Choose what suits you
 
-| | 🌐 Original DLMS 3.3.3 stable | 🖥️ DLMS Desktop 3.3.3 stable |
+| | 🌐 Original DLMS 3.3.7 stable | 🖥️ DLMS Desktop 3.3.7 stable |
 | --- | --- | --- |
 | Your interface | Opens in your preferred web browser. | Opens in its own application window. |
 | Local use | The downloaded application runs on your computer and serves the local browser UI. No separate hosted server is needed. | **Local** starts and manages a backend for the selected Desktop profile. No separate server setup is needed. |
@@ -100,10 +99,9 @@ packaged OCR run locally. Remote servers, videos and external services need thei
 respective connections. Desktop does **not** automatically import, merge or
 synchronize another edition's data. Keep live data directories separate.
 
-For the new readable-encrypted certificate handling in Server mode, use an
-**Original 3.3.3 server** or its matching corrected shared source. Existing
-3.3.1 servers retain their own behavior; updating Desktop Local does not update
-an older server. Earlier deployments differ by source and may lack fixes. DLMS is a
+To use the 3.3.7 application behavior in Desktop Server mode, connect to a
+matching **Original 3.3.7 server**. Updating Desktop does not update a remote
+server; older deployments keep their own behavior. DLMS is a
 single-user application with no built-in server account authentication or TLS;
 never expose its port directly to the public Internet. See
 [edition, data-location and server guidance](docs/choose-your-dlms.md).
@@ -114,7 +112,7 @@ never expose its port directly to the public Internet. See
 
 <a id="️-download-original-dlms-332-rc1--maintenance-candidate"></a>
 
-## ⬇️ Download Original DLMS 3.3.3
+## ⬇️ Download Original DLMS 3.3.7
 
 Choose the archive for your OS. Extract it, then run DLMS. It opens in your browser and does not require a hosted account.
 On Mac, open the extracted `DLMS.app` in Finder. The Mac ZIP has `DLMS.app`,
@@ -123,26 +121,26 @@ See [installation and first launch](docs/user-manual/02-installation-and-first-l
 
 | Platform | App | Release and checksums |
 | --- | --- | --- |
-| Fedora 44 x86-64 | [Download Fedora archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-fedora44-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Ubuntu 24.04 x86-64 | [Download Ubuntu 24.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-ubuntu24.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Ubuntu 26.04 x86-64 | [Download Ubuntu 26.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-ubuntu26.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Windows 11 x86-64 | [Download Windows ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-windows11-x86_64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Apple Silicon Mac | [Download Mac ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-macos-arm64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
+| Fedora 44 x86-64 | [Download Fedora archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/DLMS-3.3.7-fedora44-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/SHA256SUMS.txt) |
+| Ubuntu 24.04 x86-64 | [Download Ubuntu 24.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/DLMS-3.3.7-ubuntu24.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/SHA256SUMS.txt) |
+| Ubuntu 26.04 x86-64 | [Download Ubuntu 26.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/DLMS-3.3.7-ubuntu26.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/SHA256SUMS.txt) |
+| Windows 11 x86-64 | [Download Windows ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/DLMS-3.3.7-windows11-x86_64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/SHA256SUMS.txt) |
+| Apple Silicon Mac | [Download Mac ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/DLMS-3.3.7-macos-arm64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.7/SHA256SUMS.txt) |
 
 <a id="download-dlms-desktop--previews"></a>
 
 <a id="️-download-dlms-desktop-332-preview-1"></a>
 
-## ⬇️ Download DLMS Desktop 3.3.3
+## ⬇️ Download DLMS Desktop 3.3.7
 
 Choose this edition for a dedicated app window. Use Local for a local profile, or Server to connect to an existing matching Original server.
 
 | Platform | App | Release and checksums |
 | --- | --- | --- |
-| Windows 11 x86-64 | [Download Windows installer](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-windows/DLMS-Desktop-WebView2-Windows-x86_64-windows-333-stable1-Setup.exe) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-windows) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-windows/SHA256SUMS.txt) |
-| Apple Silicon Mac | [Download Mac DMG](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-macos/DLMS-Desktop-3.3.3-macos-arm64.dmg) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-macos) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-macos/SHA256SUMS.txt) |
-| Linux x86-64 | [Download AppImage](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/DLMS-Desktop-3.3.3-linux-x86_64.AppImage) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/SHA256SUMS.txt) |
-| Linux x86-64 (existing managed installation) | [Download managed package](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/DLMS-Desktop-3.3.3-managed-linux-x86_64.tar.zst) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/SHA256SUMS.txt) |
+| Windows 11 x86-64 | [Download Windows installer](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-windows/DLMS-Desktop-WebView2-Windows-x86_64-windows-337-stable1-Setup.exe) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-windows) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-windows/SHA256SUMS.txt) |
+| Apple Silicon Mac | [Download Mac DMG](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-macos/DLMS-Desktop-3.3.7-macos-arm64.dmg) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-macos) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-macos/SHA256SUMS.txt) |
+| Linux x86-64 | [Download AppImage](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-linux/DLMS-Desktop-3.3.7-linux-x86_64.AppImage) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-linux) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-linux/SHA256SUMS.txt) |
+| Linux x86-64 (existing managed installation) | [Download managed package](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-linux/DLMS-Desktop-3.3.7-managed-linux-x86_64.tar.zst) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-linux) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.7-linux/SHA256SUMS.txt) |
 
 [Earlier stable and preview packages](https://github.com/drakahari/DLMS_next/releases) remain available in release history.
 
@@ -154,13 +152,13 @@ if FUSE is unavailable. Keep Chromium sandboxing enabled. The separate managed
 payload is for its existing launcher/profile contract, not a drop-in AppImage upgrade.
 Ubuntu 26.04 can report GVFS/portal/graphics fallback warnings despite successful
 opening and local file selection. These are disclosed integration limits, not
-a failed app test by themselves. [Stable Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux).
+a failed app test by themselves. [Stable Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-linux).
 
 <a id="install-and-open-desktop-on-windows"></a>
 
 **Windows:** requires .NET Framework 4.8 and protected machine-wide WebView2 Evergreen
 **155.0.4283.45 or newer**. Setup installs neither prerequisite; per-user/AppData-only
-WebView2 is unsupported. See the [stable Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-windows) for installation and validation details.
+WebView2 is unsupported. See the [stable Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-windows) for installation and validation details.
 
 <a id="install-and-open-desktop-on-mac"></a>
 <a id="macos-apple-silicon"></a>
@@ -171,7 +169,7 @@ Mac apps are ad hoc signed without Developer ID/notarization. Use only the offer
 per-app **System Settings → Privacy & Security → Open Anyway** approval for a trusted
 download whose checksum matches. Stop on malware, damage or policy blocks; do not
 remove quarantine or disable Gatekeeper. Keep OS protections enabled.
-[Stable Mac Desktop release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-macos).
+[Stable Mac Desktop release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-macos).
 
 ## 🛠️ What changed in 3.3.3?
 
@@ -184,11 +182,12 @@ remove quarantine or disable Gatekeeper. Keep OS protections enabled.
 See the [stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) for platform-specific details.
 For the earlier fixes to exam pause, grading and AI prompts, see [3.3.2](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.2).
 
-## In review for 3.3.6
+## Published releases and source changes
 
-This candidate adds five safeguards for quiz resets, Study and Exam recovery,
-PDF answer keys, annual CPE progress, and deleting parts of an unsaved quiz.
-See the [3.3.6 candidate notes](docs/releases/3.3.6-candidate.md) for details.
+Use the [3.3.7 release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7)
+for the published packages. The [earlier 3.3.6 candidate notes](docs/releases/3.3.6-candidate.md)
+record the preparation scope. Unreleased changes in a source checkout are not part
+of the published downloads unless a release explicitly includes them.
 
 ## 🛠️ Previous maintenance: what changed in 3.3.1?
 
@@ -237,10 +236,10 @@ Upgrade and rollback limits depend on your starting version; replacing an execut
 does not undo a data migration. [Backup, restore and rollback guidance](docs/user-manual/17-maintenance-backup-and-data-management.md).
 
 **Qualification is scoped by package.** Check the release notes for what was tested:
-[Original](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) ·
-[Desktop for Windows](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-windows) ·
-[Desktop for macOS](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-macos) ·
-[Desktop for Linux](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux).
+[Original](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) ·
+[Desktop for Windows](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-windows) ·
+[Desktop for macOS](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-macos) ·
+[Desktop for Linux](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-linux).
 
 ## 🔎 Go further
 
@@ -259,9 +258,10 @@ See [Desktop licensing](docs/desktop-license.md) and [artwork provenance](deskto
 <details>
 <summary>Source identity and technical release records</summary>
 
-The [shared 3.3.3 source tag](https://github.com/drakahari/DLMS_next/tree/v3.3.3)
-identifies the published 3.3.3 application build. The [Windows Desktop tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.3.3-windows)
-identifies its packaging revision. The release files include matching source maps,
+The [shared 3.3.7 source tag](https://github.com/drakahari/DLMS_next/tree/v3.3.7)
+identifies the published application build. The [Windows Desktop tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.3.7-windows)
+and [macOS Original packaging source tag](https://github.com/drakahari/DLMS_next/tree/v3.3.7-macos-original-packaging)
+identify those packaging revisions. The release files include matching source maps,
 checksums and notices. The prior [3.3.2 application source](https://github.com/drakahari/DLMS_next/tree/06416f473814b7860063d96b7e88b6f500d7e1d7)
 and [Windows packaging revision](https://github.com/drakahari/DLMS_next/tree/40f7f11e5be8a15cc8d60f06c2843515f397d633)
 remain available, along with the [historical RC1 qualification notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.2-rc1).

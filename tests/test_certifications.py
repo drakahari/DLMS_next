@@ -1032,6 +1032,76 @@ finally:c.close()
                 with closing(dlms.get_db()) as conn, conn:
                     cert.validate_restored(conn)
 
+    def test_category_cap_matches_case_and_spacing_without_saving_changes(self):
+        cid = self.apply(self.request('certification', dict(
+            name='Category matching test', issuer='Custom issuer', required=20,
+            tracking=dict(requirement_known=True, year_basis='calendar',
+                reporting_start='2026-01-01', reporting_end='2026-12-31',
+                annual_kind='minimum', annual_amount=10,
+                categories=[dict(name='Course', cap=6), dict(name='Self Study', cap=1)]))))['id']
+        period = self.cycle(cid)
+        for number, (category, credit) in enumerate((
+            ('Course', 4), ('course', 4), ('  COURSE  ', 1),
+            ('self   study', 2), ('', 2), ('Unmapped', 3),
+        )):
+            tid = self.apply(self.request('training', dict(
+                name=f'Activity {number}', completed='2026-06-01', hours=5)))['id']
+            self.apply(self.request('allocation', dict(hours=5, submitted=5,
+                accepted=credit, category=category), cycle_id=period['id'], training_id=tid))
+        before = self.cycle(cid)
+        rendered = self.client.get('/certifications/'+cid)
+        self.assertEqual(rendered.status_code, 200)
+        self.assertIn('Recorded accepted credit after category caps and classification: 7.0', rendered.text)
+        self.assertIn('2 contribution(s) have no matching category', rendered.text)
+        after = self.cycle(cid)
+        self.assertEqual(before['allocations'], after['allocations'])
+        self.assertEqual(after['totals']['accepted'], 16)
+        p = after['progress']
+        self.assertEqual((p['accepted'], p['remaining']), (7, 13))
+        self.assertEqual([(c['name'], c['accepted'], c['over_cap']) for c in p['categories']],
+                         [('Course', 9, 3), ('Self Study', 2, 1)])
+        self.assertEqual({a['data']['category'] for a in p['unclassified']}, {'', 'Unmapped'})
+        y, = p['annual']
+        self.assertEqual((y['recorded'], y['applicable'], y['unclassified'], y['remaining']),
+                         (16, 7, 5, None))
+
+    def test_unclassified_estimates_do_not_fill_the_rendered_goal_bar(self):
+        cid = self.apply(self.request('certification', dict(
+            name='Estimated category credits', issuer='Custom issuer', required=20, unit='credits',
+            tracking=dict(requirement_known=True, categories=[dict(name='Course', cap=3)]))))['id']
+        period = self.cycle(cid)
+        for i, (label, total) in enumerate((('', 0), ('course', 3), ('Course', 3))):
+            tid = self.apply(self.request('training', dict(
+                name=f'Estimated activity {i}', completed='2026-06-01', hours=8)))['id']
+            self.apply(self.request('allocation', dict(hours=8, proposed=8, category=label),
+                cycle_id=period['id'], training_id=tid))
+            before = self.cycle(cid)
+            html = self.client.get('/certifications/'+cid).text
+            self.assertIn(f'Estimated {total}.0 / 20 credits', html)
+            self.assertIn('8.0 credits in estimated contributions have no unambiguous matching category', html)
+            self.assertEqual(self.cycle(cid)['allocations'], before['allocations'])
+            self.assertEqual(before['totals']['accepted'], 0)
+
+    def test_ambiguous_category_key_stays_unclassified_and_never_uses_either_cap(self):
+        from copy import deepcopy
+        from dlms.services.certification_tracking import progress
+
+        cycle = dict(data=dict(required=20, tracking=dict(
+            requirement_known=True, year_basis='calendar', reporting_start='2026-01-01',
+            reporting_end='2026-12-31', annual_kind='minimum', annual_amount=8,
+            categories=[dict(name='Self Study', cap=6, minimum=None),
+                        dict(name='self   study', cap=9, minimum=None)])),
+            allocations=[dict(data=dict(category='Self Study', accepted=8),
+                              training=dict(data=dict(completed='2026-06-01')))])
+        before = deepcopy(cycle)
+        actual = progress(cycle)
+        self.assertEqual(actual['accepted'], 0)
+        self.assertEqual([c['accepted'] for c in actual['categories']], [0, 0])
+        self.assertEqual(actual['unclassified'], cycle['allocations'])
+        self.assertEqual((actual['annual'][0]['unclassified'], actual['annual'][0]['remaining']),
+                         (8, None))
+        self.assertEqual(cycle, before)
+
     def test_fractional_credit_progress_has_exact_two_decimal_arithmetic(self):
         cid = self.apply(self.request('certification', dict(
             name='Fractional credits', issuer='Custom issuer', required='.40',
@@ -1189,8 +1259,9 @@ finally:c.close()
             self.apply(self.request('allocation',dict(hours=9,category=category,proposed=proposed,submitted=submitted,accepted=accepted),cycle_id=period['id'],training_id=tid))
         cycle=self.cycle(cid);original=copy.deepcopy(cycle)
         result=planning_progress(cycle)
-        self.assertEqual(result['accepted'],11) # 8 capped + 3 unclassified, not sum of workflow stages
-        self.assertEqual(result['remaining'],9);self.assertEqual(len(result['excluded']),1)
+        self.assertEqual(result['accepted'],8) # Classified and capped, not the sum of workflow stages.
+        self.assertEqual(result['unclassified_amount'],3)
+        self.assertEqual(result['remaining'],12);self.assertEqual(len(result['excluded']),1)
         self.assertEqual([y['recorded'] for y in result['annual']], [12, 3])
         self.assertEqual([y['applicable'] for y in result['annual']], [8, 0])
         self.assertEqual([y['remaining'] for y in result['annual']], [2, None])

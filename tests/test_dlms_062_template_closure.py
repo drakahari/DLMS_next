@@ -31,7 +31,7 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         9: ("matching_bank_import", "quiz/matching-bank-import.html"),
         10: ("create_short_quiz_page", "quiz/short-builder.html"),
         11: ("preview_paste", "quiz/paste-preview.html"),
-        12: ("process_paste", "quiz/parse-failed.html"),
+        12: ("process_paste", "quiz/paste.html"),
         13: ("process_file", "quiz/parse-failed.html"),
         14: ("pdf_import_page", "pdf_import/index.html"),
         15: ("_render_pdf_glossary_review", "pdf_import/review-glossary.html"),

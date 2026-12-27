@@ -20,10 +20,33 @@ from flask import (
 )
 
 from .dependencies import QuizAuthoringDependencies
+from dlms.parsing.quiz_text import is_text_question_structure, parse_questions as parse_quiz_text
 
 
 SHORT_QUIZ_CHOICE_LABELS = tuple(string.ascii_uppercase)
 SHORT_QUIZ_MAX_CHOICES = len(SHORT_QUIZ_CHOICE_LABELS)
+
+
+# Paste drafts are carried through one bounded form, never stored or included in URLs.
+PASTE_TEXT_MAX_BYTES = 16 * 1024 * 1024
+PASTE_RULE_MAX_BYTES = 32 * 1024
+PASTE_FLAGS = ("preset_number_prefix", "preset_pdf_spacing", "preset_headers")
+
+
+def _paste_options(form):
+    return {
+        "strip_text": form.get("strip_text", ""),
+        "replace_rules": form.get("replace_rules", ""),
+        **{flag: bool(form.get(flag)) for flag in PASTE_FLAGS},
+        "auto_cleanup": form.get("auto_cleanup") == "1",
+    }
+
+
+def _paste_within_limits(title, options, *sources):
+    return (len(title.encode("utf-8")) <= 4096
+            and all(len(source.encode("utf-8")) <= PASTE_TEXT_MAX_BYTES for source in sources)
+            and all(len(options[name].encode("utf-8")) <= PASTE_RULE_MAX_BYTES
+                    for name in ("strip_text", "replace_rules")))
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -359,10 +382,16 @@ def preview_paste(dependencies):
 
     #cleanup_temp_logos()   # 🧹 optional cleanup (leave commented)
 
-    quiz_text = request.form.get("quiz_text", "").strip()
+    submitted_source = request.form.get("quiz_text", "")
+    quiz_text = submitted_source.strip()
     quiz_title = request.form.get("quiz_title", "Generated Quiz From Paste")
     exam_minutes = normalize_exam_minutes(request.form.get("exam_minutes"))
-    strip_rules_raw = request.form.get("strip_text", "").strip()
+    options = _paste_options(request.form)
+    if not _paste_within_limits(quiz_title, options, submitted_source):
+        return "Pasted quiz text or cleanup settings exceed the supported size.", 413
+    strip_rules_raw = options["strip_text"].strip()
+    if not quiz_text:
+        return "No text provided.", 400
 
     # =========================
     # HANDLE LOGO PREVIEW (TEMP ONLY)
@@ -376,9 +405,6 @@ def preview_paste(dependencies):
 
 
 
-
-    if not quiz_text:
-        return "No text provided.", 400
 
     # Start with raw text
     clean_text = quiz_text
@@ -636,6 +662,8 @@ def preview_paste(dependencies):
         quiz_title=quiz_title,
         exam_minutes=exam_minutes,
         original=quiz_text,
+        retry_source=submitted_source,
+        retry_options=options,
         cleaned=clean_text,
         conf_summary=conf_summary,
         conf_details=conf_details,
@@ -673,26 +701,25 @@ def download_cleaned(dependencies):
     )
 
 def process_paste(dependencies):
-    DATA_FOLDER = dependencies.data_folder()
     LOGO_FOLDER = dependencies.logo_folder()
-    PARSE_LOG = dependencies.parse_log_path()
-    UPLOAD_FOLDER = dependencies.upload_folder()
     _publish_quiz = dependencies.publish_quiz
     normalize_exam_minutes = dependencies.normalize_exam_minutes
     finalize_logo_from_request = dependencies.finalize_logo_from_request
-    parse_questions = dependencies.parse_questions
 
-    #cleanup_temp_logos()   # 🧹 clean abandoned logos again
 
-    quiz_text = request.form.get("quiz_text", "").strip()
+    submitted_source = request.form.get("quiz_text", "")
+    # Preview posts the cleaned text for grading and the original for editing.
+    retry_source = request.form.get("retry_source", submitted_source)
+    options = _paste_options(request.form)
     quiz_title = request.form.get("quiz_title", "Generated Quiz From Paste")
     exam_minutes = normalize_exam_minutes(request.form.get("exam_minutes"))
 
-    # Checkbox flag (Auto Junk Cleanup)
-    auto_cleanup = request.form.get("auto_cleanup") == "1"
+    if not _paste_within_limits(quiz_title, options, submitted_source, retry_source):
+        return "Pasted quiz text or cleanup settings exceed the supported size.", 413
+    quiz_text = submitted_source.strip()
 
-    if not quiz_text:
-        return "No text provided.", 400
+    # Optional legacy checkbox (Auto Junk Cleanup)
+    auto_cleanup = request.form.get("auto_cleanup") == "1"
 
     clean_text = quiz_text
 
@@ -727,32 +754,28 @@ def process_paste(dependencies):
             if not stripped:
                 continue
             low = stripped.lower()
-            if any(p in low for p in junk_patterns):
+            if not is_text_question_structure(line) and any(p in low for p in junk_patterns):
                 continue
             cleaned_lines.append(line)
 
         clean_text = "\n".join(cleaned_lines)
 
-    # Save cleaned text (for debugging / consistency)
-    path = os.path.join(UPLOAD_FOLDER, "pasted.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(clean_text)
+    # Analyze pasted strings only. Upload diagnostics retain their own behavior;
+    # the paste flow must not write a source file or a source-bearing parse log.
+    parse_issues = []
+    quiz_data = parse_quiz_text(clean_text, issues=parse_issues, allow_file=False)
+    if not quiz_data or parse_issues:
+        temp_logo = request.form.get("temp_logo_name", "")
+        retry = dict(title=quiz_title, exam_minutes=exam_minutes, source=retry_source, options=options,
+                     logo=temp_logo if re.fullmatch(r"temp_[0-9]{1,20}\.(?:png|jpg|jpeg|gif|webp)", temp_logo) else "")
+        return render_template(
+            "quiz/paste.html", portal_title=dependencies.get_portal_title(),
+            cfg=dependencies.load_portal_config(), retry=retry,
+            parse_issues=parse_issues[:20], issue_count=len(parse_issues),
+            accepted_count=len(quiz_data),
+        ), 400, {"Cache-Control": "no-store"}
 
-    # =========================
-    # PARSE QUIZ
-    # =========================
-    quiz_data = parse_questions(clean_text)
-
-    # Always save a parse log (success or failure)
     ts = int(time.time())
-    log_filename = f"parse_log_{ts}.txt"
-    with open(os.path.join(DATA_FOLDER, log_filename), "w", encoding="utf-8") as f:
-        f.write("\n".join(PARSE_LOG))
-
-    # If no questions parsed, show failure UI + log link
-    if not quiz_data:
-        return render_template("quiz/parse-failed.html", log_filename=log_filename), 400
-
     # =========================
     # HANDLE LOGO (FINAL, SINGLE SOURCE OF TRUTH)
     # =========================
@@ -853,7 +876,8 @@ def process_file(dependencies):
     # =========================
     # PARSE QUIZ (SAME AS PASTE MODE)
     # =========================
-    quiz_data = parse_questions(clean_text)
+    parse_issues = []
+    quiz_data = parse_questions(clean_text, issues=parse_issues)
 
     # Always save a parse log (success or failure)
     ts = int(time.time())
@@ -861,8 +885,12 @@ def process_file(dependencies):
     with open(os.path.join(DATA_FOLDER, log_filename), "w", encoding="utf-8") as f:
         f.write("\n".join(PARSE_LOG))
 
-    if not quiz_data:
-        return render_template("quiz/parse-failed.html", log_filename=log_filename), 400
+    if not quiz_data or parse_issues:
+        return render_template(
+            "quiz/parse-failed.html", log_filename=log_filename,
+            parse_issues=parse_issues[:20], issue_count=len(parse_issues),
+            accepted_count=len(quiz_data), retry_mode="upload",
+        ), 400
 
     # =========================
     # HANDLE LOGO (FINAL, SINGLE SOURCE OF TRUTH)

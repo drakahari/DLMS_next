@@ -501,6 +501,7 @@ class StudyMistakeTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn, conn:
             for table in ('study_mistake_members','study_mistake_actions','study_mistake_passes','study_mistake_state'):
                 conn.execute('DROP TABLE ' + table)
+            conn.execute('DROP TABLE exam_workspace')
             conn.execute('UPDATE schema_meta SET version=11')
             before = {t: list(conn.execute('SELECT * FROM ' + t)) for t in ('quizzes','questions','choices','study_responses','learning_events')}
         original = schema.migrate
@@ -512,7 +513,7 @@ class StudyMistakeTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn, conn:
             self.assertEqual(conn.execute('SELECT version FROM schema_meta').fetchone()[0], 11)
             self.assertEqual(conn.execute("SELECT count(*) FROM sqlite_master WHERE name='study_mistake_state'").fetchone()[0], 0)
-        self.assertEqual(dlms.bootstrap_database(str(path), require_owned_root=False)['version'], 12)
+        self.assertEqual(dlms.bootstrap_database(str(path), require_owned_root=False)['version'], dlms.DLMS_SCHEMA_VERSION)
         self.assertEqual(dlms.bootstrap_database(str(path), require_owned_root=False)['status'], 'current')
         with closing(sqlite3.connect(path)) as conn, conn:
             for table, contents in before.items(): self.assertEqual(list(conn.execute('SELECT * FROM ' + table)), contents)
@@ -810,12 +811,13 @@ class StudyMistakeTests(unittest.TestCase):
             for t,contents in before.items():self.assertEqual(list(conn.execute('SELECT * FROM '+t+' ORDER BY rowid')),contents)
             for table in ('study_mistake_members','study_mistake_actions','study_mistake_passes','study_mistake_state'):
                 conn.execute('DROP TABLE '+table)
+            conn.execute('DROP TABLE exam_workspace')
             conn.execute('UPDATE schema_meta SET version=11')
         # This old-profile staging fixture has no pass state. The supported
         # restore bootstrap upgrades it without inventing eligibility or usage.
         prepared=dlms._prepare_staged_restore_database(str(staged))
         with closing(sqlite3.connect(prepared['path'])) as conn, conn:
-            self.assertEqual(conn.execute('SELECT version FROM schema_meta').fetchone()[0],12)
+            self.assertEqual(conn.execute('SELECT version FROM schema_meta').fetchone()[0],dlms.DLMS_SCHEMA_VERSION)
             self.assertEqual(conn.execute('SELECT count(*) FROM study_mistake_passes').fetchone()[0],0)
             self.assertEqual(conn.execute('SELECT count(*) FROM study_responses').fetchone()[0],1)
 

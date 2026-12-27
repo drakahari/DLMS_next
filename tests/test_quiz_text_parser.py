@@ -56,7 +56,7 @@ Suggested Answer - b
             dlms.parse_questions(source),
         )
 
-    def test_later_and_ambiguous_answer_markers_keep_legacy_semantics(self):
+    def test_conflicting_key_is_rejected_and_comma_list_is_not_truncated(self):
         source = """Question 1 Marker behavior
 A. One
 B. Two
@@ -70,11 +70,51 @@ B. Two
 Correct Answers: A, B
 """
 
-        questions = dlms.parse_questions(source)
+        issues = []
+        questions = dlms.parse_questions(source, issues=issues)
 
-        self.assertEqual(["B"], questions[0]["correct"])
-        self.assertEqual([False, True, False], [c["is_correct"] for c in questions[0]["choices"]])
-        self.assertEqual(["A"], questions[1]["correct"])
+        self.assertEqual([2], [q["number"] for q in questions])
+        self.assertEqual(["A", "B"], questions[0]["correct"])
+        self.assertEqual([True, True], [c["is_correct"] for c in questions[0]["choices"]])
+        self.assertEqual([1], [issue["number"] for issue in issues])
+        self.assertIn("Conflicting answer keys", issues[0]["reasons"][0])
+
+    def test_agreeing_keys_and_non_question_preamble_are_allowed(self):
+        source = """Practice assessment
+Questions below use lettered options.
+
+1. Which apply?
+A. One
+B. Two
+C. Three
+Correct Answers: AC
+Suggested Answer: C, A
+Explanation: The answer set is unchanged.
+"""
+        issues = []
+        questions = dlms.parse_questions(source, issues=issues)
+        self.assertEqual([], issues)
+        self.assertEqual(["A", "C"], questions[0]["correct"])
+
+    def test_unusable_question_blocks_leave_actionable_diagnostics(self):
+        for bad, expected in (
+            ("2. Missing key\nA. One\nB. Two", "No correct answer"),
+            ("2. Wrong key\nA. One\nB. Two\nCorrect Answer: C", "has no choice"),
+            ("2. Broken declaration\nA. One\nB. Two\nCorrect Answer: A, B or C", "Unrecognized answer"),
+            ("2. Unsupported choice\nA: One\nB: Two\nCorrect Answer: A", "Unsupported or empty choice"),
+            ("Q2: Unsupported heading\nA. One\nB. Two\nCorrect Answer: A", "Unsupported question heading"),
+            ("2. Repeated choices\nA. One\nA. Two\nCorrect Answer: A", "Repeated choice letters"),
+            ("2.", "No question text"),
+        ):
+            with self.subTest(bad=bad):
+                issues = []
+                questions = dlms.parse_questions(
+                    "1. Valid\nA. One\nB. Two\nCorrect Answer: A\n\n" + bad,
+                    issues=issues,
+                )
+                self.assertEqual([1], [q["number"] for q in questions])
+                self.assertEqual(1, len(issues))
+                self.assertIn(expected, " ".join(issues[0]["reasons"]))
 
     def test_unrecognized_custom_marker_and_incomplete_blocks_are_skipped(self):
         source = """Question 1 Custom marker

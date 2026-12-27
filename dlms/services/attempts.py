@@ -5,6 +5,8 @@ import json
 import re
 from datetime import datetime
 
+from dlms.persistence import exam_workspace
+
 
 class LearningPayloadError(ValueError):
     """A client learning/attempt payload failed trust-boundary validation."""
@@ -15,6 +17,13 @@ class ExamSourceChanged(LearningPayloadError):
 
     def __init__(self):
         super().__init__("The quiz changed or could not be verified. Keep this attempt open and retry with the original quiz.")
+
+
+class ExamWorkspaceChanged(LearningPayloadError):
+    """An unrecorded submission cannot cross a restore or clear boundary."""
+
+    def __init__(self):
+        super().__init__("This workspace was restored or cleared. The pending Exam was not saved. Check History for saved results, then reopen the quiz and start a new Exam.")
 
 
 LEARNING_MODES = {"exam": "Exam", "study": "Study"}
@@ -856,6 +865,7 @@ def persist_attempt(
     attempt_retry_matches_existing,
     record_learning_event,
     verify_exam_artifact=None,
+    enforce_exam_workspace=False,
     json_module=json,
     print_message=print,
 ):
@@ -865,9 +875,16 @@ def persist_attempt(
     if not cur.connection.in_transaction:
         cur.execute("BEGIN IMMEDIATE")
     receipt = stale_retry = None
-    if (verify_exam_artifact and isinstance(data, dict) and "fingerprint" in data
-            and str(data.get("mode")).strip().lower() == "exam"):
-        receipt, stale_retry = _web_exam_receipt(cur, data, verify_exam_artifact)
+    exam = isinstance(data, dict) and str(data.get("mode")).strip().lower() == "exam"
+    workspace_stale = (enforce_exam_workspace and exam
+                       and not exam_workspace.accepts(cur, data.get("workspaceGeneration")))
+    if verify_exam_artifact and exam and "fingerprint" in data:
+        try:
+            receipt, stale_retry = _web_exam_receipt(cur, data, verify_exam_artifact)
+        except ExamSourceChanged as exc:
+            if workspace_stale:
+                raise ExamWorkspaceChanged() from exc
+            raise
     validated = stale_retry or validate_attempt_payload(cur, data)
     quiz_id = validated["quiz_id"]
     score = validated["score"]
@@ -890,6 +907,11 @@ def persist_attempt(
             "attempt_id": attempt_id,
             "already_recorded": True,
         }
+
+    # A restored snapshot may still contain this exact saved attempt. Acknowledge
+    # it above, but never insert an unrecorded result from the earlier workspace.
+    if workspace_stale:
+        raise ExamWorkspaceChanged()
 
     if verify_exam_artifact and not receipt and mode == "Exam":
         _check_legacy_exam_context(cur, validated, data.get("missedDetails", []))

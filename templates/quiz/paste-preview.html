@@ -147,6 +147,8 @@
                             {% if preset_headers_checked or s.preset == 'preset_headers' %}
                             <input type="hidden" name="preset_headers" value="1">
                             {% endif %}
+                            {% if retry_options and retry_options.auto_cleanup %}<input type="hidden" name="auto_cleanup" value="1">{% endif %}
+
                             <button type="submit"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#settings"></use></svg> Apply This Fix</button>
                         </form>
                         {% endif %}
@@ -318,11 +320,20 @@ function runDiff() {
         </form>
 
         <!-- IMPORTANT: Send CLEANED text forward -->
-        <form action="/process_paste" method="POST">
+        <form action="/process_paste" method="POST" enctype="multipart/form-data">
             <input type="hidden" name="quiz_title" value="{{ quiz_title }}">
             <input type="hidden" name="exam_minutes" value="{{ exam_minutes }}">
             <input type="hidden" name="temp_logo_name" value="{{ preview_logo_name }}">
             <textarea name="quiz_text" style="display:none;">{{ cleaned }}</textarea>
+            <textarea name="retry_source" hidden>{{ "\n" }}{{ retry_source|default(original) }}</textarea>
+            {% if retry_options %}
+            <textarea name="strip_text" hidden>{{ "\n" }}{{ retry_options.strip_text }}</textarea>
+            <textarea name="replace_rules" hidden>{{ "\n" }}{{ retry_options.replace_rules }}</textarea>
+            {% for flag in ("preset_number_prefix", "preset_pdf_spacing", "preset_headers", "auto_cleanup") %}
+            {% if retry_options[flag] %}<input type="hidden" name="{{ flag }}" value="1">{% endif %}
+            {% endfor %}
+            {% endif %}
+
 
             <button type="submit"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#check"></use></svg> Yes, Build My Quiz</button>
         </form>

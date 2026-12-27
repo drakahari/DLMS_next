@@ -31,7 +31,7 @@ class CoreQuizExternalTemplateTests(unittest.TestCase):
         "matching_bank_import": "quiz/matching-bank-import.html",
         "create_short_quiz_page": "quiz/short-builder.html",
         "preview_paste": "quiz/paste-preview.html",
-        "process_paste": "quiz/parse-failed.html",
+        "process_paste": "quiz/paste.html",
         "process_file": "quiz/parse-failed.html",
     }
 

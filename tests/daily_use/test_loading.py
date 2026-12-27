@@ -108,3 +108,46 @@ def test_terminal_response_cannot_uncover_local_recovery_guidance(state,download
     event.errorDomain=lambda:LI.ErrorDomain.HttpStatusCodeDomain;event.errorCode=lambda:400;event.isErrorPage=lambda:False
     DesktopWindow._page_loading_changed(w,event,v,'local')
     assert calls==[]
+
+@pytest.mark.parametrize("next_load", [
+    "current", "download", "started", "failed", "aborted", "foreign",
+    "different-url", "superseded", "old-view", "native-error", "new-guidance",
+])
+def test_local_http_refusal_clears_only_after_its_current_success(next_load):
+    w, view, calls = fixture("local")
+    footer = NS(message="")
+    def show(message):
+        footer.message = message
+    def clear():
+        show("")
+    w.statusBar = lambda: NS(showMessage=show, currentMessage=lambda: footer.message, clearMessage=clear)
+    view.show = lambda: None
+    w.settings_fallback = NS(hide=lambda: None)
+    w._settings_navigation_started = lambda: None
+    refusal = info(LI.LoadStatus.LoadFailedStatus, False, "http://127.0.0.1:8123/library")
+    refusal.errorDomain = lambda: LI.ErrorDomain.HttpStatusCodeDomain
+    refusal.errorCode = lambda: 400
+    refusal.isErrorPage = lambda: False
+    DesktopWindow._page_loading_changed(w, refusal, view, "local")
+    expected = footer.message
+    assert "Local request returned HTTP 400" in expected
+
+    url = "http://127.0.0.1:8123/corrected"
+    view.url = lambda: QUrl(url)
+    status = {"started": LI.LoadStatus.LoadStartedStatus, "failed": LI.LoadStatus.LoadFailedStatus,
+              "aborted": LI.LoadStatus.LoadStoppedStatus}.get(next_load, LI.LoadStatus.LoadSucceededStatus)
+    event_url = url
+    if next_load == "foreign":
+        event_url = url = "https://foreign.invalid/corrected"
+    if next_load == "different-url":
+        event_url = "http://127.0.0.1:8123/other"
+    if next_load == "superseded":
+        view.page = lambda: NS(isLoading=lambda: True)
+    event = info(status, next_load == "download", event_url)
+    event.isErrorPage = lambda: next_load == "native-error"
+    if next_load == "new-guidance":
+        expected = "Backup finished. Inspect its output."
+        w._settings_page_loaded = lambda *_: show(expected)
+    loaded_view = NS() if next_load == "old-view" else view
+    DesktopWindow._page_loading_changed(w, event, loaded_view, "local")
+    assert footer.message == ("" if next_load == "current" else expected)

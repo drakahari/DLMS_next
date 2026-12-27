@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from dlms.persistence import exam_workspace
 from dlms.persistence.study_schema import invalidate_queues, preserve_legacy
 from dlms.persistence.study_mistake_schema import invalidate as invalidate_mistakes
 from dlms.persistence.exam_plan_schema import invalidate as invalidate_plans
@@ -188,6 +189,7 @@ def prepare_staged_restore_database(
     unsupported_schema_error,
     future_schema_error=RestoreFutureSchemaError,
     future_schema_public_error,
+    replace_exam_workspace=True,
     print_message=print,
 ):
     """Migrate, validate, and prepare staged data before live-data mutation."""
@@ -195,6 +197,8 @@ def prepare_staged_restore_database(
     try:
         bootstrap_result = bootstrap_database(database_path)
         with closing(sqlite3.connect(database_path)) as restored_conn, restored_conn:
+            if replace_exam_workspace:
+                exam_workspace.replace(restored_conn)
             invalidate_queues(restored_conn)
             invalidate_mistakes(restored_conn)
             invalidate_plans(restored_conn)
@@ -894,6 +898,7 @@ def reset_quiz_library_core(
         conn.execute("PRAGMA foreign_keys = OFF")
         cur = conn.cursor()
         cur.executescript("""
+            BEGIN IMMEDIATE;
             UPDATE exam_plan_actions SET quiz_id=NULL;
             DELETE FROM study_mistake_members;
             DELETE FROM study_mistake_actions;
@@ -914,6 +919,7 @@ def reset_quiz_library_core(
             DELETE FROM quizzes;
             DELETE FROM sqlite_sequence;
         """)
+        exam_workspace.replace(conn)
         invalidate_queues(conn)
         invalidate_mistakes(conn)
         invalidate_plans(conn)

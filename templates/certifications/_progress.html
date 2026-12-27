@@ -14,6 +14,7 @@
 {{ annual_limits(year) }}</p>
 {% endif %}{% endfor %}
 <p>{% if cycle.data.planning_deadline %}Planning deadline: <strong>{{ cycle.data.planning_deadline }}</strong>{% elif cycle.data.renewal_deadline %}Renewal deadline (user recorded): <strong>{{ cycle.data.renewal_deadline }}</strong>{% elif cycle.data.expiration %}Expires: <strong>{{ cycle.data.expiration }}</strong>{% else %}Planning deadline: <strong>not recorded</strong>{% endif %}. Estimates need issuer eligibility checks.</p>
+{% if estimate.unclassified_amount %}<p>{{ estimate.unclassified_amount }} {{ cycle.data.unit }} in estimated contributions have no unambiguous matching category and are not included in this goal progress.</p>{% endif %}
 {% if estimate.unknown %}<p>{{ estimate.unknown }} course contribution(s) still need an estimate.</p>{% endif %}
 <div class="cert-actions">{{ link(goal_url,'Edit goal' if estimate.known else 'Set renewal goal','build') }}{{ link('/certifications/'+certification.id+'/cycles/'+cycle.id+'/requirements','Manage detailed requirements','build') }}</div>
 <p class="cert-muted"><a href="/help/certifications#renewal-goals">How estimates work</a></p>

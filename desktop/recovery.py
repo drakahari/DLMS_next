@@ -98,6 +98,12 @@ class DurableActions:
         revision = self.app._study_service.assessment_revision(cur, quiz_id)
         return revision
 
+    def _check_exam_workspace(self, cur, payload):
+        from dlms.persistence import exam_workspace
+        if not exam_workspace.accepts(cur, payload.get("workspaceGeneration")):
+            detail = self.app._attempt_service.ExamWorkspaceChanged()
+            raise RecoveryFailure(str(detail), 409, "exam_workspace_changed")
+
     def _validated_exam(self, cur, payload):
         return self.app._validate_attempt_payload(cur, payload)
 
@@ -159,6 +165,8 @@ class DurableActions:
                         prior = {"kind": kind, "id": identifier, "validated_exam": validated_prior}
                         if self._already_committed(conn, prior):
                             return {"ok": True, "attempt_id": identifier, "already_recorded": True}, 200
+                if kind == "exam":
+                    self._check_exam_workspace(cur, payload)
                 # Bind an accepted action to the exact assessment revision before retaining it.
                 revision = self._source(cur, quiz_id, fingerprint)
                 if kind == "study" and payload.get("assessmentRevision") != revision:
@@ -286,6 +294,7 @@ class DurableActions:
                             validate_attempt_payload=self.app._validate_attempt_payload,
                             attempt_retry_matches_existing=self.app._attempt_retry_matches_existing,
                             record_learning_event=self.app._record_learning_event,
+                            enforce_exam_workspace=True,
                             json_module=json, print_message=print,
                         )
                 except self.app._study_service.LearningPayloadError as exc:

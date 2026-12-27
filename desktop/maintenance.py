@@ -19,6 +19,8 @@ import stat
 import sys
 import uuid
 
+from dlms.persistence import exam_workspace
+
 from .backend import acquire_writer_lock
 from .isolation import AREA, NAME, PROJECT, assert_safe_leaf, isolated_environment, profile_paths
 from .frozen_runtime import source_environment, source_import_path
@@ -781,6 +783,13 @@ def _file_sha256(path: Path) -> str:
 
 def _validate_result(scope: str, before: dict[str, list], after: dict[str, list],
                      columns: dict[str, list[str]]) -> None:
+    if scope in {"exam", "quiz", "fresh"}:
+        old_workspace = before.get("exam_workspace", [])
+        new_workspace = after.get("exam_workspace", [])
+        # A scoped clear is not complete until old pending Exams are fenced.
+        if (not exam_workspace.valid_rows(old_workspace) or not exam_workspace.valid_rows(new_workspace)
+                or old_workspace[0][1] == new_workspace[0][1] or new_workspace[0][2] != 1):
+            raise MaintenanceUnresolved("Exam workspace did not advance during the clear")
     if scope == "exam":
         changed = {"attempts", "attempt_answers", "missed_questions"}
         if any(after.get(name) for name in changed):
@@ -838,10 +847,12 @@ def _validate_result(scope: str, before: dict[str, list], after: dict[str, list]
                 raise MaintenanceUnresolved("Quiz reset changed Exam Plan action identity")
     else:  # fresh state intentionally changes nearly everything
         retained_state = {"schema_meta", "study_state", "study_mistake_state", "exam_plan_state",
-                          "review_mark_state", "certification_state"}
+                          "review_mark_state", "certification_state", "exam_workspace"}
         if any(rows for name, rows in after.items() if name not in retained_state):
             raise MaintenanceUnresolved("Fresh-state database is not empty")
         return
+    if scope in {"exam", "quiz"}:
+        changed.add("exam_workspace")
     for name, rows in before.items():
         if name not in changed and after.get(name) != rows:
             raise MaintenanceUnresolved(f"Unrelated table changed during {scope}: {name}")

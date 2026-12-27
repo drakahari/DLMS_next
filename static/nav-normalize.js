@@ -395,13 +395,46 @@
     applyStudyAreaVisibility(visibility);
     cacheStudyAreaVisibility(visibility);
   }).finally(() => { themeQuick.hidden = false; });
+  // The Paste Questions form can hold a draft that is not yet saved. Compare
+  // its current controls to their markup defaults without storing draft values.
+  const pasteDraft = document.querySelector('form.build-workspace[action="/preview_paste"]');
+  const pasteFields = 'input[type="text"], input[type="number"], input[type="checkbox"], input[type="file"], textarea';
+  // A retry page renders retained unsaved input as its markup defaults.
+  const retainedPasteDraft = pasteDraft && document.getElementById('pasteRetryHeading');
+  let lastPasteField = null;
+  pasteDraft?.addEventListener('focus', event => {
+    if (event.target.matches(pasteFields)) lastPasteField = event.target;
+  }, true);
+  const changedPasteFields = () => Array.from(pasteDraft?.querySelectorAll(pasteFields) || []).filter(field => {
+    if (field.disabled) return false;
+    if (field.type === 'file') return Boolean(field.files.length);
+    if (field.type === 'checkbox') return field.checked !== field.defaultChecked;
+    return field.validity.badInput || field.value !== field.defaultValue;
+  });
   themeSelect.addEventListener('change', async () => {
     const previous = themeSelect.dataset.previous || '';
+    if (themeSelect.value === previous) return;
+    const edits = changedPasteFields();
+    if ((retainedPasteDraft || edits.length) && !window.confirm('Changing the theme reloads this page and discards unsaved quiz edits. Change theme and discard edits?')) {
+      themeSelect.value = previous;
+      // On narrow screens the open drawer would cover the restored control.
+      if (window.matchMedia('(max-width: 820px)').matches) {
+        sidebar.classList.remove('open');
+        syncMenuState();
+      }
+      const remembered = lastPasteField?.isConnected && !lastPasteField.disabled;
+      const resume = remembered ? lastPasteField : (edits.find(field => field.name === 'quiz_text') ||
+        edits[0] || pasteDraft.querySelector('[name="quiz_text"]'));
+      resume?.focus();
+      return;
+    }
     themeSelect.disabled = true;
     try {
       const response = await fetch('/api/theme', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({theme:themeSelect.value})});
       if (!response.ok) throw new Error('Theme update failed');
-      window.location.reload();
+      // The retry page is a POST response; never resubmit it to change appearance.
+      if (retainedPasteDraft) window.location.replace('/paste');
+      else window.location.reload();
     } catch (error) {
       if (previous) themeSelect.value = previous;
       themeSelect.disabled = false;

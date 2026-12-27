@@ -299,6 +299,52 @@ class BackupSemanticValidationTests(unittest.TestCase):
         result = dlms._validate_staged_backup_semantics(extracted, report["manifest"])
         self.assertEqual(result["status"], "valid")
 
+    def test_restore_distinguishes_newer_database_from_damaged_backup(self):
+        backup_path, _ = dlms._create_dlms_backup("semantic-version-test")
+        database_name = "DLMS_DATA/results.db"
+        future_db = self.root / "future.db"
+        with zipfile.ZipFile(backup_path) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+        future_db.write_bytes(members[database_name])
+        connection = sqlite3.connect(future_db)
+        try:
+            connection.execute("UPDATE schema_meta SET version = ?", (dlms.DLMS_SCHEMA_VERSION + 1,))
+            connection.execute("CREATE TABLE future_feature (id INTEGER PRIMARY KEY)")
+            connection.commit()
+        finally:
+            connection.close()
+        future = io.BytesIO()
+        with zipfile.ZipFile(future, "w") as archive:
+            for name, content in members.items():
+                archive.writestr(name, future_db.read_bytes() if name == database_name else content)
+
+        client = dlms.app.test_client()
+        staging = self.root / "restore-staging"
+        def upload(content):
+            return client.post(
+                "/settings/backup/restore/stage",
+                data={"backup_file": (io.BytesIO(content), "backup.zip")},
+                headers=csrf_headers(client, "/settings/backup"),
+            )
+        with mock.patch.object(dlms, "BACKUP_RESTORE_STAGING_FOLDER", str(staging)), \
+             mock.patch.object(dlms, "_apply_restored_data") as apply:
+            response = upload(future.getvalue())
+            self.assertEqual(response.status_code, 400)
+            self.assertIn(b"newer DLMS database format", response.data)
+            self.assertIn(b"backup made before the upgrade", response.data)
+            self.assertEqual(list(staging.iterdir()), [])
+
+            response = upload(b"broken ZIP bytes")
+            self.assertEqual(response.status_code, 400)
+            self.assertIn(b"Select an intact DLMS backup ZIP", response.data)
+            self.assertNotIn(b"newer DLMS database format", response.data)
+            self.assertEqual(list(staging.iterdir()), [])
+
+            response = upload(Path(backup_path).read_bytes())
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b"Confirm Restore", response.data)
+            apply.assert_not_called()
+
     def test_app_backup_wrapper_uses_live_paths_inventory_and_summary_helpers(self):
         backup_folder = self.root / "live-backups"
         backup_folder.mkdir()
