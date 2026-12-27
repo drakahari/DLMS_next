@@ -40,17 +40,20 @@ def main():
              "/DOutputRoot="+str(output)]
     if args.test_scope:command.append("/DTestScope=1")
     info=json.loads((candidate/'build-info.json').read_text())
+    from .versioning import STABLE_BACKEND_BY_RELEASE
     if info.get('target') == 'Windows 11 x86-64 Desktop':
-        if (info.get('release') != args.candidate or args.candidate != 'windows-332-stable1'
-                or info.get('application_version') != '3.3.2' or info.get('backend_version') != '3.3.2'):
+        expected_version = STABLE_BACKEND_BY_RELEASE.get(args.candidate)
+        if (info.get('release') != args.candidate or not expected_version
+                or info.get('application_version') != expected_version or info.get('backend_version') != expected_version):
             raise ValueError('Mismatched Windows release identity')
         from .preview_materials import verify
         verify(payload/'_internal/notices/distribution')
         version=info.get('backend_version', '')
-        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version):
-            raise ValueError('Preview backend version must be an exact numeric release')
-        command.extend(['/DPublicPreview=1','/DBackendVersion='+version])
-    elif args.candidate == 'windows-332-stable1':
+        from .versioning import windows_numeric_version
+        numeric_version=windows_numeric_version(version)
+        command.extend(['/DPublicPreview=1','/DBackendVersion='+version,
+                        '/DBackendNumericVersion='+numeric_version])
+    elif args.candidate in STABLE_BACKEND_BY_RELEASE:
         raise ValueError('Stable installer requires the matching public payload')
     command.append(str(ROOT/"package_windows_webview2/installer.iss"))
     def digest(path):
