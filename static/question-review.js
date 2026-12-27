@@ -417,7 +417,7 @@
 
   if (reviewForm) {
     // Serialize the final display order and explicit correctness decisions, including hidden cards.
-    reviewForm.addEventListener("submit", () => {
+    const serializeReview = () => {
       const payload = [];
       document.querySelectorAll(".pdf-import-question-card").forEach((card) => {
         const choices = [];
@@ -466,6 +466,8 @@
       });
       const hidden = document.getElementById("pdfReviewPayload");
       if (hidden) hidden.value = JSON.stringify(payload);
-    });
+    };
+    reviewForm.addEventListener("submit", serializeReview);
+    reviewForm.addEventListener("dlms:serialize-review", serializeReview);
   }
 })();

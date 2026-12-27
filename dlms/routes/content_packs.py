@@ -233,6 +233,7 @@ def delete_content_pack(dependencies):
         if migration["references"]:
             message += f" Preserved {migration['references']} legacy image reference(s) in quiz-owned storage."
         flash(message, "success")
+        return redirect("/content-packs#pack-delete-result")
     except InvalidContentPackFolderError:
         flash("Invalid Content Pack folder.", "error")
     except ContentPackFolderNotFoundError:

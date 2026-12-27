@@ -248,7 +248,7 @@
 <div class="pdf-bank-row">
 <a class="pdf-bank-row-main" href="/pdf-import/bank/{{ bank.id }}">
 <div><strong>{{ bank.title }}</strong><small>{{ bank.source_name }}</small></div>
-<div class="pdf-bank-row-stats"><span>{{ bank.active_count }} included</span><span>{{ bank.used_count }} used in quizzes</span><span>{{ bank.generated_count }} quiz{% if bank.generated_count != 1 %}zes{% endif %} generated</span></div>
+<div class="pdf-bank-row-stats"><span>{{ bank.active_count }} included</span><span>{% if bank.ambiguous_legacy_usage %}{{ bank.used_count }} confirmed used · Older usage could not be assigned{% else %}{{ bank.used_count }} used in quizzes{% endif %}</span><span>{{ bank.generated_count }} quiz{% if bank.generated_count != 1 %}zes{% endif %} generated</span></div>
 <span class="pdf-bank-open">Open →</span>
 </a>
 <form class="pdf-bank-manage-action" method="POST" action="/pdf-import/bank/{{ bank.id }}/delete" data-pdf-bank-kind="question" data-pdf-bank-title="{{ bank.title }}">

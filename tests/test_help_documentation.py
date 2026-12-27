@@ -220,7 +220,7 @@ class HelpDocumentationTests(unittest.TestCase):
             "Choose the narrowest reset",
             "Reset Quiz Library &amp; Results",
             "Clear Imported / Source Content",
-            "Packs marked as protected are preserved",
+            "Packs marked as protected and unfinished External AI and OCR Matching reviews are preserved",
             "Reset Application Settings",
             "application lifecycle, and Quiz Library folder preferences",
             "Quizzes keep their existing folder assignments",

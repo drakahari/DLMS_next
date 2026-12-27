@@ -6,6 +6,7 @@ import random
 import re
 import secrets
 from copy import deepcopy
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
@@ -23,6 +24,11 @@ from flask import (
 )
 
 from dlms.parsing.smart_pdf import pdf_explicit_answer_count, pdf_has_duplicate_choices
+from dlms.persistence.pdf_banks import (
+    pdf_bank_number_set,
+    pdf_bank_question_row_number,
+    pdf_question_bank_used_rows,
+)
 from dlms.services.ocr import OCRCancelledError
 from dlms.services.ocr_screenshots import OCRTaskBusyError
 from dlms.services import question_review as _question_review_service
@@ -146,6 +152,13 @@ def _pdf_submitted_question_at_index(submitted_items, index):
     )
 
 
+def _pdf_bank_source_number(question):
+    """Review/bank position is not a PDF label on an unresolved hybrid row."""
+    if question.get("source_number_unverified"):
+        return None
+    return int(question.get("original_number") or question.get("number") or 0) or None
+
+
 def _select_pdf_bank_questions(
     bank, mode="random", count=50, start_number=1, end_number=None
 ):
@@ -174,9 +187,8 @@ def _select_pdf_bank_questions(
         selected = [
             question
             for question in active
-            if start_number
-            <= int(question.get("original_number") or question.get("number") or 0)
-            <= end_number
+            if (source_number := _pdf_bank_source_number(question)) is not None
+            and start_number <= source_number <= end_number
         ]
         if not selected:
             raise ValueError("No active questions fall within that range.")
@@ -190,8 +202,8 @@ def _select_pdf_bank_questions(
         candidates = [
             question
             for question in active
-            if int(question.get("original_number") or question.get("number") or 0)
-            >= start_number
+            if (source_number := _pdf_bank_source_number(question)) is not None
+            and source_number >= start_number
         ]
         if not candidates:
             raise ValueError(
@@ -200,16 +212,10 @@ def _select_pdf_bank_questions(
         return candidates[:count]
 
     if mode == "unused":
-        used = {
-            int(number)
-            for number in (bank.get("used_question_numbers") or [])
-            if str(number).isdigit()
-        }
+        used_rows, _ambiguous = pdf_question_bank_used_rows(bank)
         candidates = [
-            question
-            for question in active
-            if int(question.get("original_number") or question.get("number") or 0)
-            not in used
+            question for question in active
+            if pdf_bank_question_row_number(question) not in used_rows
         ]
         if not candidates:
             raise ValueError(
@@ -988,6 +994,9 @@ def pdf_import_ocr_start(dependencies, draft_id):
         ]
         for question in direct_result.get("questions") or []:
             question["pdf_source_number"] = int(question.get("number") or 0)
+            if direct_result.get("recovery_mode"):
+                # Manual fallback rows may only have a page-local review index.
+                question["pdf_source_number_untrusted"] = True
         sources = [
             {
                 "id": secrets.token_hex(10),
@@ -1862,6 +1871,32 @@ def _pdf_draft_review_view(draft, requested_type):
     }
 
 
+def _pdf_hybrid_number_candidates(draft):
+    """Provide only nonconflicting OCR suggestions on a mixed PDF review."""
+    questions = draft.get("questions") or []
+    if draft.get("source_kind") != "user-provided-pdf-ocr" or not draft.get("selective_page_ocr"):
+        return None
+    if not (draft.get("terminal_answer_key_pages") or any(
+        question.get("pdf_source_number") for question in questions
+    )):
+        return None
+    selectable = {
+        question["pdf_source_number"] for question in questions
+        if type(question.get("pdf_source_number")) is int and question["pdf_source_number"] > 0
+        and not question.get("pdf_source_number_untrusted")
+    }
+    candidates = {
+        index: question["ocr_metadata"].get("printed_question_candidate")
+        for index, question in enumerate(questions)
+        if (question.get("ocr_metadata") or {}).get("source_type") == "pdf_page"
+    }
+    counts = Counter(candidates.values())
+    return {
+        index: number for index, number in candidates.items()
+        if type(number) is int and number > 0 and counts[number] == 1 and number not in selectable
+    }
+
+
 def _pdf_question_retry_view(draft):
     """Reopen a staged repair only for the question interpretation."""
     retry = draft.get("question_review_edits")
@@ -1950,69 +1985,121 @@ def pdf_import_review(dependencies, draft_id):
                 metadata["preview_url"] = preview_url
             except (FileNotFoundError, ValueError, OSError):
                 pass
+    hybrid_candidates = _pdf_hybrid_number_candidates(review_draft)
+    if hybrid_candidates is not None:
+        for index, question in enumerate(review_draft.get("questions") or []):
+            question["hybrid_source_number"] = True
+            question["ocr_number_candidate"] = hybrid_candidates.get(index)
     return render_template("pdf_import/review-question-bank.html", draft=review_draft)
 
 
-# Build the saved term bank from the original draft and the edits submitted during review.
-def _save_pdf_glossary_draft(dependencies, draft, draft_id):
-    bank_title = (request.form.get("quiz_title") or "").strip()
-    if not bank_title:
-        flash("Terminology bank title is required.", "error")
-        return _pdf_review_redirect(draft_id)
-
-    raw_payload = (request.form.get("term_review_payload") or "").strip()
+def _pdf_glossary_editor_rows(originals):
+    """Match editor rows by position without accepting submitted source metadata."""
+    raw_payload = request.form.get("term_review_payload")
+    if raw_payload is None:
+        # Older direct callers omit editor fields and save the original parsed rows.
+        return [{
+            **original,
+            "term": str(original.get("term") or ""),
+            "definition": str(original.get("definition") or ""),
+            "excluded": False,
+            "selected": False,
+            "boundary_confirmed": False,
+        } for original in originals], True
     try:
-        submitted_items = json.loads(raw_payload) if raw_payload else []
-    except Exception:
-        submitted_items = []
-    if not isinstance(submitted_items, list):
-        submitted_items = []
+        submitted = json.loads(raw_payload)
+    except (ValueError, RecursionError):
+        submitted = None
+
+    by_index = {}
+    ambiguous = set()
+    complete = isinstance(submitted, list)
+    for item in submitted if complete else []:
+        index = item.get("index") if isinstance(item, dict) else None
+        if type(index) is not int or not 0 <= index < len(originals):
+            complete = False
+            continue
+        if index in by_index or index in ambiguous:
+            complete = False
+            ambiguous.add(index)
+            by_index.pop(index, None)
+            continue
+        by_index[index] = item
+
+    complete = complete and len(by_index) == len(originals)
+    rows = []
+    for index, original in enumerate(originals):
+        item = by_index.get(index, {})
+        term = item.get("term")
+        definition = item.get("definition")
+        excluded = item.get("exclude", False)
+        if not isinstance(term, str) or not isinstance(definition, str) or type(excluded) is not bool:
+            complete = False
+        rows.append({
+            **original,
+            "term": term if isinstance(term, str) else str(original.get("term") or ""),
+            "definition": definition if isinstance(definition, str) else str(original.get("definition") or ""),
+            "excluded": excluded is True,
+            "selected": item.get("selected") is True,
+            "boundary_confirmed": item.get("boundary_confirmed") is True,
+        })
+    return rows, complete
+
+
+# Build the saved term bank from the original source and the complete set of editor values.
+def _save_pdf_glossary_draft(dependencies, draft, draft_id):
+    entered_title = request.form.get("quiz_title", "")
+    entered_timer = request.form.get("exam_minutes", "")
+    current_filter = request.form.get("term_review_filter")
+    if current_filter not in ("all", "complete", "review", "incomplete"):
+        current_filter = "all"
+    rows, complete_payload = _pdf_glossary_editor_rows(draft.get("terms") or [])
+    bank_title = entered_title.strip()
+    title_error = "" if bank_title else "Enter a terminology bank title."
+    if not complete_payload:
+        form_error = "DLMS could not read every term edit. Review the rows before saving again."
+    elif not rows:
+        form_error = "No terminology records were available to save."
+    else:
+        form_error = ""
 
     bank_terms = []
-    originals = draft.get("terms") or []
-    for index, original in enumerate(originals):
-        submitted = next(
-            (
-                item
-                for item in submitted_items
-                if isinstance(item, dict) and int(item.get("index", -1)) == index
-            ),
-            None,
-        )
-        excluded = bool((submitted or {}).get("exclude"))
-        term = str(
-            (submitted or {}).get("term")
-            if submitted is not None
-            else original.get("term") or ""
-        ).strip()
-        definition = str(
-            (submitted or {}).get("definition")
-            if submitted is not None
-            else original.get("definition") or ""
-        ).strip()
+    for index, row in enumerate(rows):
+        term, definition = row["term"].strip(), row["definition"].strip()
         valid = bool(term and definition)
-        if not excluded and not valid:
-            flash(
-                f"Term {original.get('number')} needs both a term and definition. Repair it or exclude it.",
-                "error",
-            )
-            return _pdf_review_redirect(draft_id)
-        bank_terms.append(
-            {
-                "number": index + 1,
-                "term": term,
-                "definition": definition,
-                "pages": original.get("pages") or [],
-                "parser_status": original.get("status")
-                or ("complete" if valid else "incomplete"),
-                "parser_issues": original.get("issues") or [],
-                "active": not excluded and valid,
-            }
-        )
+        errors = {}
+        if not row["excluded"]:
+            if not term:
+                errors["term"] = "Enter a term or exclude this row."
+            if not definition:
+                errors["definition"] = "Enter a definition or exclude this row."
+            if row.get("boundary_confirmation_required") and not row["boundary_confirmed"]:
+                errors["boundary"] = "Confirm the term and definition split, or exclude this row."
+        row["field_errors"] = errors
+        bank_terms.append({
+            "number": index + 1,
+            "term": term,
+            "definition": definition,
+            "pages": row.get("pages") or [],
+            "parser_status": row.get("status") or ("complete" if valid else "incomplete"),
+            "parser_issues": row.get("issues") or [],
+            "active": not row["excluded"] and valid,
+        })
 
-    if not bank_terms:
-        flash("No terminology records were available to save.", "error")
-        return _pdf_review_redirect(draft_id)
+    if title_error or form_error or any(row["field_errors"] for row in rows):
+        # Show the posted editor, not a fresh copy of the parser's draft. None
+        # of these edits (or source metadata) is written until a valid save.
+        # Return a normal page so Desktop can display actionable form errors.
+        return _render_pdf_glossary_review({
+            **draft,
+            "quiz_title": entered_title,
+            "exam_minutes": entered_timer,
+            "terms": rows,
+            "review_filter": current_filter,
+            "title_error": title_error,
+            "form_error": form_error,
+            "save_rejected": True,
+        })
 
     bank_id = (
         "pdfterms_"
@@ -2027,9 +2114,7 @@ def _save_pdf_glossary_draft(dependencies, draft, draft_id):
         "source_kind": draft.get("source_kind") or "user-provided-pdf",
         "redistribution_status": "not-cleared-for-redistribution",
         "created_at": dependencies.timestamp_now(),
-        "default_exam_minutes": dependencies.normalize_exam_minutes(
-            request.form.get("exam_minutes")
-        ),
+        "default_exam_minutes": dependencies.normalize_exam_minutes(entered_timer),
         "page_count": draft.get("page_count") or 0,
         "terms": bank_terms,
         "used_term_numbers": [],
@@ -2135,6 +2220,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id, source_draft):
         return _pdf_review_redirect(draft_id)
 
     originals = draft.get("questions") or []
+    hybrid_candidates = _pdf_hybrid_number_candidates(draft)
     # Capture every row before checking the first one. A failed save must not
     # undo repairs elsewhere, or replace an alternate interpretation or OCR source.
     edits = []
@@ -2150,6 +2236,9 @@ def _save_pdf_question_draft(dependencies, draft, draft_id, source_draft):
                 continue
         try:
             edits.append(_pdf_question_review_edits(original, submitted))
+            if hybrid_candidates is not None and index in hybrid_candidates:
+                # The candidate comes only from staged OCR, never a posted number.
+                edits[-1]["ocr_number_confirmed"] = request.form.get(f"ocr_number_confirmed_{index}") == "1"
         except ValueError as exc:
             error = error or str(exc)
             edits.append({})
@@ -2231,10 +2320,23 @@ def _save_pdf_question_draft(dependencies, draft, draft_id, source_draft):
                 + " | ".join(feedback_parts)
             ).strip()
 
+        source_number = int(original.get("number") or index + 1)
+        source_number_unverified = False
+        if draft.get("source_kind") == "user-provided-pdf-ocr":
+            printed = original.get("pdf_source_number")
+            if type(printed) is int and printed > 0 and not original.get("pdf_source_number_untrusted"):
+                source_number = printed
+            elif hybrid_candidates is not None:
+                confirmed_number = hybrid_candidates.get(index) if row.get("ocr_number_confirmed") else None
+                if confirmed_number is not None:
+                    source_number = confirmed_number
+                else:
+                    source_number_unverified = True
         bank_questions.append(
             {
                 "number": index + 1,
-                "original_number": int(original.get("number") or index + 1),
+                "original_number": source_number,
+                **({"source_number_unverified": True} if source_number_unverified else {}),
                 "question": question,
                 "choices": choices,
                 "correct_answers": correct_answers,
@@ -2270,6 +2372,7 @@ def _save_pdf_question_draft(dependencies, draft, draft_id, source_draft):
         "page_count": draft.get("page_count") or 0,
         "questions": bank_questions,
         "used_question_numbers": [],
+        "used_question_row_numbers": [],
         "generated_quizzes": [],
     }
     dependencies.save_pdf_question_bank(bank)
@@ -2334,16 +2437,13 @@ def pdf_question_bank_page(dependencies, bank_id):
         for question in questions
         if isinstance(question, dict) and not question.get("active", True)
     ]
-    used = {
-        int(number)
-        for number in (bank.get("used_question_numbers") or [])
-        if str(number).isdigit()
-    }
+    used_rows, ambiguous_legacy_numbers = pdf_question_bank_used_rows(bank)
     max_number = max(
         [
-            int(question.get("original_number") or question.get("number") or 0)
+            source_number
             for question in questions
             if isinstance(question, dict)
+            and (source_number := _pdf_bank_source_number(question)) is not None
         ]
         or [1]
     )
@@ -2354,8 +2454,9 @@ def pdf_question_bank_page(dependencies, bank_id):
         questions=questions,
         active=active,
         excluded=excluded,
-        used=used,
+        used_rows=used_rows,
         default_count=default_count,
+        ambiguous_legacy_numbers=sorted(ambiguous_legacy_numbers),
         max_number=max_number,
     )
 
@@ -2390,16 +2491,30 @@ def pdf_question_bank_generate(dependencies, bank_id):
 
         try:
             selected_numbers = [
-                int(question.get("original_number") or question.get("number") or 0)
-                for question in selected
+                source_number for question in selected
+                if (source_number := _pdf_bank_source_number(question)) is not None
             ]
-            used = {
-                int(number)
-                for number in (bank.get("used_question_numbers") or [])
-                if str(number).isdigit()
-            }
-            used.update(number for number in selected_numbers if number)
+            unverified_rows = [
+                int(question["number"]) for question in selected
+                if question.get("source_number_unverified")
+            ]
+            row_numbers = [
+                row_number for question in selected
+                if (row_number := pdf_bank_question_row_number(question)) is not None
+            ]
+            used_rows, ambiguous_legacy_numbers = pdf_question_bank_used_rows(bank)
+            bank["used_question_row_numbers"] = sorted(used_rows | set(row_numbers))
+            if ambiguous_legacy_numbers:
+                bank["ambiguous_legacy_question_numbers"] = sorted(ambiguous_legacy_numbers)
+
+            # Keep historical source-number fields for provenance only.
+            used = pdf_bank_number_set(bank.get("used_question_numbers"))
+            used_unverified = pdf_bank_number_set(bank.get("used_unverified_row_numbers"))
+            used.update(selected_numbers)
             bank["used_question_numbers"] = sorted(used)
+            if unverified_rows:
+                used_unverified.update(unverified_rows)
+                bank["used_unverified_row_numbers"] = sorted(used_unverified)
             bank.setdefault("generated_quizzes", []).append(
                 {
                     "quiz_id": quiz_id,
@@ -2408,6 +2523,8 @@ def pdf_question_bank_generate(dependencies, bank_id):
                     "selection_mode": mode,
                     "question_count": len(selected),
                     "question_numbers": selected_numbers,
+                    "question_row_numbers": row_numbers,
+                    **({"unverified_row_numbers": unverified_rows} if unverified_rows else {}),
                 }
             )
             dependencies.save_pdf_question_bank(bank)

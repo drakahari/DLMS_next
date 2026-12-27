@@ -33,13 +33,13 @@ TEMPLATE_ROOT = ROOT / "templates"
 class BlueprintClosureTests(unittest.TestCase):
     EXPECTED_BLUEPRINT_RULE_COUNTS = {
         "admin_images": 5,
-        "anki": 12,
+        "anki": 11,
         "content_packs": 8,
         "core": 9,
         "certifications": 23,
         "exam_plans": 7,
         "review_marks": 6,
-        "external_ai": 6,
+        "external_ai": 9,
         "help": 7,
         "history": 14,
         "it": 3,
@@ -79,13 +79,13 @@ class BlueprintClosureTests(unittest.TestCase):
     }
     EXPECTED_DEPENDENCY_TYPES = {
         "dlms.routes.admin_images.AdminImageRouteDependencies": 6,
-        "dlms.routes.anki.AnkiRouteDependencies": 22,
+        "dlms.routes.anki.AnkiRouteDependencies": 20,
         "dlms.routes.content_packs.ContentPackRouteDependencies": 20,
         "dlms.routes.core.CoreRouteDependencies": 18,
         "dlms.routes.exam_plans.ExamPlanDependencies": 4,
         "dlms.routes.certifications.CertificationDependencies": 5,
         "dlms.routes.review_marks.ReviewMarkDependencies": 6,
-        "dlms.routes.external_ai.ExternalAIRouteDependencies": 8,
+        "dlms.routes.external_ai.ExternalAIRouteDependencies": 9,
         "dlms.routes.history.HistoryRouteDependencies": 10,
         "dlms.routes.it.ITStudyDependencies": 5,
         "dlms.routes.law.LawRouteDependencies": 31,
@@ -99,10 +99,10 @@ class BlueprintClosureTests(unittest.TestCase):
         "dlms.routes.quiz.dependencies.QuizLibraryDependencies": 21,
         "dlms.routes.settings.SettingsRouteDependencies": 12,
         "dlms.routes.study_packs.StudyPackRouteDependencies": 26,
-        "dlms.routes.study.StudyRouteDependencies": 4,
+        "dlms.routes.study.StudyRouteDependencies": 5,
     }
     EXPECTED_ROUTE_SIGNATURE_SHA256 = (
-        "fce9343fa56c078dead01fdb5cdf5796bf0ba77c1fe559240f5405648fda5186"
+        "bad43c68b1bdc20f334db2a3fd6f9380f0ad241f3ae8a2fbd838053ba68fd74e"
     )
     EXPECTED_CANONICAL_ALIASES = {
         "certifications.certification_form": ("/certifications/new", {}),
@@ -159,13 +159,13 @@ class BlueprintClosureTests(unittest.TestCase):
         rows.sort(key=lambda row: (row["rule"], row["endpoint"], row["methods"]))
         return json.dumps(rows, sort_keys=True, separators=(",", ":"))
 
-    def test_entire_explicit_url_map_matches_the_247_rule_closure_signature(self):
+    def test_entire_explicit_url_map_matches_the_275_rule_closure_signature(self):
         rules = self._explicit_rules()
-        self.assertEqual(273, len(rules))
+        self.assertEqual(275, len(rules))
 
         blueprint_rules = [rule for rule in rules if "." in rule.endpoint]
         app_rules = [rule for rule in rules if "." not in rule.endpoint]
-        self.assertEqual(272, len(blueprint_rules))
+        self.assertEqual(274, len(blueprint_rules))
         self.assertEqual([("/api/shutdown", "shutdown_app")], [
             (rule.rule, rule.endpoint) for rule in app_rules
         ])
@@ -290,6 +290,12 @@ class BlueprintClosureTests(unittest.TestCase):
                 name: len(dataclasses.fields(dependency_type))
                 for name, dependency_type in dependency_types.items()
             },
+        )
+        self.assertIn(
+            "quiz_folder",
+            {field.name for field in dataclasses.fields(
+                dependency_types["dlms.routes.study.StudyRouteDependencies"]
+            )},
         )
         self.assertTrue(
             all(

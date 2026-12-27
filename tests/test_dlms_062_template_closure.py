@@ -110,7 +110,7 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         from jinja2 import meta
         partials = {path.relative_to(TEMPLATE_ROOT).as_posix(): path
                     for path in (TEMPLATE_ROOT / "settings").glob("_*.html")}
-        self.assertEqual({"settings/_storage-usage.html"}, set(partials))
+        self.assertEqual({"settings/_storage-usage.html", "settings/_publication-recovery-attention.html"}, set(partials))
         included = set()
         for page in (TEMPLATE_ROOT / "settings").glob("*.html"):
             if not page.name.startswith("_"):
@@ -173,7 +173,10 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         templates = sorted(TEMPLATE_ROOT.rglob("*.html"))
         # Includes the issuer-neutral certification tracking, matches, progress and relationship partials.
         # Both PDF review screens share the interpretation switch.
-        self.assertEqual(90, len(templates))
+        self.assertEqual(92, len(templates))
+        for fragment in ("certifications/_training_edit_impact.html",
+                         "settings/_publication-recovery-attention.html"):
+            self.assertIn(TEMPLATE_ROOT / fragment, templates)
         switch = "pdf_import/_review-interpretation.html"
         self.assertIn(TEMPLATE_ROOT / switch, templates)
         for review in ("review-glossary.html", "review-question-bank.html"):

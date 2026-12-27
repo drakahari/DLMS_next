@@ -125,6 +125,7 @@ def test_restore_preflight_failure_never_mutates_live_data(tmp_path, monkeypatch
     callbacks = {name: Mock() for name, p in inspect.signature(restore.complete_staged_restore).parameters.items()
                  if p.kind == p.KEYWORD_ONLY}
     callbacks.update(restore_staging_dir=lambda _: str(stage),
+                     has_pending_operation=lambda: False,
                      validate_backup=lambda _: {"uncompressed_bytes": 100, "manifest": {}},
                      db_path=str(tmp_path / "results.db"),
                      create_backup=Mock(return_value=("safety.zip", {"total_uncompressed_bytes": 200})))
@@ -132,6 +133,7 @@ def test_restore_preflight_failure_never_mutates_live_data(tmp_path, monkeypatch
     with pytest.raises(restore.RestoreFailure) as error:
         restore.complete_staged_restore("token", **callbacks)
     assert error.value.outcome == "not_modified"
+    assert error.value.status == 409
     callbacks["apply_data"].assert_not_called()
     callbacks["new_operation"].assert_not_called()
 

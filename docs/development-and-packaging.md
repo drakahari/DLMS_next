@@ -15,7 +15,7 @@ python app.py
 ```
 
 On Windows activate with `.venv\Scripts\activate`. Compatible dependency ranges
-are in `requirements.txt`. The 3.3.5 candidate inherits the 3.3.3 runtime
+are in `requirements.txt`. The 3.3.6 candidate inherits the 3.3.3 runtime
 pins in `requirements-lock.txt`. Dependency review remains open. Use a
 disposable profile with synthetic data. Source OCR needs the local dependencies
 in [OCR packaging](OCR_PACKAGING.md); packaged apps already carry their OCR runtime.
@@ -23,6 +23,12 @@ in [OCR packaging](OCR_PACKAGING.md); packaged apps already carry their OCR runt
 ## Browser launch and process ownership
 
 `--browser` forces a launch attempt; `--no-browser` suppresses it.
+Run `python app.py --help` (or `DLMS --help` for packaged Original) to see
+the supported options without opening a profile. Original listens on port 9001;
+`--host` changes the bind address, not the port. An explicit `--port` or a
+malformed documented option exits with an error before startup. Other unknown
+launcher arguments retain their previous pass-through behavior: Original
+ignores them. Desktop uses its own launcher options and managed local port.
 `DLMS_NO_BROWSER=1` suppresses launch and takes precedence over `--browser`.
 Automatic launch is intended for an interactive desktop session. Headless/SSH
 launch detection does not change the default loopback bind.
@@ -44,12 +50,12 @@ or TLS and must not be exposed directly to the public Internet. See
 Use [Native Release Verification](RELEASE_VERIFICATION.md) and
 [OCR packaging](OCR_PACKAGING.md) for maintained tools and prerequisites. Historic
 3.3.0 target examples there remain historical; they are not current download claims.
-For an authorized build after the [candidate checks](releases/3.3.5-candidate.md),
+For an authorized build after the [candidate checks](releases/3.3.6-candidate.md),
 select the actual platform and exact source.
 
 ```sh
 python -m pip install -r requirements-build.txt
-python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.3.5
+python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.3.6
 ```
 
 Build natively in isolated paths. For Mac diagnosis, the native

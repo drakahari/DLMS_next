@@ -102,9 +102,10 @@ def _deduplicated_learning_answer_events(cur, *, excluded_exam_answers=None):
     """Legacy final outcomes; new Study first difficulty with explicit assistance.
 
     Only learning_events feed estimates. Factual Study history is never replayed
-    after a reset. Assessment edits exclude stale new-contract estimates.
+    after a reset. A verified Study snapshot follows the answered question;
+    older evidence still needs its original exact assessment revision.
     """
-    from .study_sessions import assessment_revision, question_revision
+    from .study_sessions import assessment_revision, question_revision, study_question_evidence_matches
     rows = cur.execute("""
         SELECT id, event_type, quiz_id, question_id, attempt_id, session_id,
                mode, was_correct, response_json, occurred_at
@@ -144,16 +145,20 @@ def _deduplicated_learning_answer_events(cur, *, excluded_exam_answers=None):
         elif excluded_exam_answers is not None:
             excluded_exam_answers[qid] += 1
 
-    factual = cur.execute("""SELECT session_id, question_id, sequence, kind, payload_json FROM study_responses
-                            WHERE session_id IN (SELECT DISTINCT session_id FROM learning_events WHERE event_type IN ('study_answer', 'study_action'))
-                            ORDER BY session_id, sequence""").fetchall() if ordered else []
-    contiguous, feedback_before = {}, {}
+    factual = cur.execute("""SELECT r.event_id,r.session_id,r.question_id,r.ordinal,r.sequence,r.kind,
+                                  r.was_correct,r.payload_json,s.quiz_id
+                            FROM study_responses r JOIN study_sessions s ON s.id=r.session_id
+                            WHERE r.session_id IN (SELECT DISTINCT session_id FROM learning_events WHERE event_type IN ('study_answer', 'study_action'))
+                            ORDER BY r.session_id, r.sequence""").fetchall() if ordered else []
+    contiguous, feedback_before, facts_by_event, manifests, evidence_cache = {}, {}, {}, {}, {}
     for fact in factual:
         session_id = fact["session_id"]
         previous = contiguous.get(session_id, 0)
         if fact["sequence"] == previous + 1:
             contiguous[session_id] = fact["sequence"]
         payload = json.loads(fact["payload_json"])
+        if fact["kind"] == "response":
+            facts_by_event[fact["event_id"]] = (fact, payload)
         if fact["kind"] != "response" or payload.get("selected"):
             feedback_before.setdefault((session_id, fact["question_id"]), fact["sequence"])
     for key, entries in ordered.items():
@@ -163,16 +168,44 @@ def _deduplicated_learning_answer_events(cur, *, excluded_exam_answers=None):
             continue
         sequence, row, payload = graded[0]
         quiz_id = row["quiz_id"]
-        if quiz_id not in revisions:
-            revisions[quiz_id] = assessment_revision(cur, quiz_id)
-        if payload.get("assessment_revision") != revisions[quiz_id]:
-            continue
-        source_id = payload.get("source_id")
-        if source_id:
-            if source_id not in source_revisions:
-                source_revisions[source_id] = question_revision(cur, source_id)
-            if payload.get("source_revision") != source_revisions[source_id]:
+        match = None
+        recorded = facts_by_event.get(row["attempt_id"])
+        if recorded is not None:
+            fact, factual_payload = recorded
+            # Only reuse the snapshot for the same factual response. A
+            # divergent projection after restore cannot inherit that proof.
+            if (fact["quiz_id"], fact["question_id"], fact["session_id"], fact["sequence"],
+                fact["ordinal"], fact["was_correct"], factual_payload.get("questionType"),
+                factual_payload.get("selected")) != (
+                quiz_id, row["question_id"], row["session_id"], sequence,
+                payload.get("question_number"), row["was_correct"], payload.get("question_type"),
+                payload.get("selected")
+            ):
                 continue
+            try:
+                if fact["session_id"] not in manifests:
+                    stored = cur.execute("SELECT manifest_json FROM study_sessions WHERE id=?",
+                                         (fact["session_id"],)).fetchone()
+                    manifests[fact["session_id"]] = json.loads(stored[0])
+                item = manifests[fact["session_id"]][fact["ordinal"] - 1]
+                match = study_question_evidence_matches(
+                    cur, item, question_id=row["question_id"], quiz_id=quiz_id, cache=evidence_cache
+                )
+            except (TypeError, ValueError, KeyError, IndexError):
+                match = False
+        if match is False:
+            continue
+        if match is None:
+            if quiz_id not in revisions:
+                revisions[quiz_id] = assessment_revision(cur, quiz_id)
+            if payload.get("assessment_revision") != revisions[quiz_id]:
+                continue
+            source_id = payload.get("source_id")
+            if source_id:
+                if source_id not in source_revisions:
+                    source_revisions[source_id] = question_revision(cur, source_id)
+                if payload.get("source_revision") != source_revisions[source_id]:
+                    continue
         # Prior observable feedback/actions can survive an LI reset as facts,
         # but cannot restore the old answer's difficulty or count as new evidence.
         prior = feedback_before.get((row["session_id"], row["question_id"]), sequence) < sequence
@@ -264,6 +297,12 @@ def _concept_performance_trend(
     }
 
 
+def _topic_coverage_identity(row):
+    """Use durable lineage, never a same-text legacy guess, for coverage."""
+    identity = canonical_learning_identity(row)
+    return identity if identity[0] == "lineage" else ("physical", row["id"])
+
+
 def _learning_intelligence_topics(cur, now=None, *, scope=None, answer_events=None):
     """Build explainable concept-level learning metrics for DLMS-008/009/010.
 
@@ -301,7 +340,9 @@ def _learning_intelligence_topics(cur, now=None, *, scope=None, answer_events=No
     question_to_identity = {
         row["id"]: canonical_learning_identity(row) for row in question_rows
     }
+    coverage_identity = {row["id"]: _topic_coverage_identity(row) for row in question_rows}
     source_concepts_by_identity = {}
+    source_identities_by_concept = {}
     source_question_ids_by_concept = {}
     source_quiz_ids_by_concept = {}
     for row in question_rows:
@@ -312,6 +353,7 @@ def _learning_intelligence_topics(cur, now=None, *, scope=None, answer_events=No
         identity = question_to_identity[row["id"]]
         for concept_id in concepts_by_question.get(row["id"], []):
             source_concepts_by_identity.setdefault(identity, set()).add(concept_id)
+            source_identities_by_concept.setdefault(concept_id, set()).add(coverage_identity[row["id"]])
             source_question_ids_by_concept.setdefault(concept_id, set()).add(row["id"])
             source_quiz_ids_by_concept.setdefault(concept_id, set()).add(row["quiz_id"])
 
@@ -414,19 +456,30 @@ def _learning_intelligence_topics(cur, now=None, *, scope=None, answer_events=No
             status = "strong"
             status_label = "Strong"
 
+        # Count distinct current source identities, not responses or generated
+        # copies. Evidence with no matching source cannot prove breadth.
+        available = source_identities_by_concept.get(concept["id"], set())
+        answered = {question_to_identity[row["question_id"]] for row in events}
+        covered = len(available & {coverage_identity[row["question_id"]] for row in events})
+        limited_coverage = bool(evidence and available and covered < len(available)
+                                and covered * 2 <= len(available))
+        if limited_coverage and status in {"strong", "proficient"}:
+            status_label = f"{status_label} on practiced questions"
+
         topics.append({
             "concept_id": concept["id"],
             "name": concept["name"],
             "question_count": len(source_question_ids_by_concept.get(concept["id"], set())),
             "quiz_count": len(source_quiz_ids_by_concept.get(concept["id"], set())),
+            "coverage_question_count": len(available),
+            "coverage_answered_count": covered,
+            "limited_coverage": limited_coverage,
+            "broaden_coverage": limited_coverage and status in {"strong", "proficient"},
             "evidence": evidence,
             "attempt_count": len(exam_attempts),
             "study_session_count": len(study_sessions),
             "practice_run_count": len(exam_attempts) + len(study_sessions),
-            "answered_question_count": len({
-                question_to_identity.get(row["question_id"], ("missing", row["question_id"]))
-                for row in events
-            }),
+            "answered_question_count": len(answered),
             "correct": correct,
             "incorrect": incorrect,
             "accuracy": accuracy,
@@ -836,7 +889,7 @@ def _review_schedule_payload(
         },
         "question_summary": question_schedule["summary"],
         "model": {
-            "intervals": "Mastery below 60 = 1 day; 60-74 = 3 days; 75-89 = 7 days; 90+ = 14 days",
+            "intervals": "Mastery below 60 = 1 day; 60-74 = 3 days; 75-89 = 7 days; 90+ = 14 days. Timing reflects practiced questions. You do not need to wait to try questions without recorded answers.",
             "decay": "Retention decay starts only after the scheduled review date. Lower-mastery topics decay faster; the displayed penalty is capped at 35 points.",
             "separation": "Base mastery already includes the existing 10% recency component. Retained mastery adds a separate post-due decay estimate for review timing without changing stored answers or accuracy.",
         },
@@ -875,7 +928,7 @@ def _learning_intelligence_payload(
             "weak_area_rule": "At least 3 responses and mastery below 60 or accuracy below 60",
             "deduplication": "Latest Study response per question/session and one verified current Exam response per question/attempt",
             "trend": "At least 6 responses are required. DLMS compares two adjacent equal windows of 3-5 responses; a change under 15 percentage points is roughly stable.",
-            "coverage": "Question and quiz counts include tagged source material across quizzes and Study Packs, but exclude generated practice copies.",
+            "coverage": "Coverage counts distinct current tagged source questions with recorded answers, not repeat responses or generated copies. Half or fewer answered means limited coverage when source questions remain. Performance scores do not measure breadth or predict readiness.",
             "generated_practice": "Answers in generated practice follow explicit question lineage back to the source question when available. Exam copies must still match the source. Generated practice adds no source-question or quiz coverage.",
             "retention_separation": "Base mastery includes the existing recency component; retained mastery adds explicit post-due decay for review timing.",
         },
@@ -900,6 +953,7 @@ def _learning_profile_payload(
     proficient = [t for t in topics if t.get("status") == "proficient"]
     developing = [t for t in topics if t.get("status") == "developing"]
     insufficient = [t for t in topics if t.get("status") == "insufficient"]
+    coverage_gaps = [t for t in topics if t.get("limited_coverage")]
 
     if scope is None:
         event_counts = cur.execute("""
@@ -953,6 +1007,17 @@ def _learning_profile_payload(
             "title": "Review topics due for reinforcement",
             "detail": f"{due_topics[0]['name']} is due now" + (f" along with {len(due_topics)-1} other topic{'s' if len(due_topics)-1 != 1 else ''}." if len(due_topics) > 1 else "."),
         }
+    elif coverage_gaps:
+        topic = coverage_gaps[0]
+        recommendation = {
+            "kind": "broaden_coverage",
+            "title": "Practice more of the topic",
+            "detail": (
+                f"{topic['name']}: {topic['coverage_answered_count']} of "
+                f"{topic['coverage_question_count']} source questions have recorded answers. "
+                "Use Try unanswered questions in Topic Details to broaden your practice."
+            ),
+        }
     elif insufficient:
         recommendation = {
             "kind": "build_evidence",
@@ -979,7 +1044,7 @@ def _learning_profile_payload(
         }
 
     strongest = sorted(
-        [t for t in measurable if t.get("mastery") is not None],
+        [t for t in measurable if t.get("mastery") is not None and not t.get("limited_coverage")],
         key=lambda t: (-t["mastery"], -t.get("evidence", 0), t["name"].casefold()),
     )[:5]
     weakest = sorted(
@@ -1086,6 +1151,20 @@ def _review_candidates_for_topics(cur, topics, *, scope=None):
     """Return unique source questions associated with the supplied concepts."""
     if not topics:
         return []
+    coverage_first = len(topics) == 1 and topics[0].get("coverage_first")
+    answered_ids = set()
+    if coverage_first:
+        answered_ids = {
+            event["question_id"]
+            for event in _deduplicated_learning_answer_events(cur)
+            if scope is None or event["question_id"] in scope.eligible_question_ids
+        }
+        # Read canonical identities for generated answers as well as sources.
+        answered_identities = {
+            _topic_coverage_identity(row)
+            for row in cur.execute("SELECT id, canonical_question_uid FROM questions")
+            if row["id"] in answered_ids
+        }
     topic_by_id = {t["concept_id"]: t for t in topics}
     rows = cur.execute("""
         SELECT q.id, qc.question_id, qc.concept_id, q.quiz_id, q.question_number,
@@ -1104,6 +1183,8 @@ def _review_candidates_for_topics(cur, topics, *, scope=None):
         if is_generated_question(row):
             continue
         if scope is not None and not scope.allows_source(row):
+            continue
+        if coverage_first and _topic_coverage_identity(row) in answered_identities:
             continue
         g = grouped.setdefault(row["question_id"], {
             "question_id": row["question_id"], "quiz_id": row["quiz_id"],
@@ -1126,7 +1207,7 @@ def _review_candidates_for_topics(cur, topics, *, scope=None):
         # Candidate diversity is a content-deduplication concern, separate
         # from learning lineage. Preserve the existing behavior of offering an
         # exact-equivalent prompt once in a generated review.
-        fingerprint = duplicate_content_identity(
+        fingerprint = _topic_coverage_identity(source_row) if coverage_first else duplicate_content_identity(
             source_row["question_type"],
             source_row["question_text"],
             question_id=source_row["question_id"],

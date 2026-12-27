@@ -1632,6 +1632,21 @@ def _infer_one_question(
     }
 
 
+def _ocr_printed_question_candidate(segment):
+    """Find a confidently read heading, never using the OCR segment ordinal."""
+    candidates = []
+    for index, line in enumerate(segment):
+        marker = re.fullmatch(r"(?:Question|Q)\s*#?\s*(\d{1,6})(?:\s*[:.)-]?\s*(.*))",
+                              line.text, re.I)
+        if marker and (not marker[2] or _looks_like_question(marker[2])):
+            candidates.append((index, int(marker[1]), line.confidence))
+    if len(candidates) == 1:
+        index, number, confidence = candidates[0]
+        if index == 0 and number > 0 and confidence >= 85:
+            return number
+    return None
+
+
 def infer_screenshot_questions(
     observations: Iterable[Any], *, source_id: str, source_index: int
 ) -> dict[str, Any]:
@@ -1665,6 +1680,9 @@ def infer_screenshot_questions(
         )
         if question:
             question["number"] = len(questions) + 1
+            printed_number = _ocr_printed_question_candidate(segment)
+            if printed_number is not None:
+                question["ocr_metadata"]["printed_question_candidate"] = printed_number
             questions.append(question)
     warnings = []
     if len(segments) > OCR_QUESTION_MAX_RECORDS:

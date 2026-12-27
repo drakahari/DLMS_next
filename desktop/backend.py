@@ -16,6 +16,13 @@ from .isolation import PROJECT, assert_safe_leaf, profile_paths
 from .frozen_runtime import source_import_path
 from .processes import reap_owned_group
 
+PUBLICATION_RECOVERY_EXIT = 78
+PUBLICATION_RECOVERY_MESSAGE = (
+    "Quiz publication recovery needs attention. This Local profile was not opened. "
+    "Keep backups and recovery files. Check disk space and data access, then reopen DLMS "
+    "to retry recovery. If the message remains, seek help before deleting anything or resetting."
+)
+
 
 class TrackedIterable:
     """Own a WSGI result and release its outer gate on every close path."""
@@ -144,7 +151,10 @@ def main() -> int:
     import app as captured_app  # noqa: PLC0415
     publication_startup = captured_app._quiz_publication_startup_report
     if publication_startup.get("unsafe") or publication_startup.get("failed"):
-        raise RuntimeError("Quiz publication recovery is unresolved; this Desktop profile remains closed for inspection")
+        print(PUBLICATION_RECOVERY_MESSAGE, file=sys.stderr, flush=True)
+        writer_lock.close()
+        bound.close()
+        return PUBLICATION_RECOVERY_EXIT
     from .import_operations import unresolved_count
     from .pack_operations import reconcile as reconcile_pack_installs
     from .profile_state import read_manifest

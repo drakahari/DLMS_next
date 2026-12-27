@@ -985,6 +985,69 @@ def _pdf_glossary_definition_like(text):
         or re.search(r"\b(?:is|are|refers to|used to|means|describes|consists of|provides|allows|supports)\b", text, re.I)
     )
 
+_PDF_GLOSSARY_EDITORIAL_LABELS = {
+    "glossary", "terms", "definitions", "index", "example", "examples",
+    "for example", "note", "notes", "important note", "warning", "tip",
+    "definition", "term", "further reading", "see also", "key takeaway",
+}
+_PDF_GLOSSARY_BOUNDARY_ISSUE = (
+    "Check where the term ends and the definition begins. "
+    "Correct the split if needed, then confirm it or exclude the row."
+)
+
+
+_PDF_GLOSSARY_ADVISORY_ISSUE = (
+    "A note or further-reading line follows this term. Remove it from the "
+    "definition if unrelated, then confirm the row or exclude it."
+)
+
+
+def _pdf_glossary_contains_advisory(lines):
+    """Distinguish an attached editorial note from a normal example."""
+    for text in lines:
+        label, colon, _ = _pdf_clean_line(text).partition(":")
+        if colon and label.strip().casefold() in {"important note", "further reading"}:
+            return True
+    return False
+
+
+def _pdf_glossary_editorial_line(text):
+    """Leave known editorial labels with the surrounding prose."""
+    label, colon, _ = _pdf_clean_line(text).partition(":")
+    return bool(colon and label.strip().casefold() in _PDF_GLOSSARY_EDITORIAL_LABELS)
+
+
+def _pdf_explicit_glossary_line(line):
+    """Recognize a labelled entry, not an arbitrary colon inside prose."""
+    entry = re.fullmatch(r"([^:]+):\s+(.+)", _pdf_clean_line(line))
+    if not entry:
+        return None
+    term, definition = (part.strip() for part in entry.groups())
+    if not _pdf_glossary_term_like(term):
+        return None
+    # Headings, admonitions and prose continuations aren't glossary labels.
+    if term.casefold() in _PDF_GLOSSARY_EDITORIAL_LABELS:
+        return None
+    connectors = {"a", "an", "and", "as", "at", "for", "in", "of", "on", "or", "the", "to", "with"}
+    for pos, word in enumerate(term.split()):
+        first = next((char for char in word if char.isalnum()), "")
+        if not first or (first.islower() and (pos == 0 or word not in connectors)):
+            return None
+    return term, definition
+
+
+def _pdf_glossary_competing_colon(definition):
+    """A second short, title-like label can be part of the actual term."""
+    alternate = _pdf_explicit_glossary_line(definition)
+    if not alternate:
+        return False
+    prefix = alternate[0]
+    return (
+        len(prefix.split()) <= 4
+        and not re.match(r"^(?:a|an|the|this|these|those|any)\s", prefix, re.I)
+    )
+
+
 def _pdf_split_glossary_line(line):
     """
     Split a same-line 'Term Definition...' record conservatively.
@@ -1026,6 +1089,16 @@ def _pdf_split_glossary_line(line):
                 continue
         return term, definition
     return None
+
+
+def _pdf_glossary_prose_start(text):
+    """Do not propose a guessed split for an ordinary definition sentence."""
+    return bool(re.match(
+        r"^(?:A|An|The|Any)\s+[a-z]|"
+        r"^(?:Evidence|Process|Method|Technique|System|Tool|Software|Hardware)\s+"
+        r"(?:that|which|used|designed|intended|provides|allows|supports)\b",
+        text,
+    ))
 
 
 def _pdf_styled_glossary_header(text):
@@ -1091,15 +1164,33 @@ def _pdf_parse_glossary_styled(pages):
         return None
 
     starts = []
+    styled_count = 0
     for idx, rec in enumerate(styled_stream):
         parsed = _pdf_style_glossary_line(rec["line"])
+        boundary_confirmation = False
+        explicit = _pdf_explicit_glossary_line(rec["text"])
         if parsed:
-            starts.append((idx, parsed[0], parsed[1], rec["page"]))
-    if len(starts) < 4:
+            styled_count += 1
+            # A colon that meets the bold boundary is a delimiter; colons
+            # entirely within bold terms or definition prose are content.
+            if explicit and explicit[0] == parsed[0].rstrip(": "):
+                parsed = explicit
+        elif explicit:
+            # A colon alone is weaker evidence where other rows use bold labels.
+            parsed = explicit
+            boundary_confirmation = True
+        elif not _pdf_glossary_editorial_line(rec["text"]) and not _pdf_glossary_prose_start(rec["text"]):
+            # Keep an identifiable regular-font guess out of the preceding
+            # bold record; it can only become active after a human checks it.
+            parsed = _pdf_split_glossary_line(rec["text"])
+            boundary_confirmation = bool(parsed)
+        if parsed:
+            starts.append((idx, parsed[0], parsed[1], rec["page"], boundary_confirmation))
+    if styled_count < 4:
         return None
 
     terms = []
-    for pos, (start_idx, term, first_definition, start_page) in enumerate(starts):
+    for pos, (start_idx, term, first_definition, start_page, boundary_confirmation) in enumerate(starts):
         end_idx = starts[pos + 1][0] if pos + 1 < len(starts) else len(styled_stream)
         definition_lines = [first_definition]
         pages_used = {start_page}
@@ -1110,8 +1201,11 @@ def _pdf_parse_glossary_styled(pages):
             definition_lines.append(text)
             pages_used.add(rec["page"])
         definition = _pdf_join_wrapped(definition_lines).strip()
-        issues = []
-        status = "complete"
+        issues = [_PDF_GLOSSARY_BOUNDARY_ISSUE] if boundary_confirmation else []
+        if _pdf_glossary_contains_advisory(definition_lines[1:]):
+            issues.append(_PDF_GLOSSARY_ADVISORY_ISSUE)
+            boundary_confirmation = True
+        status = "review" if boundary_confirmation else "complete"
         if not definition:
             status = "incomplete"
             issues.append("No definition text was confidently associated with this term.")
@@ -1122,10 +1216,16 @@ def _pdf_parse_glossary_styled(pages):
             "pages": sorted(p for p in pages_used if p),
             "status": status,
             "issues": issues,
+            **({"boundary_confirmation_required": True} if boundary_confirmation else {}),
         })
 
     complete = sum(1 for item in terms if item["status"] == "complete")
-    if not terms or complete / max(1, len(terms)) < 0.90:
+    # Validate the same bold family as before; additional candidate regular
+    # rows do not make otherwise reliable styled boundaries disappear.
+    styled_complete = sum(
+        bool(item["definition"]) for item, start in zip(terms, starts) if not start[-1]
+    )
+    if styled_complete / styled_count < 0.90:
         return None
     return {
         "terms": terms,
@@ -1177,31 +1277,21 @@ def _pdf_parse_glossary(
     events = []
     for idx, rec in enumerate(stream):
         text = rec["text"]
-        split = split_glossary_line(text)
+        if _pdf_glossary_editorial_line(text):
+            continue
+        explicit = _pdf_explicit_glossary_line(text)
+        split = explicit or split_glossary_line(text)
 
-        # Distinguish a real inline glossary record such as:
-        #   "Access Control A process used to restrict access..."
-        # from a normal definition sentence such as:
-        #   "A chronological record of system activities and events."
-        #
-        # Looking at the whole line with _pdf_glossary_definition_like() was too
-        # aggressive because valid inline glossary records naturally contain
-        # definition-style prose after the term. Instead, only suppress splitting
-        # when the line itself begins like ordinary definition prose.
-        prose_definition_start = bool(re.match(
-            r"^(?:A|An|The|Any)\s+[a-z]|"
-            r"^(?:Evidence|Process|Method|Technique|System|Tool|Software|Hardware)\s+"
-            r"(?:that|which|used|designed|intended|provides|allows|supports)\b",
-            text,
-        ))
-
-        if split and not prose_definition_start:
+        if split and (explicit or not _pdf_glossary_prose_start(text)):
             events.append({
                 "index": idx,
                 "page": rec["page"],
                 "kind": "inline",
                 "term": split[0],
                 "inline_definition": split[1],
+                "boundary_confirmation_required": (
+                    explicit is None or _pdf_glossary_competing_colon(split[1])
+                ),
             })
         elif glossary_term_like(text) and not glossary_definition_like(text):
             events.append({
@@ -1259,7 +1349,8 @@ def _pdf_parse_glossary(
         ]
 
         definition_lines = []
-        issues = []
+        boundary_confirmation = bool(event.get("boundary_confirmation_required"))
+        issues = [_PDF_GLOSSARY_BOUNDARY_ISSUE] if boundary_confirmation else []
         pages_used = {int(event["page"])}
 
         if event["inline_definition"]:
@@ -1281,6 +1372,9 @@ def _pdf_parse_glossary(
             pages_used.update(int(r["page"]) for r in tail)
             issues.append("Definition appeared before the term in PDF reading order; review recommended.")
 
+        if _pdf_glossary_contains_advisory(record["text"] for record in between):
+            issues.append(_PDF_GLOSSARY_ADVISORY_ISSUE)
+            boundary_confirmation = True
         if not definition:
             issues.append("No definition text was confidently associated with this term.")
 
@@ -1292,6 +1386,7 @@ def _pdf_parse_glossary(
             "pages": sorted(pages_used),
             "status": status,
             "issues": issues,
+            **({"boundary_confirmation_required": True} if boundary_confirmation else {}),
         })
 
     # Remove obvious false-positive headings and duplicate term records.

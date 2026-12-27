@@ -35,7 +35,6 @@ class AnkiBlueprintTests(unittest.TestCase):
         "anki.anki_law_tools": ("/anki/law", {"GET"}),
         "anki.anki_printable_flashcards": ("/anki/printable", {"POST"}),
         "anki.export_anki_genanki": ("/export/anki", {"POST"}),
-        "anki.export_anki_missed_tsv": ("/export/anki/missed", {"POST"}),
         "anki.export_anki_quiz_tsv": (
             "/export/anki/quiz/<int:quiz_id>",
             {"GET"},
@@ -61,9 +60,7 @@ class AnkiBlueprintTests(unittest.TestCase):
         "export_anki_tsv_for_quiz",
         "load_study_export_selection",
         "load_attempt_missed_rows",
-        "load_missed_tsv_rows",
         "attempt_history_context",
-        "format_anki_missed_tsv",
         "log_info",
     }
 
@@ -93,7 +90,7 @@ class AnkiBlueprintTests(unittest.TestCase):
             if rule.rule in expected_paths
         }
         self.assertEqual(set(self.EXPECTED_RULES), set(rules))
-        self.assertEqual(12, len(rules))
+        self.assertEqual(11, len(rules))
         for endpoint, (path, methods) in self.EXPECTED_RULES.items():
             with self.subTest(endpoint=endpoint):
                 rule = rules[endpoint]

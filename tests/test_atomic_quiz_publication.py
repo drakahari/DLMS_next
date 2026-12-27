@@ -511,6 +511,7 @@ class AtomicQuizPublicationTests(unittest.TestCase):
             "used_question_numbers": [],
             "generated_quizzes": [],
             "questions": [{
+                "number": 1,
                 "original_number": 1,
                 "question": "Which publication boundary is last?",
                 "choices": [
@@ -525,7 +526,7 @@ class AtomicQuizPublicationTests(unittest.TestCase):
         with mock.patch.object(dlms, "_load_pdf_question_bank", return_value=bank), \
              mock.patch.object(
                  dlms, "_save_pdf_question_bank", side_effect=RuntimeError("accounting failure")
-             ):
+             ) as save_accounting:
             response = client.post("/pdf-import/bank/atomic_pdf/generate", data={
                 "csrf_token": csrf_token(client, "/pdf-import/bank/atomic_pdf"),
                 "quiz_title": "Atomic PDF Practice",
@@ -535,6 +536,7 @@ class AtomicQuizPublicationTests(unittest.TestCase):
             })
         self.assertEqual(302, response.status_code)
         self.assertIn("/edit_quiz/", response.headers["Location"])
+        save_accounting.assert_called_once()
         self.assertEqual(1, self._counts()["quizzes"])
         self.assertEqual(1, len(dlms.load_registry()))
 

@@ -134,10 +134,11 @@ function studyCredentials() {
         answerEncoding: CHOICE_ANSWER_ENCODING, generation: durableStudyGeneration, assessmentRevision: durableStudySession?.assessment_revision};
 }
 
-async function claimDurableStudy(takeover = false) {
+async function claimDurableStudy(takeover = false, {serverRecovery = false} = {}) {
     const variants = captureQuizRecoveryState().matchingVariants;
     const result = await studyRequest("/api/study/session", {
         ...studyCredentials(), fingerprint: quizContentFingerprint, variants, takeover,
+        ...(serverRecovery ? {serverRecovery: true} : {}),
     });
     durableStudySession = result.session;
     studyLearningEventSequence = Math.max(studyLearningEventSequence, result.session.sequence);
@@ -154,24 +155,47 @@ async function claimDurableStudy(takeover = false) {
 }
 
 async function loadDurableStudy() {
-    if (!durableStudySupported) return;
-    const response = await fetch(`/api/study/quiz/${window.QUIZ_ID}`, {cache: "no-store"});
+    if (!durableStudySupported) return null;
+    const requested = new URLSearchParams(window.location.search).get("resumeStudy");
+    const lookup = new URLSearchParams({recover: "1"});
+    if (requested !== null) lookup.set("resumeId", requested);
+    const response = await fetch('/api/study/quiz/' + window.QUIZ_ID + '?' + lookup, {cache: "no-store"});
     if (!response.ok) throw new Error("Saved Study progress could not be loaded. Reload before starting Study.");
     const data = await response.json();
     durableStudyGeneration = data.generation;
-    const saved = data.session;
-    return saved && !saved.completed_at ? saved : null;
+    return {saved: data.session, blocked: data.recovery_blocked, requested};
 }
 
-function renderDurableStudyResume(saved) {
+function renderDurableStudyResume(recoveryStatus) {
     document.getElementById("durableStudyResume")?.remove();
+    const {saved, blocked, requested} = recoveryStatus || {};
     const local = quizRecoveryController?.savedSessionSummary;
     const modeHeading = document.querySelector("#modeSelect .mode-center h2");
-    if (modeHeading) modeHeading.textContent = saved || local ? "Start a new session" : "Select Mode";
-    if (!saved) return;
+    if (modeHeading) modeHeading.textContent = saved || local || blocked ? "Start a new session" : "Select Mode";
+    if (!saved) {
+        if (!blocked) return;
+        const reasons = {
+            older_revision: "This saved Study review was made with an older quiz revision. It cannot resume on the current quiz. Its saved answers are still in Study History.",
+            missing_saves: "This saved Study review is missing earlier saves. Retry them in the original quiz tab if it is still available. Saved history is retained.",
+            missing: "That Study review could not be found for this quiz. No other review was selected.",
+            completed: "That Study review is already finished. It remains in Study History.",
+            unavailable: "That Study review cannot be resumed from this page. Its saved history has not been changed.",
+        };
+        const panel = document.createElement("section");
+        panel.id = "durableStudyResume";
+        panel.className = "study-learning-save-status";
+        const description = document.createElement("p");
+        description.textContent = (reasons[blocked] || reasons.unavailable) + " Select Study Mode to start a new review.";
+        const history = document.createElement("a");
+        history.href = "/study-history";
+        history.textContent = "Open Study History";
+        panel.append(description, history);
+        document.getElementById("modeSelect")?.append(panel);
+        return;
+    }
     // The browser action restores its pending queue and reconciles the same
     // durable session. Do not offer a competing server-only path for that work.
-    if (local?.mode === "Study" && local.learningSessionId === saved.id) {
+    if (local && !local.stale && local.mode === "Study" && local.learningSessionId === saved.id) {
         const browserPanel = document.querySelector(".quiz-recovery-panel");
         let summary = document.getElementById("quizRecoveryDurableSummary");
         if (browserPanel && !summary) {
@@ -188,7 +212,9 @@ function renderDurableStudyResume(saved) {
     panel.id = "durableStudyResume";
     panel.className = "study-learning-save-status";
     const description = document.createElement("p");
-    description.textContent = `Study review saved on this server: ${saved.reviewed} of ${saved.total} questions reviewed. Resume and take over continues this review and stops other tabs from saving to it.`;
+    const selection = requested !== null && requested !== undefined ? "Study review selected from History" : "Unfinished Study review saved on this server";
+    description.textContent = selection + ": " + saved.reviewed + " of " + saved.total
+        + " questions reviewed. Resume and take over continues this review and stops other tabs from saving to it.";
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Resume and take over";
@@ -196,7 +222,9 @@ function renderDurableStudyResume(saved) {
         if (studyModeStartPending) return;
         const recovery = quizRecoveryController?.savedSessionSummary;
         if (recovery) {
-            if (recovery.mode === "Study" && recovery.learningSessionId === saved.id) {
+            if (recovery.stale) {
+                quizRecoveryController.showModeStartConflict();
+            } else if (recovery.mode === "Study" && recovery.learningSessionId === saved.id) {
                 document.querySelector(".quiz-recovery-resume")?.click();
             } else {
                 showQuizRecoveryNotice("This browser has a different saved session. Resume it first, or explicitly choose Start Over before taking over the server review. Nothing has been discarded.");
@@ -204,6 +232,7 @@ function renderDurableStudyResume(saved) {
             return;
         }
         button.disabled = true;
+        studyModeStartPending = true;
         try {
             examMode = false;
             learningSessionId = saved.id;
@@ -219,7 +248,7 @@ function renderDurableStudyResume(saved) {
             index = saved.position;
             studyLearningEventSaves.clear();
             studyLearningEventSequence = saved.sequence;
-            durableStudyReady = claimDurableStudy(true);
+            durableStudyReady = claimDurableStudy(true, {serverRecovery: true});
             const current = await durableStudyReady;
             userAnswers = {};
             Object.entries(current.answers).forEach(([i, answer]) => {
@@ -233,12 +262,22 @@ function renderDurableStudyResume(saved) {
             }
             showActiveQuizUI();
             renderQuestion();
-        } catch (error) { description.textContent = error.message; }
-        finally { button.disabled = false; }
+        } catch (error) {
+            description.textContent = error.message;
+            if (error.status === 409) {
+                button.hidden = true;
+                description.textContent += " Reload the quiz for current recovery options.";
+            }
+        } finally {
+            studyModeStartPending = false;
+            button.disabled = false;
+        }
     });
     if (local) {
         const alternative = document.createElement("p");
-        alternative.textContent = "This is a different review from the saved session in this browser. Resume that session first, or choose Start Over to discard only its browser recovery before taking over this review.";
+        alternative.textContent = local.stale
+            ? "This browser still has work for an older quiz revision. Use its Start Over confirmation before taking over a current review."
+            : "This is a different review from the saved session in this browser. Resume that session first, or choose Start Over to discard only its browser recovery before taking over this review.";
         panel.append(alternative);
     }
     panel.append(description, button);
@@ -594,7 +633,7 @@ async function loadQuiz() {
             let savedStudy = null;
             try {
                 savedStudy = await loadDurableStudy();
-                freshStartVerified = durableStudySupported && !savedStudy;
+                freshStartVerified = durableStudySupported && savedStudy && !savedStudy.saved && !savedStudy.blocked;
             } catch (error) { showQuizRecoveryNotice(error.message); }
             quizRecoveryController = recovery.createController({
                 quizId: window.QUIZ_ID,

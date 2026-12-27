@@ -40,7 +40,7 @@ SCOPE_EFFECTS = {
     "study": "Removes Study sessions, responses and Study learning evidence. Exam attempts, quizzes and settings remain.",
     "learning": "Resets learning estimates and schedules while keeping factual Study and Exam history.",
     "quiz": "Removes quiz records, generated quiz pages and results. Study Packs, certifications and settings remain.",
-    "source": "Removes removable source packs, imports and drafts. Published quiz dependencies are retained.",
+    "source": "Removes removable source packs, imports and their staging. External AI and OCR Matching reviews and published quiz dependencies are retained.",
     "settings": "Restores appearance, navigation and other application defaults. Quizzes and saved history remain.",
     "fresh": "Creates an empty active dataset while retaining existing backup ZIPs. Browser recovery evidence is quarantined.",
 }
@@ -866,7 +866,7 @@ def _validate_files(scope: str, before: dict[str, str], after: dict[str, str],
         "quiz": ("results.db", "backups/", "config/quizzes.json", "data/", "quizzes/",
                  "quiz_assets/", "static/logos/"),
         "source": ("results.db", "backups/", "content_packs/", "pdf_question_banks/",
-                   "pdf_terminology_banks/", "pdf_import_drafts/", "external_ai_drafts/",
+                   "pdf_terminology_banks/", "pdf_import_drafts/",
                    "image_builder_drafts/", "content_pack_staging/", "uploads/",
                    "data/", "quizzes/", "quiz_assets/"),
         "settings": ("backups/", "config/portal.json", "static/bg/"),
@@ -890,7 +890,7 @@ def _validate_files(scope: str, before: dict[str, str], after: dict[str, str],
             raise MaintenanceUnresolved(f"Unrelated file changed during {scope}: {key}")
     if scope == "source":
         cleared_prefixes = ("pdf_question_banks/", "pdf_terminology_banks/", "pdf_import_drafts/",
-                            "external_ai_drafts/", "image_builder_drafts/", "content_pack_staging/",
+                            "image_builder_drafts/", "content_pack_staging/",
                             "uploads/")
         if any(key.startswith(cleared_prefixes) for key in after):
             raise MaintenanceUnresolved("Removable source staging or uploads remain")

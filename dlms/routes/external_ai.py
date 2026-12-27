@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import secrets
+from threading import Lock
+from time import monotonic
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, Response, flash, jsonify, redirect, render_template, request, session, url_for
 
 from dlms.services import external_ai_structured, question_review
 
@@ -24,6 +27,7 @@ class ExternalAIRouteDependencies:
     load_draft: Dependency
     update_review_draft: Dependency
     delete_draft: Dependency
+    restore_draft: Dependency
     publish_quiz: Dependency
     normalize_exam_minutes: Dependency
     print_message: Dependency
@@ -174,6 +178,93 @@ def external_ai_review(dependencies, draft_id):
     return render_template("external_ai/review.html", draft=draft)
 
 
+def _submitted_source():
+    return {
+        name: request.form.get(f"source_{name}", "")
+        for name in ("organization", "dataset", "version", "url", "license")
+    }
+
+
+# Keep at most eight private 4 MiB snapshots in memory for two minutes.
+# Tokens are scoped to the preparing browser session and consumed only once.
+_draft_download_lock = Lock()
+_draft_downloads = {}
+
+
+def _prune_downloads(now):
+    for token, record in list(_draft_downloads.items()):
+        if record[0] <= now:
+            del _draft_downloads[token]
+
+
+def _download_problem(message, status):
+    return jsonify(error=message), status, {"Cache-Control": "no-store"}
+
+
+def external_ai_download_draft(dependencies, draft_id):
+    try:
+        stored = dependencies.load_draft(draft_id)
+    except (OSError, ValueError):
+        return _download_problem("This review draft has expired or is unavailable. Your open editor was not changed.", 404)
+    try:
+        data = external_ai_structured.export_external_ai_draft(
+            stored, request.form.get("review_payload", ""),
+            title=request.form.get("quiz_title", ""), source=_submitted_source(),
+            exam_minutes=dependencies.normalize_exam_minutes(request.form.get("exam_minutes")),
+        )
+    except (ValueError, RecursionError):
+        return _download_problem("DLMS could not prepare this draft file. Your open editor was not changed.", 400)
+
+    owner = session.setdefault("external_ai_draft_download_owner", secrets.token_hex(16))
+    now = monotonic()
+    with _draft_download_lock:
+        _prune_downloads(now)
+        if len(_draft_downloads) >= 8:
+            return _download_problem("Too many draft downloads are pending. Wait a moment and try again.", 429)
+        token = secrets.token_hex(16)
+        _draft_downloads[token] = (now + 120, owner, draft_id, data)
+    return jsonify(download_url=url_for("external_ai.external_ai_take_draft_download", token=token)), 200, {
+        "Cache-Control": "no-store",
+    }
+
+
+def external_ai_take_draft_download(dependencies, token):
+    # HEAD requests and other browser sessions cannot consume the prepared file.
+    if request.method != "GET":
+        return _download_problem("This draft download is unavailable.", 405)
+    owner = session.get("external_ai_draft_download_owner")
+    with _draft_download_lock:
+        _prune_downloads(monotonic())
+        record = _draft_downloads.get(token)
+        if not record or owner is None or not secrets.compare_digest(owner, record[1]):
+            return _download_problem("This draft download is unavailable.", 404)
+        _expires, _owner, draft_id, data = _draft_downloads.pop(token)
+    try:
+        dependencies.load_draft(draft_id)
+    except (OSError, ValueError):
+        return _download_problem("This review draft is no longer available.", 404)
+    return Response(data, mimetype="application/json", headers={
+        "Content-Disposition": 'attachment; filename="DLMS-external-ai-draft.json"',
+        "Cache-Control": "no-store",
+    })
+
+
+
+def external_ai_restore_draft(dependencies):
+    uploaded = request.files.get("draft_file")
+    if not uploaded or not uploaded.filename:
+        return _render_builder(_builder_values(), errors=["Choose a DLMS External AI draft JSON file."], status=400)
+    try:
+        draft_id = dependencies.restore_draft(uploaded.stream)
+    except ValueError as exc:
+        return _render_builder(_builder_values(), errors=[str(exc)], status=400)
+    except (OSError, RuntimeError) as exc:
+        dependencies.print_message(f"[EXTERNAL AI DRAFT RESTORE ERROR] {type(exc).__name__}")
+        return _render_builder(_builder_values(), errors=["The draft could not be restored safely."], status=500)
+    flash("Restored as a new temporary draft. Review and confirm the answers before publishing.", "success")
+    return redirect(url_for("external_ai.external_ai_review", draft_id=draft_id))
+
+
 # Load the original draft again so final submission is checked against the same question set that the editor opened.
 def external_ai_publish(dependencies, draft_id):
     stored, failure = _load_review_or_redirect(dependencies, draft_id)
@@ -303,6 +394,24 @@ def create_external_ai_blueprint(
             "/external-ai/review/<draft_id>/publish",
             "external_ai_publish",
             external_ai_publish,
+            ["POST"],
+        ),
+        (
+            "/external-ai/review/<draft_id>/download-draft",
+            "external_ai_download_draft",
+            external_ai_download_draft,
+            ["POST"],
+        ),
+        (
+            "/external-ai/draft-download/<token>",
+            "external_ai_take_draft_download",
+            external_ai_take_draft_download,
+            ["GET"],
+        ),
+        (
+            "/external-ai/quiz-builder/restore-draft",
+            "external_ai_restore_draft",
+            external_ai_restore_draft,
             ["POST"],
         ),
         (

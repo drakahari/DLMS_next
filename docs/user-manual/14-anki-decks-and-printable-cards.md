@@ -171,8 +171,9 @@ full DLMS quiz library, attempt database, or backup state.
 
 ## Advanced: legacy TSV compatibility
 
-DLMS retains legacy tab-separated Anki export endpoints for compatibility.
-They are not part of the current guided Anki Tools, quiz runtime, History
+DLMS retains a legacy tab-separated export for full quiz choices. Missed
+questions use the Anki deck (.apkg) exports described above. The quiz TSV
+export is not part of the current guided Anki Tools, quiz runtime, History
 Review, or Help workflow. Most users should export an `.apkg` deck or use
 printable cards instead.
 

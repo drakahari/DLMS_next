@@ -594,7 +594,13 @@
       catch (_error) { storageWarning(); return false; }
     }
 
-    function readStored({discardInvalid = true} = {}) {
+    function isOlderQuizRecord(record) {
+      return validateRecordEnvelope(record) && String(record.quiz.id) === context.quizId
+        && (record.quiz.fingerprint !== context.fingerprint
+          || record.quiz.file !== context.quizFile || record.quiz.examMinutes !== context.examMinutes);
+    }
+
+    function readStored({discardInvalid = true, includeOlder = false} = {}) {
       let raw;
       try { raw = localStorage.getItem(storageKey); }
       catch (_error) { storageWarning(); return null; }
@@ -605,6 +611,9 @@
       }
       try {
         const parsed = JSON.parse(raw);
+        // Preserve a well-formed older checkpoint for explicit discard, but
+        // never interpret its answers or pending writes against this revision.
+        if (isOlderQuizRecord(parsed)) return includeOlder ? parsed : null;
         if (!validateRecord(parsed, context)) throw new Error("invalid recovery record");
         return parsed;
       } catch (_error) {
@@ -629,7 +638,11 @@
           } else {
             const parsed = JSON.parse(raw);
             if (validateRecord(parsed, context)) current = parsed;
-            else localStorage.removeItem(storageKey);
+            else if (isOlderQuizRecord(parsed)) {
+              owned = false;
+              notify("Saved work for a different quiz revision was kept. Reload to review recovery options.");
+              return false;
+            } else localStorage.removeItem(storageKey);
           }
         }
       } catch (_error) {
@@ -798,14 +811,16 @@
 
     // Block ordinary mode starts without changing the saved checkpoint or its owner.
     function showModeStartConflict() {
-      const record = readStored({discardInvalid: false});
+      const record = readStored({discardInvalid: false, includeOlder: true});
       if (!record) return false;
       if (!recoveryPanel || recoveryPanel.hidden) {
         recoveryPanel?.remove();
         renderPanel(record);
         options.recoveryChanged?.();
       }
-      notify("Nothing was discarded. Resume your saved quiz or finish saving your submission. To start a new session for this quiz, choose Start Over and confirm.");
+      notify(isOlderQuizRecord(record)
+        ? "Nothing was discarded. This saved work uses an older quiz revision. Choose Start Over and confirm to use the current quiz."
+        : "Nothing was discarded. Resume your saved quiz or finish saving your submission. To start a new session for this quiz, choose Start Over and confirm.");
       return true;
     }
 
@@ -813,32 +828,36 @@
     function renderPanel(record) {
       const modeSelect = document.getElementById("modeSelect");
       if (!modeSelect) return;
+      const older = isOlderQuizRecord(record);
       const panel = document.createElement("section");
       panel.className = "quiz-recovery-panel";
       panel.setAttribute("aria-labelledby", "quizRecoveryTitle");
 
       const title = document.createElement("h3");
       title.id = "quizRecoveryTitle";
-      title.textContent = record.session.phase === "submitting"
+      title.textContent = older ? "Saved work is from an older quiz revision" : record.session.phase === "submitting"
         ? "A submitted attempt may still need confirmation"
         : "Continue your saved quiz?";
       panel.appendChild(title);
 
       const summary = document.createElement("p");
       const savedTime = new Date(record.session.updatedAt).toLocaleString();
-      summary.textContent = record.session.phase === "submitting"
+      summary.textContent = older ? record.session.mode + " Mode · saved " + savedTime
+        : record.session.phase === "submitting"
         ? `${record.session.mode} Mode · submitted ${savedTime}`
         : `${record.session.mode} Mode · Question ${record.view.questionIndex + 1} of ${context.descriptors.length} · saved ${savedTime}`;
       panel.appendChild(summary);
       const explanation = document.createElement("p");
-      explanation.textContent = record.session.phase === "submitting"
+      explanation.textContent = older
+        ? "This checkpoint cannot be resumed or submitted on the current quiz. Its browser work has not been discarded, and saved server history remains."
+        : record.session.phase === "submitting"
         ? "Finish Saving Submitted Attempt retries the same attempt."
         : record.session.mode === "Study"
           ? "Resume restores answers and retries pending saves. For Study, it takes ownership from other tabs and keeps newer server saves."
           : "Resume restores this browser’s Exam answers.";
       explanation.textContent += " To start a new session for this quiz, choose Start Over and confirm.";
       panel.appendChild(explanation);
-      if (record.unacknowledgedStudyEvents.length) {
+      if (!older && record.unacknowledgedStudyEvents.length) {
         const pending = document.createElement("p");
         pending.className = "study-learning-save-status";
         pending.textContent = `${record.unacknowledgedStudyEvents.length} response save${record.unacknowledgedStudyEvents.length === 1 ? "" : "s"} still need confirmation. Use Resume and retry saves before starting other work.`;
@@ -853,7 +872,7 @@
       resume.textContent = record.session.phase === "submitting" ? "Finish Saving Submitted Attempt"
         : record.unacknowledgedStudyEvents.length ? "Resume and retry saves" : "Resume";
       resume.addEventListener("click", record.session.phase === "submitting" ? finishSavedSubmission : resumeSaved);
-      actions.appendChild(resume);
+      if (!older) actions.appendChild(resume);
       const reset = document.createElement("button");
       reset.type = "button";
       reset.className = "quiz-recovery-start-over";
@@ -875,8 +894,8 @@
 
     function initialize() {
       pruneStoredRecords();
-      savedRecord = readStored();
-      if (savedRecord && options.isCompleted?.(savedRecord)) {
+      savedRecord = readStored({includeOlder: true});
+      if (savedRecord && !isOlderQuizRecord(savedRecord) && options.isCompleted?.(savedRecord)) {
         removeStored();
         savedRecord = null;
       }
@@ -885,7 +904,7 @@
         if (event.key !== storageKey) return;
         if (!owned) {
           recoveryPanel?.remove();
-          savedRecord = readStored({discardInvalid: false});
+          savedRecord = readStored({discardInvalid: false, includeOlder: true});
           if (savedRecord) renderPanel(savedRecord);
           options.recoveryChanged?.();
           return;
@@ -930,9 +949,10 @@
       get savedSessionSummary() {
         // Re-read without clearing invalid/stale data. Identity, not mode or
         // title alone, decides whether two continuation actions are equivalent.
-        const record = readStored({discardInvalid: false});
+        const record = readStored({discardInvalid: false, includeOlder: true});
         return record ? {mode: record.session.mode, learningSessionId: record.learningSessionId,
-          phase: record.session.phase, pendingStudySaves: record.unacknowledgedStudyEvents.length} : null;
+          phase: record.session.phase, pendingStudySaves: record.unacknowledgedStudyEvents.length,
+          ...(isOlderQuizRecord(record) ? {stale: true} : {})} : null;
       },
       get ownsState() { return owned; },
     };

@@ -338,8 +338,13 @@ def concept_review_generate(dependencies):
         if topic is None:
             return _review_action_unavailable("That concept is no longer available.", "error")
 
-        candidates = dependencies.review_candidates_for_topics(cur, [topic])
+        coverage_first = request.form.get("practice_mode") == "coverage"
+        candidates = dependencies.review_candidates_for_topics(
+            cur, [dict(topic, coverage_first=True)] if coverage_first else [topic]
+        )
         if not candidates:
+            if coverage_first:
+                return _review_action_unavailable("No tagged source questions without a recorded answer are available for that concept.")
             return _review_action_unavailable("No tagged source questions are available for that concept.")
 
         selected = dependencies.review_select_candidates(

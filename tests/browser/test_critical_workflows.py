@@ -487,6 +487,61 @@ def test_regular_study_genuine_sequence_gap_keeps_resume(browser_stack):
         assert conn.execute("SELECT sequence FROM study_responses WHERE session_id IN (SELECT id FROM study_sessions WHERE quiz_id=?) ORDER BY sequence", (quiz_id,)).fetchall() == [(2,), (4,), (6,), (8,)]
 
 
+def test_older_unfinished_study_review_is_opened_exactly_from_history_after_newer_finish(browser_stack):
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 2)
+    url = base + "/quizzes/" + html
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null && document.querySelector('#choices .choice')")
+    browser.click("#choices .choice[data-index='1']")
+    browser.wait_for("studyLearningEventSaves.size === 0")
+    prior = browser.evaluate("learningSessionId")
+    browser.navigate(url)
+    browser.wait_for("quizRecoveryReady")
+    browser.evaluate("window.confirm = () => true")
+    browser.click(".quiz-recovery-start-over")
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null && document.querySelector('#choices .choice')")
+    newer = browser.evaluate("learningSessionId")
+    assert newer != prior
+    for i in range(2):
+        browser.click("#choices .choice[data-index='0']")
+        browser.wait_for("studyLearningEventSaves.size === 0")
+        if i == 0:
+            browser.click("#nextBtn")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("studyCompletionMessage.includes('Review completed') && !studyCompletionInProgress")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        completed = conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (newer,)).fetchone()[0]
+        assert completed
+        assert conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (prior,)).fetchone()[0] is None
+    browser.navigate(url)
+    browser.wait_for("quizRecoveryReady && document.querySelector('#durableStudyResume button')")
+    assert browser.evaluate("document.querySelector('#durableStudyResume').textContent.includes('1 of 2')")
+    browser.navigate(base + "/study-history/session/" + prior)
+    browser.wait_for("document.querySelector('a[href*=\"resumeStudy=\"]')")
+    browser.click('a[href*="resumeStudy="]')
+    browser.wait_for("quizRecoveryReady && document.querySelector('#durableStudyResume button')")
+    assert browser.evaluate("new URLSearchParams(location.search).get('resumeStudy')") == prior
+    assert browser.evaluate("durableStudySession === null")  # opening History link is read-only
+    browser.click("#durableStudyResume button")
+    browser.wait_for("durableStudySession !== null && !document.querySelector('#quiz').classList.contains('hidden')")
+    assert browser.evaluate("learningSessionId") == prior
+    assert browser.evaluate("userAnswers.q0") == [1]
+    browser.click("#nextBtn")
+    browser.click("#choices .choice[data-index='0']")
+    browser.wait_for("studyLearningEventSaves.size === 0")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("studyCompletionMessage.includes('Review completed') && !studyCompletionInProgress")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        assert conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (newer,)).fetchone()[0] == completed
+        assert conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (prior,)).fetchone()[0]
+        assert conn.execute("SELECT sequence,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+                            (prior,)).fetchall() == [(1, 0), (2, 1)]
+        assert conn.execute("SELECT sequence,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+                            (newer,)).fetchall() == [(1, 1), (2, 1)]
+
+
 def test_study_completion_lookup_preserves_other_and_changed_recovery(browser_stack):
     browser = browser_stack.browser
     browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["companion_html"])
@@ -1790,7 +1845,7 @@ def browser_stack(browser_server, request):
             'user_pref("browser.download.folderList", 2);',
             'user_pref("browser.download.dir", ' + json.dumps(str(downloads)) + ');',
             'user_pref("browser.download.useDownloadDir", true);',
-            'user_pref("browser.helperApps.neverAsk.saveToDisk", "application/octet-stream,application/zip,application/apkg");',
+            'user_pref("browser.helperApps.neverAsk.saveToDisk", "application/octet-stream,application/zip,application/apkg,application/json");',
             'user_pref("browser.download.always_ask_before_handling_new_types", false);',
         ]),
         encoding="utf-8",
@@ -4382,7 +4437,11 @@ def test_quiz_recovery_rejects_bad_state_and_enforces_single_writer(browser_stac
     ) is True
     browser.navigate(quiz_url)
     browser.wait_for("quizRecoveryReady === true")
-    assert browser.evaluate("document.querySelector('.quiz-recovery-panel')") is None
+    assert browser.evaluate("document.querySelector('.quiz-recovery-panel').textContent.includes('older quiz revision')")
+    assert browser.evaluate("document.querySelector('.quiz-recovery-resume')") is None
+    assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") is not None
+    browser.evaluate("window.confirm = () => true")
+    browser.click(".quiz-recovery-start-over")
     assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") is None
 
     browser.click(".exam-mode-btn")
@@ -4675,23 +4734,37 @@ def test_quiz_recovery_fingerprint_invalidation_tracks_playable_content_not_titl
     assert fingerprints["base"] == fingerprints["identical"] == fingerprints["title"]
     assert len({fingerprints[name] for name in ("base", "question", "reorder", "matching", "hotspot", "timer")}) == 6
 
-    quiz_url = f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['recovery_html']}"
-    artifact = browser_stack.data_root / "data" / browser_stack.metadata["recovery_json"]
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 2)
+    quiz_url = f"{browser_stack.base_url}/quizzes/{html}"
+    artifact = browser_stack.data_root / "data" / Path(html).with_suffix(".json").name
     original_bytes = artifact.read_bytes()
     try:
         browser.navigate(quiz_url)
         browser.wait_for("quizRecoveryReady === true")
-        browser.click(".study-mode-btn")
-        browser.wait_for("(!durableStudySupported || durableStudySession !== null) && !document.getElementById('quiz').classList.contains('hidden')")
+        browser.click(".exam-mode-btn")
+        browser.wait_for("quizRecoveryController.ownsState && !document.getElementById('quiz').classList.contains('hidden')")
         browser.click("#choices .choice[data-index='0']")
         storage_key = browser.evaluate("quizRecoveryController.storageKey")
-        browser.navigate(f"{browser_stack.base_url}/")
+        browser.wait_for("localStorage.getItem(quizRecoveryController.storageKey) !== null")
+        old_checkpoint = browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})")
+        assert old_checkpoint is not None
+        browser.navigate(f"{browser_stack.base_url}/library")
+        browser.evaluate(f"localStorage.setItem({json.dumps(storage_key)}, {json.dumps(old_checkpoint)}); true")
         changed = json.loads(original_bytes.decode("utf-8"))
         changed[0]["question"] = "Materially changed recovery question"
         artifact.write_text(json.dumps(changed), encoding="utf-8")
         browser.navigate(quiz_url)
         browser.wait_for("quizRecoveryReady === true")
-        assert browser.evaluate("document.querySelector('.quiz-recovery-panel')") is None
+        assert browser.evaluate("document.querySelector('.quiz-recovery-panel').textContent.includes('older quiz revision')")
+        assert browser.evaluate("document.querySelector('.quiz-recovery-resume, #durableStudyResume button')") is None
+        assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") == old_checkpoint
+        browser.click(".study-mode-btn")
+        assert browser.evaluate("document.querySelector('#quizRecoveryNotice').textContent.includes('Nothing was discarded')")
+        browser.evaluate("window.confirm = () => false")
+        browser.click(".quiz-recovery-start-over")
+        assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") == old_checkpoint
+        browser.evaluate("window.confirm = () => true")
+        browser.click(".quiz-recovery-start-over")
         assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") is None
     finally:
         artifact.write_bytes(original_bytes)
@@ -6654,8 +6727,8 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
         "menuLabel:document.getElementById('menuButton').getAttribute('aria-label'),"
         "menuControls:document.getElementById('menuButton').getAttribute('aria-controls'),"
         "dialogHidden:document.getElementById('deletePackDialog').hidden,"
-        "dialogRole:document.querySelector('.content-pack-delete-dialog').getAttribute('role'),"
-        "dialogModal:document.querySelector('.content-pack-delete-dialog').getAttribute('aria-modal'),"
+        "dialogRole:document.getElementById('deletePackDialog').getAttribute('role'),"
+        "dialogModal:document.getElementById('deletePackDialog').getAttribute('aria-modal'),"
         "importCsrf:document.querySelector(\"form[action='/content-packs/import'] input[name=csrf_token]\")?.value.length>0,"
         "deleteCsrf:document.querySelector(\"form[action='/content-packs/delete'] input[name=csrf_token]\")?.value.length>0"
         "}))()"
@@ -6743,6 +6816,29 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
     browser.click(".pack-more summary")
     browser.click(".content-pack-action.danger")
     browser.wait_for("!document.getElementById('deletePackDialog').hidden")
+    assert browser.evaluate("document.activeElement.id === 'deletePackCancel' && document.querySelector('#deletePackDialog').matches(':modal')")
+    tab = chr(0xE004)
+    browser.press_key(tab)
+    assert browser.evaluate("document.activeElement.type === 'submit' && document.activeElement.form.id === 'deletePackForm'")
+    browser.press_key(tab)
+    assert browser.evaluate("document.activeElement.name === 'confirm_delete'")
+    browser.command("input.performActions", {
+        "context": browser.context, "actions": [{
+            "type": "key", "id": "keyboard", "actions": [
+                {"type": "keyDown", "value": chr(0xE008)},
+                {"type": "keyDown", "value": tab}, {"type": "keyUp", "value": tab},
+                {"type": "keyUp", "value": chr(0xE008)},
+            ],
+        }],
+    })
+    browser.command("input.releaseActions", {"context": browser.context})
+    assert browser.evaluate("document.activeElement.type === 'submit' && document.activeElement.form.id === 'deletePackForm'")
+    browser.press_key(chr(0xE00C))  # Escape cancels and restores the exact opener.
+    assert browser.evaluate("!document.querySelector('#deletePackDialog').open && document.activeElement === document.querySelector('.content-pack-action.danger') && document.activeElement.closest('details').open")
+    assert pack_root.is_dir()
+
+    browser.press_key(chr(0xE007))  # Reopen from the same keyboard-focused button.
+    browser.wait_for("document.querySelector('#deletePackDialog').open && document.activeElement.id === 'deletePackCancel'")
     opened = browser.evaluate(
         "(() => {const dialog=document.getElementById('deletePackDialog');"
         "const checkbox=dialog.querySelector('input[name=confirm_delete]');checkbox.checked=true;"
@@ -6759,7 +6855,8 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
     browser.click("#deletePackDialog button[type=button]")
     assert browser.evaluate(
         "document.getElementById('deletePackDialog').hidden && "
-        "!document.querySelector('#deletePackDialog input[name=confirm_delete]').checked"
+        "!document.querySelector('#deletePackDialog input[name=confirm_delete]').checked && "
+        "document.activeElement === document.querySelector('.content-pack-action.danger') && document.activeElement.closest('details').open"
     ) is True
 
     browser.evaluate(
@@ -6791,6 +6888,24 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
         "exportHref": f"/content-packs/export/{encoded_folder}",
         "injected": False,
     }
+
+    # Ordinary confirmed deletion redirects to a surviving success target.
+    target = browser_stack.data_root / "content_packs" / "browser-delete-target"
+    shutil.copytree(pack_root, target)
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    manifest.update(id="browser_delete_target", name="Browser Delete Target")
+    (target / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    browser.navigate(f"{base_url}/content-packs")
+    row = '[data-name="Browser Delete Target"]'
+    browser.click(f"{row} .pack-more summary")
+    browser.click(f"{row} .content-pack-action.danger")
+    browser.click("#deletePackDialog button[type=submit]")
+    assert target.is_dir() and browser.evaluate("document.querySelector('#deletePackDialog').open")
+    browser.click("#deletePackDialog input[name=confirm_delete]")
+    browser.click("#deletePackDialog button[type=submit]")
+    browser.wait_for("document.activeElement.matches('[data-pack-delete-result]')")
+    assert "browser-delete-target" in browser.evaluate("document.activeElement.textContent")
+    assert not target.exists() and pack_root.is_dir()
 
 
 def test_pack_manager_sorting_keeps_details_and_actions_with_packs(browser_stack):
@@ -9212,6 +9327,183 @@ def test_segment19_smart_pdf_and_advanced_authoring_external_templates(browser_s
     assert saved_editor_data["images"][0]["edits"] == [
         {"type": "mask", "x": .1, "y": .1, "w": .2, "h": .2, "style": "blur"}
     ]
+
+
+def test_glossary_validation_keeps_every_edit_and_focuses_the_missing_definition(browser_stack):
+    browser = browser_stack.browser
+    data_root = browser_stack.data_root
+    draft_id = "glossary_retry_browser"
+    drafts = data_root / "pdf_import_drafts"
+    drafts.mkdir(exist_ok=True)
+    draft_file = drafts / f"{draft_id}.json"
+    draft_file.write_text(json.dumps({
+        "id": draft_id, "document_type": "glossary", "source_kind": "user-provided-pdf",
+        "source_name": "Synthetic terms.pdf", "page_count": 1, "detection": {},
+        "quiz_title": "Original title", "exam_minutes": 30,
+        "summary": {"detected": 3, "complete": 2, "review": 1, "incomplete": 0},
+        "terms": [
+            {"number": i, "term": f"Original term {i}", "definition": f"Original definition {i}",
+             "pages": [1], "status": "review" if i == 1 else "complete", "issues": []}
+            for i in (1, 2, 3)
+        ],
+    }), encoding="utf-8")
+    original = draft_file.read_bytes()
+    banks = data_root / "pdf_terminology_banks"
+    before = set(banks.glob("*.json"))
+    browser.navigate(f"{browser_stack.base_url}/pdf-import/review/{draft_id}")
+    browser.wait_for("document.querySelector('#pdfTermReviewForm [name=csrf_token]')")
+    browser.evaluate("""
+        const rows = [...document.querySelectorAll('.pdf-term-review-card')];
+        const field = (i, role) => rows[i].querySelector('[data-term-role=' + role + ']');
+        document.querySelector('[name=quiz_title]').value = '  Revised glossary  ';
+        document.querySelector('[name=exam_minutes]').value = '67';
+        field(0, 'term').value = '  Revised first term  ';
+        field(0, 'definition').value = '\\nRevised first definition';
+        field(0, 'select').click();
+        field(1, 'term').value = 'Revised second term';
+        field(1, 'definition').value = '';
+        field(2, 'definition').value = 'Later edited definition';
+        field(2, 'exclude').click();
+        field(2, 'select').click();
+        true
+    """)
+    browser.click('button[data-filter="review"]')
+    assert browser.evaluate("document.querySelector('[data-term-index=\"1\"]').hidden") is True
+    browser.click("#pdfTermReviewForm .build-primary-button")
+    browser.wait_for_page_ready(
+        "document.querySelector('[data-term-index=\"1\"] [data-term-role=definition][aria-invalid=true]')"
+    )
+    state = browser.evaluate("""(() => {
+        const rows = [...document.querySelectorAll('.pdf-term-review-card')];
+        const field = (i, role) => rows[i].querySelector('[data-term-role=' + role + ']');
+        return {
+          title:document.querySelector('[name=quiz_title]').value,
+          timer:document.querySelector('[name=exam_minutes]').value,
+          first:field(0,'term').value, firstDefinition:field(0,'definition').value,
+          second:field(1,'term').value, blank:field(1,'definition').value,
+          focus:document.activeElement===field(1,'definition'),
+          marked:field(1,'definition').getAttribute('aria-invalid'),
+          description:document.getElementById(field(1,'definition').getAttribute('aria-describedby')).textContent,
+          secondVisible:!rows[1].hidden, thirdHidden:rows[2].hidden,
+          later:field(2,'definition').value, excluded:field(2,'exclude').checked,
+          filter:document.querySelector('.pdf-import-filter-row [aria-pressed=true]').dataset.filter,
+          selected:document.getElementById('pdfTermSelectionCount').textContent
+        };
+    })()""")
+    assert state == {
+        "title": "  Revised glossary  ", "timer": "67", "first": "  Revised first term  ",
+        "firstDefinition": "\nRevised first definition", "second": "Revised second term",
+        "blank": "", "focus": True, "marked": "true", "description": "Enter a definition or exclude this row.",
+        "secondVisible": True, "thirdHidden": True, "later": "Later edited definition",
+        "excluded": True, "filter": "review", "selected": "2 selected",
+    }
+    assert draft_file.read_bytes() == original
+    assert set(banks.glob("*.json")) == before
+    browser.evaluate("document.activeElement.value='Repaired missing definition';true")
+    browser.click("#pdfTermReviewForm .build-primary-button")
+    browser.wait_for_page_ready("location.pathname.startsWith('/pdf-import/terms/')")
+    after = set(banks.glob("*.json")) - before
+    assert len(after) == 1
+    bank = json.loads(after.pop().read_text(encoding="utf-8"))
+    assert bank["title"] == "Revised glossary" and bank["default_exam_minutes"] == 67
+    assert [row["definition"] for row in bank["terms"]] == [
+        "Revised first definition", "Repaired missing definition", "Later edited definition",
+    ]
+    assert [row["active"] for row in bank["terms"]] == [True, True, False]
+    assert not draft_file.exists()
+
+
+def test_external_ai_draft_download_is_explicit_and_failure_keeps_edits(browser_stack, browser_server):
+    browser = browser_stack.browser
+    base = browser_stack.base_url
+    raw = json.dumps({
+        "schema_version": 1,
+        "content_type": "quiz",
+        "title": "Neutral draft download",
+        "source": {"organization": "Neutral notes", "dataset": "", "version": "", "url": "", "license": ""},
+        "questions": [{
+            "question": "Which neutral item is first?", "answer_mode": "single",
+            "choices": [{"text": "First item", "is_correct": True}, {"text": "Second item", "is_correct": False}],
+            "explanation": "The first item is listed first.", "concepts": ["neutral"],
+        }],
+    })
+    browser.navigate(f"{base}/external-ai/quiz-builder")
+    browser.wait_for("window.dlmsCsrfToken && document.getElementById('externalAiResponse')")
+    browser.evaluate(
+        "document.querySelector('[name=topic]').value='Neutral notes';"
+        "document.querySelector('[name=question_count]').value='1';"
+        f"document.getElementById('externalAiResponse').value={json.dumps(raw)};true"
+    )
+    browser.click("#externalAiBuilderForm .build-primary-button")
+    browser.wait_for_page_ready("location.pathname.startsWith('/external-ai/review/') && window.dlmsCsrfToken")
+    original_path = browser.evaluate("location.pathname")
+    browser.evaluate("""
+        window.draftPreparations = 0;
+        window.draftClicks = [];
+        window.draftKeys = [];
+        document.addEventListener("keydown", e => window.draftKeys.push([e.key,e.target.id,e.isTrusted]), true);
+        document.addEventListener("click", e => window.draftClicks.push([e.target.id, e.isTrusted]), true);
+        const previousFetch = window.fetch;
+        window.fetch = (url, options) => {
+          if (String(url).endsWith('/download-draft') && ++window.draftPreparations === 1) {
+            return Promise.resolve(new Response('{}', {status: 503}));
+          }
+          return previousFetch(url, options).then(response => {
+            if (String(url).endsWith("/download-draft")) window.draftPreparationResult = response.status;
+            return response;
+          }).catch(error => { window.draftFetchError = String(error); throw error; });
+        };
+        const title = document.querySelector('[name=quiz_title]');
+        title.value = 'Unsaved draft title';
+        document.querySelector('[name=exam_minutes]').value = '73';
+        document.querySelector('[data-pdf-role=question]').value = 'Unsaved browser edit';
+        title.focus();
+        true
+    """)
+    browser.press_key("\ue007")
+    assert browser.evaluate("window.draftPreparations") == 0
+    assert browser.evaluate("location.pathname") == original_path
+
+    browser.click("#externalAiDraftDownload")
+    browser.wait_for("document.getElementById('externalAiDraftDownloadStatus').textContent.includes('open edits are still here')")
+    assert browser.evaluate("window.draftPreparations") == 1
+    assert browser.evaluate("location.pathname") == original_path
+    assert browser.evaluate("document.querySelector('[name=quiz_title]').value") == "Unsaved draft title"
+    assert browser.evaluate("document.querySelector('[name=exam_minutes]').value") == "73"
+    assert browser.evaluate("document.querySelector('[data-pdf-role=question]').value") == "Unsaved browser edit"
+    assert not list(browser_server.work_root.glob("firefox-session-*/downloads/*.json"))
+
+    # Keyboard activation works on the explicit Download button, not a text field.
+    browser.wait_for("!document.getElementById('externalAiDraftDownload').disabled")
+    browser.evaluate("document.getElementById('externalAiDraftDownload').focus();true")
+    browser.press_key("\ue007")
+    try:
+        browser.wait_for("window.draftPreparations === 2 && window.draftPreparationResult")
+    except TimeoutError:
+        pytest.fail(str(browser.evaluate("""({
+            pathname:location.pathname, count:window.draftPreparations,
+            clicks:window.draftClicks, keys:window.draftKeys, result:window.draftPreparationResult,
+            error:window.draftFetchError, active:document.activeElement?.id,
+            status:document.getElementById('externalAiDraftDownloadStatus')?.textContent
+        })""")))
+    assert browser.evaluate("window.draftPreparationResult") == 200
+    browser.wait_for("document.getElementById('externalAiDraftDownloadStatus').textContent.includes('Download requested')")
+    deadline = time.monotonic() + 10
+    exported = None
+    while time.monotonic() < deadline:
+        for file in browser_server.work_root.glob("firefox-session-*/downloads/DLMS-external-ai-draft.json"):
+            try:
+                exported = json.loads(file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        if exported is not None:
+            break
+        time.sleep(0.05)
+    assert exported is not None
+    assert browser.evaluate("location.pathname") == original_path
+    assert exported["title"] == "Unsaved draft title"
+    assert exported["exam_minutes"] == 73
+    assert json.loads(exported["review_payload"])[0]["question"] == "Unsaved browser edit"
 
 
 def test_external_ai_shared_review_editor_and_publication(browser_stack):
@@ -13270,6 +13562,8 @@ def test_core_filter_state_and_repeated_builder_fields_are_accessible(browser_st
         "left:pairs.at(-1).querySelector('.match-left').getAttribute('aria-label'),"
         "right:pairs.at(-1).querySelector('.match-right').getAttribute('aria-label'),"
         "deletePair:pairs.at(-1).querySelector('.btn-delete').getAttribute('aria-label'),"
+        "labels:[...pairs.at(-1).querySelectorAll('label span')].map(label=>label.textContent),"
+        "focusOnNew:document.activeElement===pairs.at(-1).querySelector('.match-left'),"
         "overflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()"
     )
     assert dynamic_names == {
@@ -13277,8 +13571,15 @@ def test_core_filter_state_and_repeated_builder_fields_are_accessible(browser_st
         "left": "Question 1 matching term 5",
         "right": "Question 1 matching definition 5",
         "deletePair": "Delete question 1 matching pair 5",
+        "labels": ["Term", "Definition"],
+        "focusOnNew": True,
         "overflow": True,
     }
+    browser.click(".matching-editor .build-match-pair:nth-child(2) .btn-delete")
+    assert browser.evaluate(
+        "document.querySelectorAll('.matching-editor:not([hidden]) .build-match-pair').length===4 && "
+        "document.activeElement.getAttribute('aria-label')==='Question 1 matching term 2'"
+    )
 
     for theme in ("light", "dark", "purple-gold", "maroon-gold", "ethereal"):
         _set_theme(browser, theme)
@@ -13302,6 +13603,49 @@ def test_core_filter_state_and_repeated_builder_fields_are_accessible(browser_st
     assert browser.evaluate(
         "[...document.querySelectorAll('[data-origin-filter]')].filter(button=>button.getAttribute('aria-pressed')==='true').map(button=>button.dataset.originFilter)"
     ) == ["quiz"]
+
+
+def test_shared_skip_link_moves_real_keyboard_focus_and_preserves_mobile_navigation(browser_stack):
+    browser = browser_stack.browser
+    base = browser_stack.base_url
+    for width in (1440, 640):
+        browser.set_viewport(width, 900)
+        for path in ("/", "/library", "/settings/backup", "/content-packs", "/create_short_quiz?count=2"):
+            browser.navigate(base + path)
+            browser.wait_for("document.querySelector('.dlms-skip-link')")
+            browser.press_key(chr(0xE004))
+            assert browser.evaluate("document.activeElement.matches('.dlms-skip-link')"), path
+            browser.press_key(chr(0xE007))
+            assert browser.evaluate("document.activeElement === document.querySelector('main')"), path
+        if width == 640:
+            browser.navigate(base + "/")
+            browser.wait_for("document.querySelector('#menuButton')")
+            browser.click("#menuButton")
+            browser.wait_for("document.querySelector('#menuButton').getAttribute('aria-expanded')==='true'")
+            browser.press_key(chr(0xE00C))
+            assert browser.evaluate("document.activeElement.id==='menuButton' && document.activeElement.getAttribute('aria-expanded')==='false'")
+
+
+def test_persisted_editor_matching_pairs_keep_distinct_visible_and_accessible_controls(browser_stack):
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/matching_bank_import")
+    browser.evaluate(
+        "document.querySelector('[name=quiz_title]').value='Synthetic keyboard matching';"
+        "const files=new DataTransfer();files.items.add(new File("
+        "['term,definition\\nAlpha,First\\nBeta,Second\\nGamma,Third\\n'],"
+        "'matching.csv',{type:'text/csv'}));document.querySelector('[name=csv_file]').files=files.files;true"
+    )
+    browser.click('form button[type=submit]')
+    browser.wait_for_page_ready("location.pathname.startsWith('/edit_quiz/')")
+    names = browser.evaluate("""[...document.querySelectorAll('.build-match-pair')].map(row=>[
+        ...[...row.querySelectorAll('label')].map(label=>[label.querySelector('span').textContent,label.control.getAttribute('aria-label')]),
+        row.querySelector('button').getAttribute('aria-label')
+    ])""")
+    assert names == [
+        [["Term", f"Question 1 matching term {i}"], ["Definition", f"Question 1 matching definition {i}"],
+         f"Delete question 1 matching pair {i}"]
+        for i in range(1, 4)
+    ]
 
 
 def test_dashboard_today_review_unifies_due_and_unfinished_actions(browser_stack):
@@ -17474,6 +17818,61 @@ def test_training_library_browsing(browser_stack, theme):
         totals = b.evaluate("[...document.querySelectorAll('#training-results p')].map(n=>n.innerText)")
         assert ('1 h 35 min' if save else '1 h 30 min') in totals[0]
         assert ('2 h 25 min' if save else '2 h 20 min') in totals[1]
+
+
+def test_training_renewal_real_links_restore_library_filters_after_cancel_and_save(browser_stack):
+    from contextlib import closing
+    import uuid
+    from dlms.services import certifications as service
+
+    browser, base = browser_stack.browser, browser_stack.base_url
+    with closing(sqlite3.connect(browser_stack.data_root / "results.db")) as conn, conn:
+        conn.row_factory = sqlite3.Row
+
+        def create(action, **data):
+            return service.apply(conn, dict(action=action, request_id=uuid.uuid4().hex,
+                                            data=data, **service.state(conn.cursor())))["id"]
+
+        credential = create("certification", name="Synthetic renewal credential", issuer="Fictional guild",
+                            unit="hours", expiration="2028-01-01")
+        save_course = create("training", name="Alpha save", provider="A+B & Co", completed="2026-01-02", hours=1)
+        cancel_course = create("training", name="Zulu cancel", provider="A+B & Co", completed="2026-12-01", hours=1)
+        create("training", name="Unfiltered control", provider="A+B & Co", completed="2025-12-01", hours=1)
+
+    def rows():
+        return browser.evaluate("[...document.querySelectorAll('.cert-log-row h2')].map(heading=>heading.textContent)")
+
+    filtered = (
+        "new URLSearchParams(location.search).get('q')==='A+B & Co' && "
+        "document.querySelector('#training-search')?.value==='A+B & Co' && "
+        "document.querySelector('[name=year]')?.value==='2026' && "
+        "document.querySelector('[name=sort]')?.value==='title'"
+    )
+    browser.navigate(base + "/certifications/training")
+    browser.evaluate("document.querySelector('#training-search').value='A+B & Co';"
+                     "document.querySelector('[name=year]').value='2026';"
+                     "document.querySelector('[name=sort]').value='title';true")
+    browser.click(".cert-browse button[type=submit]")
+    browser.wait_for_page_ready(filtered)
+    assert rows() == ["Alpha save", "Zulu cancel"]
+
+    browser.click(f'a[href^="/certifications/training/{cancel_course}/renewals?"]')
+    browser.wait_for_page_ready("document.querySelector('.cert-use-form')")
+    browser.click('.cert-use-form a[href^="/certifications/training?"]')
+    browser.wait_for_page_ready(filtered)
+    assert rows() == ["Alpha save", "Zulu cancel"]
+    with closing(sqlite3.connect(browser_stack.data_root / "results.db")) as conn:
+        assert conn.execute("SELECT count(*) FROM certification_allocations").fetchone()[0] == 0
+
+    browser.click(f'a[href^="/certifications/training/{save_course}/renewals?"]')
+    browser.wait_for_page_ready("document.querySelector('.cert-use-form')")
+    browser.click(f'input[name=certifications][value="{credential}"]')
+    browser.click("[data-renewal-submit]")
+    browser.wait_for_page_ready(filtered + " && new URLSearchParams(location.search).get('saved')==='1'")
+    assert rows() == ["Alpha save", "Zulu cancel"]
+    with closing(sqlite3.connect(browser_stack.data_root / "results.db")) as conn:
+        allocated = conn.execute("SELECT training_id FROM certification_allocations").fetchall()
+        assert allocated == [(save_course,)]
 
 
 @pytest.mark.parametrize('theme', ('light','dark','ethereal'))

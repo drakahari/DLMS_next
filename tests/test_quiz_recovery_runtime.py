@@ -142,7 +142,11 @@ def test_all_study_reviews_require_explicit_finish_before_recovery_is_pruned():
     assert 'record?.session?.mode !== "Study"' in SCRIPT
     assert "record.unacknowledgedStudyEvents.length !== 0" in SCRIPT
     assert "questions.every" in SCRIPT
-    assert "savedRecord && options.isCompleted?.(savedRecord)" in RECOVERY
+    # A current acknowledged record is pruned, but an older checkpoint is not
+    # automatically discarded or offered for replay against the current quiz.
+    assert "savedRecord && !isOlderQuizRecord(savedRecord) && options.isCompleted?.(savedRecord)" in RECOVERY
+    assert "if (isOlderQuizRecord(parsed)) return includeOlder ? parsed : null;" in RECOVERY
+    assert "if (!older) actions.appendChild(resume);" in RECOVERY
     assert RECOVERY.index("options.isCompleted?.(savedRecord)") < RECOVERY.index(
         "if (savedRecord) renderPanel(savedRecord)"
     )

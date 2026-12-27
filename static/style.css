@@ -7671,6 +7671,7 @@ a.settings-hub-card:active {
 ===================================================== */
 .build-match-pair { display:grid; grid-template-columns:32px minmax(0,1fr) 28px minmax(0,1fr) 38px; gap:10px; align-items:center; margin:10px 0; }
 .build-match-pair input { width:100%; box-sizing:border-box; }
+.match-field { display:grid; gap:4px; min-width:0; font-size:.875rem; }
 .match-number, .matching-left-number { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:50%; font-weight:700; background:rgba(255,255,255,.08); }
 .matching-left-number { box-sizing:border-box; color:var(--semantic-info-text);background:var(--semantic-info-surface);border:1px solid var(--semantic-info-border); }
 .match-arrow { text-align:center; font-weight:700; opacity:.75; }
@@ -7683,7 +7684,22 @@ a.settings-hub-card:active {
 .matching-select { width:100%; padding:10px 12px; border-radius: var(--theme-control-radius, 8px); }
 .matching-row.matching-correct { outline:2px solid var(--semantic-success-border); }
 .matching-row.matching-wrong { outline:2px solid var(--semantic-error-border); }
-@media (max-width:700px) { .build-match-pair { grid-template-columns:28px 1fr 32px; } .build-match-pair .match-arrow { display:none; } .build-match-pair .match-right { grid-column:2 / 3; } .build-match-pair .build-choice-delete { grid-column:3; grid-row:1 / span 2; } .matching-row { grid-template-columns:1fr; gap:10px; } }
+@media (max-width:700px) { .build-match-pair { grid-template-columns:28px 1fr 32px; } .build-match-pair .match-arrow { display:none; } .build-match-pair .match-field-right { grid-column:2 / 3; } .build-match-pair .build-choice-delete { grid-column:3; grid-row:1 / span 2; } .matching-row { grid-template-columns:1fr; gap:10px; } }
+
+/* Keep the skip link first in keyboard order, without occupying page space. */
+.dlms-skip-link {
+    position: fixed;
+    top: .75rem;
+    left: .75rem;
+    z-index: 10000;
+    max-width: calc(100% - 1.5rem);
+    padding: .65rem 1rem;
+    background: #fff;
+    color: #18233a;
+    outline: 3px solid #5343a6;
+    border-radius: .25rem;
+}
+.dlms-skip-link:not(:focus) { clip-path: inset(50%); }
 
 /* Matching answer layout in Attempt Review */
 .review-match-list {
@@ -9527,9 +9543,18 @@ a.settings-hub-card:active {
     padding: 18px;
     background: rgba(0, 5, 14, .78);
     backdrop-filter: blur(5px);
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    color: inherit;
+    overflow: auto;
 }
 
-.content-pack-delete-backdrop[hidden] {
+.content-pack-delete-backdrop:not([open]) {
     display: none;
 }
 

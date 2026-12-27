@@ -24,6 +24,10 @@ class VerifiedImportFailure(RuntimeError):
     """Restore failed; application outcome was reconciled and is not adoption."""
 
 
+class VerifiedImportKept(RuntimeError):
+    """The adopted data was verified and retained after a restore error."""
+
+
 def _progress(paths, stage: str) -> None:
     """Best-effort UI hint; never an authority for transaction outcome."""
     try:
@@ -207,6 +211,8 @@ def _run_owned(name: str, original: Path | None, paths: dict[str, Path], *, sele
             # its source receipt proves the outcome; otherwise keep the marker.
             _progress(paths, "Reconciling the failed restore against its journal and safety backup…")
             outcome = finalize(paths, name, captured_app, pre_import_journal(paths))
+            if outcome == "adopted":
+                raise VerifiedImportKept("DLMS verified and retained the restored data after a restore error")
             raise VerifiedImportFailure(f"Backup was not adopted; verified {outcome}. Preserved input: {archive}")
         _progress(paths, "Verifying the dataset and isolating old browser recovery evidence…")
         outcome = finalize(paths, name, captured_app, pre_import_journal(paths))
@@ -262,6 +268,8 @@ def main(argv=None):
         return 0
     except Exception as exc:
         print(f"DLMS Desktop adoption stopped safely: {type(exc).__name__}: {exc}", file=sys.stderr)
+        if isinstance(exc, VerifiedImportKept):
+            return 4
         return 3 if isinstance(exc, VerifiedImportFailure) else 2
 
 

@@ -1,4 +1,5 @@
 """Read-only, bounded storage reporting and best-effort capacity preflight."""
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -18,6 +19,14 @@ LOW_SPACE_MESSAGE = (
 class InsufficientStorageError(OSError):
     def __init__(self):
         super().__init__(LOW_SPACE_MESSAGE)
+
+
+def is_low_space_error(error):
+    """Recognize both advisory preflight and actual write failures."""
+    return isinstance(error, InsufficientStorageError) or (
+        isinstance(error, OSError)
+        and error.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+    )
 
 
 def available_space(path):

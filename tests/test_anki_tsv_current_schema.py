@@ -1,8 +1,11 @@
-"""Regression coverage for Anki TSV exports on the current database schema."""
+"""Keep the supported Anki decks and full-quiz TSV working on the current schema."""
 
+import io
 import sqlite3
 import tempfile
 import unittest
+import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -60,35 +63,32 @@ class AnkiTsvCurrentSchemaTests(unittest.TestCase):
         self._insert_quiz_question()
         conn = sqlite3.connect(self.db_path)
         try:
-            conn.execute(
+            # One repeated miss and one different question in the same attempt
+            # let the two live export paths prove their selection rules.
+            conn.execute("INSERT INTO questions (id, quiz_id, question_number, question_text) VALUES (32, 3, 2, 'Other synthetic question')")
+            conn.executemany(
                 """
                 INSERT INTO attempts (
-                    id, quiz_id, score, total, percent, mode
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    id, quiz_id, score, total, percent, mode, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                ("attempt-current", 3, 0, 1, 0, "Exam"),
+                [("attempt-current", 3, 0, 2, 0, "Exam", "2026-01-01T10:00:00"),
+                 ("attempt-previous", 3, 0, 1, 0, "Exam", "2025-12-20T10:00:00")],
             )
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO missed_questions (
-                    attempt_id, question_id, attempt_question_number
-                ) VALUES (?, ?, ?)
+                    attempt_id, question_id, attempt_question_number,
+                    question_text, choices_text, correct_text, correct_letters
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                ("attempt-current", 31, 1),
+                [("attempt-current", 31, 1, "What is <x>?", "A. Alpha value\nB. Beta", "B. Beta", "B"),
+                 ("attempt-current", 32, 2, "Other synthetic question", "A. Other A\nB. Other B", "A. Other A", "A"),
+                 ("attempt-previous", 31, 1, "What is <x>?", "A. Alpha value\nB. Beta", "B. Beta", "B")],
             )
             conn.commit()
         finally:
             conn.close()
-
-    def _post_missed(self, question_numbers):
-        return self.client.post(
-            "/export/anki/missed",
-            json={
-                "attempt_id": "attempt-current",
-                "attempt_question_numbers": question_numbers,
-            },
-            headers={"X-CSRFToken": csrf_token(self.client)},
-        )
 
     def test_quiz_tsv_succeeds_and_preserves_content_on_current_schema(self):
         self._insert_quiz_question()
@@ -117,34 +117,52 @@ class AnkiTsvCurrentSchemaTests(unittest.TestCase):
             response.headers["Content-Disposition"],
         )
 
-    def test_missed_tsv_succeeds_and_preserves_content_on_current_schema(self):
-        self._insert_missed_attempt()
+    def test_obsolete_missed_tsv_post_is_not_registered(self):
+        response = self.client.post(
+            "/export/anki/missed",
+            json={"attempt_id": "attempt-current", "attempt_question_numbers": [1]},
+            headers={"X-CSRFToken": csrf_token(self.client)},
+        )
+        self.assertEqual(404, response.status_code)
+        self.assertNotIn("Content-Disposition", response.headers)
+        self.assertNotIn(b"Front\tBack\tTags", response.data)
+        self.assertNotEqual(b"PK", response.data[:2])
 
-        response = self._post_missed([1])
-
+    def _assert_anki_deck_download(self, response):
         self.assertEqual(200, response.status_code)
-        self.assertEqual(
-            "Front\tBack\tTags\n"
-            "What is <x>?\n\nA. Alpha value\nB. Beta\t"
-            "Correct: B\nB. Beta\tQuiz_One missed",
-            response.get_data(as_text=True),
-        )
-        self.assertEqual(
-            "attachment; filename=missed_questions_anki.tsv",
-            response.headers["Content-Disposition"],
-        )
+        self.assertIn(".apkg", response.headers["Content-Disposition"])
+        try:
+            with zipfile.ZipFile(io.BytesIO(response.get_data())) as deck:
+                self.assertIsNone(deck.testzip())
+                collection = Path(self.temporary.name) / "collection.anki2"
+                collection.write_bytes(deck.read("collection.anki2"))
+        finally:
+            response.close()
+        with closing(sqlite3.connect(collection)) as conn:
+            self.assertEqual(("ok",), conn.execute("PRAGMA quick_check").fetchone())
+            (fields,), = conn.execute("SELECT flds FROM notes JOIN cards ON notes.id = cards.nid")
+        front, back = fields.split(chr(31))
+        self.assertIn("What is &lt;x&gt;?", front)
+        self.assertNotIn("<x>", front)
+        self.assertLess(front.index("A. Alpha value"), front.index("B. Beta"))
+        self.assertIn("B. Beta", back)
+        self.assertNotIn("A. Alpha value", back)
 
-    def test_missed_tsv_no_matching_rows_preserves_header_only_response(self):
+    def test_exam_review_exports_selected_missed_questions_as_apkg(self):
         self._insert_missed_attempt()
+        self._assert_anki_deck_download(self.client.post(
+            "/export/anki",
+            json={"attempt_id": "attempt-current", "attempt_question_numbers": [1]},
+            headers={"X-CSRFToken": csrf_token(self.client)},
+        ))
 
-        response = self._post_missed([99])
-
-        self.assertEqual(200, response.status_code)
-        self.assertEqual("Front\tBack\tTags", response.get_data(as_text=True))
-        self.assertEqual(
-            "attachment; filename=missed_questions_anki.tsv",
-            response.headers["Content-Disposition"],
-        )
+    def test_anki_tools_exports_filtered_missed_questions_as_apkg(self):
+        self._insert_missed_attempt()
+        self._assert_anki_deck_download(self.client.post(
+            "/anki/export/missed",
+            data={"quiz_id": "3", "min_misses": "2", "missed_status": "all"},
+            headers={"X-CSRFToken": csrf_token(self.client, "/anki")},
+        ))
 
 
 if __name__ == "__main__":

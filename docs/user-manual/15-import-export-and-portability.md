@@ -318,9 +318,9 @@ format carries the source quizzes, interactive question behavior, or full DLMS
 history.
 
 See [Anki, Decks, and Printable Cards](14-anki-decks-and-printable-cards.md) for
-quiz, missed-question, custom, Study Mode, Law, and printable workflows. Legacy
-TSV endpoints remain only for compatibility and are not a normal guided export
-path.
+quiz, missed-question, custom, Study Mode, Law, and printable workflows. The
+legacy full-quiz choice TSV export remains only for compatibility and is not
+part of the guided export workflow.
 
 ## Understand External AI exchange files
 

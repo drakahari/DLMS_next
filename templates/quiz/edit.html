@@ -205,11 +205,11 @@
                         <div class="matching-pairs-list">
                         {% for pair in q.pairs %}
                             <div class="build-match-pair">
-                                <span class="match-number">{{ loop.index }}</span>
-                                <input type="text" name="match_left_{{ pair['id'] }}" value="{{ pair['left_text'] }}">
-                                <span class="match-arrow">↔</span>
-                                <input type="text" name="match_right_{{ pair['id'] }}" value="{{ pair['right_text'] }}">
-                                <button type="submit" form="delete-match-pair-{{ pair.id }}" class="build-choice-delete btn-delete" title="Delete pair" aria-label="Delete pair">×</button>
+                                <span class="match-number" aria-hidden="true">{{ loop.index }}</span>
+                                <label class="match-field"><span>Term</span><input type="text" name="match_left_{{ pair['id'] }}" value="{{ pair['left_text'] }}" aria-label="Question {{ q.number }} matching term {{ loop.index }}"></label>
+                                <span class="match-arrow" aria-hidden="true">↔</span>
+                                <label class="match-field match-field-right"><span>Definition</span><input type="text" name="match_right_{{ pair['id'] }}" value="{{ pair['right_text'] }}" aria-label="Question {{ q.number }} matching definition {{ loop.index }}"></label>
+                                <button type="submit" form="delete-match-pair-{{ pair.id }}" class="build-choice-delete btn-delete" title="Delete pair {{ loop.index }} from question {{ q.number }}" aria-label="Delete question {{ q.number }} matching pair {{ loop.index }}">×</button>
                             </div>
                         {% endfor %}
                         </div>

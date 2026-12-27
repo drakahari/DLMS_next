@@ -1304,7 +1304,10 @@ class DesktopWindow(QMainWindow):
         if self.backend is None:
             return
         if self.backend.poll() is not None:
-            self._fail(f"Backend exited during startup (code {self.backend.returncode}). See {self.paths['logs'] / 'backend.log'}")
+            from .backend import PUBLICATION_RECOVERY_EXIT, PUBLICATION_RECOVERY_MESSAGE
+            reason = (PUBLICATION_RECOVERY_MESSAGE if self.backend.returncode == PUBLICATION_RECOVERY_EXIT
+                      else f"Backend exited during startup (code {self.backend.returncode}). See {self.paths['logs'] / 'backend.log'}")
+            self._fail(reason)
             return
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=0.15)
         try:
@@ -2660,10 +2663,14 @@ class DesktopWindow(QMainWindow):
                        "a rollback may have advanced the Desktop epoch. Review the preserved input and safety copy. "
                        f"See {log_path}") if worker.returncode == 3 else (
                        f"Backup was rejected or interrupted; no success is claimed. See {log_path}")
+            if worker.returncode == 4 and not timed_out:
+                message = ("DLMS recovered and verified the restored data after an error. "
+                           "Review your Library after reopening and keep the safety backup.")
             if os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1":
                 print(f"[DLMS Desktop] {message}", file=sys.stderr)
             else:
-                QMessageBox.warning(self, "Backup not adopted", message)
+                title = "Restore recovery" if worker.returncode == 4 and not timed_out else "Backup not adopted"
+                QMessageBox.warning(self, title, message)
             self._import_feedback(message, "error")
         elif status_serial == self._import_status_serial:
             message = "Backup committed; reopening the Local application…"

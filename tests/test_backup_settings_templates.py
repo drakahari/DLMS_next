@@ -426,7 +426,7 @@ class BackupSettingsTemplateTests(unittest.TestCase):
         self.assertIn("requires a newer DLMS version", public_page)
         self.assertNotIn(public_error, public_page)
         self.assertIn(
-            "If a pre-restore backup was created, it remains in the DLMS backups folder.",
+            "Keep any existing safety backups and recovery files.",
             public_page,
         )
 

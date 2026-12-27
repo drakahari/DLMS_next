@@ -257,7 +257,7 @@ class ContentPackCatalogTemplateTests(unittest.TestCase):
         self.assertNotIn('href="/content-packs/export/protected-pack"', page)
         self.assertIn("<span>—</span>", page)
         self.assertIn(
-            r'openDeletePack("folder-\u003c/script\u003e-\u0027\u0026\"",', page
+            r'openDeletePack(this,"folder-\u003c/script\u003e-\u0027\u0026\"",', page
         )
         self.assertIn(
             r'"Name \u003c/script\u003e \u0027 \u0026 \"quoted\" \u2028\u2029")',

@@ -411,7 +411,10 @@ class BrowserPresenceIntegrationTests(unittest.TestCase):
             "const sidebar = document.querySelector('.dashboard-sidebar');", 1
         )[0]
         for activity_event in ("mousemove", "mousedown", "keydown", "scroll"):
-            self.assertNotIn(activity_event, presence_source)
+            # Programmatic skip-link scrolling is navigation, not a listener
+            # that could turn user activity into presence telemetry.
+            self.assertNotRegex(presence_source, rf"""addEventListener\s*\(\s*['"`]{activity_event}['"`]""")
+            self.assertNotRegex(presence_source, rf"\bon{activity_event}\s*=")
 
     def test_shared_presence_client_is_loaded_by_every_complete_html_page(self):
         expected_script = '<script src="/static/nav-normalize.js"></script>'

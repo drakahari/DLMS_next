@@ -33,9 +33,7 @@ class AnkiRouteDependencies:
     export_anki_tsv_for_quiz: Dependency
     load_study_export_selection: Dependency
     load_attempt_missed_rows: Dependency
-    load_missed_tsv_rows: Dependency
     attempt_history_context: Dependency
-    format_anki_missed_tsv: Dependency
     log_info: Dependency
 
 
@@ -583,45 +581,6 @@ def export_anki_genanki(dependencies):
     return dependencies.send_temp_anki_package(apkg_path, download_name)
 
 
-def export_anki_missed_tsv(dependencies):
-    data = request.get_json(force=True) or {}
-
-    attempt_id = data.get("attempt_id")
-    attempt_qnums = (
-        data.get("attempt_question_numbers") or data.get("question_numbers") or []
-    )
-
-    if not attempt_id or not attempt_qnums:
-        return {"error": "Missing attempt_id or attempt_question_numbers"}, 400
-
-    attempt_qnums = [
-        int(value)
-        for value in attempt_qnums
-        if value is not None and str(value).isdigit()
-    ]
-
-    if not attempt_qnums:
-        return {"error": "No valid question numbers after filtering"}, 400
-
-    rows = dependencies.load_missed_tsv_rows(attempt_id, attempt_qnums)
-
-    dependencies.log_info(
-        "[ANKI-TSV] Missed TSV rows fetched: %s | attempt_id=%s",
-        len(rows),
-        attempt_id,
-    )
-
-    tsv = dependencies.format_anki_missed_tsv(rows)
-
-    return Response(
-        tsv,
-        mimetype="text/tab-separated-values; charset=utf-8",
-        headers={
-            "Content-Disposition": "attachment; filename=missed_questions_anki.tsv"
-        },
-    )
-
-
 def create_anki_blueprint(dependencies):
     blueprint = Blueprint("anki", __name__)
     rules = (
@@ -674,12 +633,6 @@ def create_anki_blueprint(dependencies):
             "/export/anki",
             "export_anki_genanki",
             export_anki_genanki,
-            ["POST"],
-        ),
-        (
-            "/export/anki/missed",
-            "export_anki_missed_tsv",
-            export_anki_missed_tsv,
             ["POST"],
         ),
     )

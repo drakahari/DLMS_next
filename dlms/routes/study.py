@@ -13,6 +13,7 @@ from dlms.services import study_history as history_view
 class StudyRouteDependencies:
     get_db: Callable
     artifact_options: Callable
+    quiz_folder: Callable
     run_delete: Callable
     operation_error: Callable
 
@@ -53,8 +54,19 @@ def create_study_blueprint(dependencies):
                 # Exact-session completion lookup; no history scan or answer load.
                 row = cur.execute("SELECT id, quiz_id, purpose, completed_at FROM study_sessions WHERE id = ? AND quiz_id = ?", (session_id, quiz_id)).fetchone()
                 return jsonify(session=dict(row) if row else None)
-            row = cur.execute("SELECT * FROM study_sessions WHERE quiz_id = ? AND last_activity_at IS NOT NULL ORDER BY last_activity_at DESC, rowid DESC LIMIT 1", (quiz_id,)).fetchone()
             from dlms.services.quiz_readiness import quiz_readiness
+            if request.args.get("recover") == "1":
+                # Keep the existing status and exact completion API contracts
+                # intact; this read is purpose-specific and never takes ownership.
+                conn.execute("BEGIN")
+                readiness = quiz_readiness(cur, quiz_id)
+                row, blocked, _html = study.recovery_choice(
+                    cur, quiz_id, requested=request.args.get("resumeId"),
+                    readiness=readiness, quiz_folder=dependencies.quiz_folder(), **artifact_options(),
+                )
+                return jsonify(generation=study.generation(cur), session=study.public_session(cur, row),
+                               recovery_blocked=blocked, readiness=readiness)
+            row = cur.execute("SELECT * FROM study_sessions WHERE quiz_id = ? AND last_activity_at IS NOT NULL ORDER BY last_activity_at DESC, rowid DESC LIMIT 1", (quiz_id,)).fetchone()
             return jsonify(generation=study.generation(cur), session=study.public_session(cur, row), readiness=quiz_readiness(cur, quiz_id))
         finally:
             conn.close()
@@ -112,6 +124,19 @@ def create_study_blueprint(dependencies):
             result = history_view.session_detail(conn.cursor(), session_id, request.args.get('page', 1))
             if result is None:
                 abort(404)
+            session = result["session"]
+            if not session["completed_at"]:
+                from dlms.services.quiz_readiness import quiz_readiness
+                selected, blocked, html = study.recovery_choice(
+                    conn.cursor(), session["quiz_id"], requested=session_id,
+                    readiness=quiz_readiness(conn.cursor(), session["quiz_id"]),
+                    quiz_folder=dependencies.quiz_folder(), **artifact_options(),
+                )
+                if selected is not None:
+                    result["resume_review_url"] = url_for("quiz.serve_quiz", filename=html, resumeStudy=session_id)
+                elif html and blocked == "older_revision":
+                    result["retake_quiz_url"] = url_for("quiz.serve_quiz", filename=html)
+                result["recovery_blocked"] = blocked
             template = 'study/_session-detail.html' if request.args.get('fragment') == '1' else 'study/session.html'
             return render_template(template, **result)
         finally:

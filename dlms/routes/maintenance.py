@@ -6,7 +6,7 @@ from functools import wraps
 from typing import Any
 
 from flask import Blueprint, jsonify, redirect, render_template, request
-from dlms.services.storage_health import InsufficientStorageError, LOW_SPACE_MESSAGE, storage_snapshot
+from dlms.services.storage_health import is_low_space_error, LOW_SPACE_MESSAGE, storage_snapshot
 from dlms.persistence.profile_snapshot import ProfileBusyError, BUSY_MESSAGE
 from dlms.services.backups import BackupRestoreLimitError, BACKUP_RESTORE_LIMIT_MESSAGE, SnapshotConsistencyError
 
@@ -159,7 +159,7 @@ def settings_create_backup(dependencies):
                 BUSY_MESSAGE if isinstance(exc, ProfileBusyError) else
                 str(exc) if isinstance(exc, SnapshotConsistencyError) else
                 BACKUP_RESTORE_LIMIT_MESSAGE if isinstance(exc, BackupRestoreLimitError) else
-                LOW_SPACE_MESSAGE if isinstance(exc, InsufficientStorageError) else
+                LOW_SPACE_MESSAGE if is_low_space_error(exc) else
                 "DLMS could not create the backup. Check available disk space and "
                 "data-folder access, then retry. Keep any existing backups."
             ),
@@ -182,13 +182,20 @@ def settings_stage_restore(dependencies):
 
     token = dependencies.make_restore_token()
     stage_dir = dependencies.restore_staging_dir(token)
-    dependencies.create_backup_restore_stage(stage_dir)
+    own_stage = False
     try:
+        dependencies.create_backup_restore_stage(stage_dir)
+        own_stage = True
         report, semantic_result = dependencies.stage_backup(
             upload, token, stage_dir=stage_dir
         )
     except Exception as exc:
-        dependencies.discard_restore_stage(stage_dir)
+        if own_stage:
+            try:
+                dependencies.discard_restore_stage(stage_dir)
+            except OSError:
+                dependencies.print_message("[RESTORE STAGING CLEANUP ERROR] Could not remove the failed private stage")
+        low_space = is_low_space_error(exc)
         dependencies.print_message(
             f"[RESTORE VALIDATION ERROR] {type(exc).__name__}: {exc}"
         )
@@ -196,11 +203,14 @@ def settings_stage_restore(dependencies):
             "settings/restore-validation-failed.html",
             error=(
                 str(exc) if isinstance(exc, SnapshotConsistencyError) else
-                LOW_SPACE_MESSAGE if isinstance(exc, InsufficientStorageError) else
+                "DLMS could not prepare the restore because there was not enough disk space. "
+                "Free space on the data and temporary-file drives, then prepare a new restore from your backup ZIP. "
+                "Keep your backups and recovery files." if low_space else
                 "The backup failed validation and was not accepted. Select an intact "
                 "DLMS backup ZIP or copy it again from its original location."
             ),
-        ), 400
+            **({"storage_limited": True} if low_space else {}),
+        ), 409 if low_space else 400
 
     manifest = report["manifest"]
     summary = (
@@ -251,8 +261,10 @@ def settings_confirm_restore(dependencies, token):
         except Exception as exc:
             dependencies.print_message("[RESTORE ERROR]", exc)
             public_error, status = dependencies.restore_error(exc)
+            outcome = getattr(exc, "outcome", None)
             return render_template(
-                "settings/restore-failed.html", error=public_error
+                "settings/restore-failed.html", error=public_error,
+                **({"outcome": outcome} if outcome else {}),
             ), status
 
 

@@ -101,7 +101,7 @@
             <section class="dashboard-panel pdf-import-finalize external-ai-basics">
                 <div class="build-two-column-fields">
                     <label class="build-field"><span>Quiz title</span><input name="quiz_title" value="{{ draft.title }}" maxlength="240" required></label>
-                    <label class="build-field"><span>Exam timer</span><input type="number" name="exam_minutes" min="1" max="1440" value="90"></label>
+                    <label class="build-field"><span>Exam timer</span><input type="number" name="exam_minutes" min="1" max="1440" value="{{ draft.exam_minutes|default(90) }}"></label>
                 </div>
                 <h2>Source and provenance</h2>
                 <div class="external-ai-source-grid">
@@ -168,6 +168,13 @@
                 {% endfor %}
             </div>
 
+            {% if draft.origin != "ocr_matching" %}
+            <section class="dashboard-panel pdf-import-create-bar">
+                <div><strong>Keep a copy of this unfinished review.</strong><span>Ordinary and safety backup ZIPs do not include these drafts. Temporary drafts may be removed 24 hours after staging or the last server save. Leaving this page open does not extend that time.</span><span>The JSON includes your pasted AI response and current edits in plain text. It is not encrypted. Keep it private; DLMS does not add source files or saved app credentials.</span></div>
+                <div class="build-submit-row"><button class="build-secondary-link" type="button" id="externalAiDraftDownload" data-prepare-url="{{ url_for('external_ai.external_ai_download_draft', draft_id=draft.id) }}">Download Draft JSON</button></div><p id="externalAiDraftDownloadStatus" role="status" aria-live="polite"></p>
+            </section>
+            {% endif %}
+
             <section class="dashboard-panel pdf-import-create-bar">
                 <div><strong>Publish the reviewed quiz.</strong><span>Only kept, valid, explicitly confirmed questions will enter the normal DLMS quiz library.</span></div>
                 <div class="build-submit-row"><button class="build-secondary-link" type="submit" formaction="{{ url_for('external_ai.external_ai_cancel', draft_id=draft.id) }}" formnovalidate>Start Over</button><button class="build-primary-button" type="submit">Publish Reviewed Quiz</button></div>
@@ -175,6 +182,6 @@
         </form>
     </main>
 </div>
-{% if draft.content_type == "matching" %}<script src="/static/external-ai-matching-review.js"></script>{% else %}<script src="/static/question-review.js"></script>{% endif %}<script src="/static/nav-normalize.js"></script>
+{% if draft.content_type == "matching" %}<script src="/static/external-ai-matching-review.js"></script>{% else %}<script src="/static/question-review.js"></script>{% endif %}<script src="/static/nav-normalize.js"></script>{% if draft.origin != "ocr_matching" %}<script src="/static/external-ai-draft-transfer.js"></script>{% endif %}
 </body>
 </html>

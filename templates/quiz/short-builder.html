@@ -169,10 +169,9 @@
                                 <label class="build-field"><span>Direction</span><select class="matching-direction"><option value="term_to_definition">Term → Definition</option><option value="definition_to_term">Definition → Term</option><option value="random">Random Each Attempt</option></select></label>
                             </div>
                             <div class="matching-pairs-list">
-                                <div class="build-match-pair"><span class="match-number">1</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 1"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 1"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 1">×</button></div>
-                                <div class="build-match-pair"><span class="match-number">2</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 2"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 2"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 2">×</button></div>
-                                <div class="build-match-pair"><span class="match-number">3</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 3"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 3"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 3">×</button></div>
-                                <div class="build-match-pair"><span class="match-number">4</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 4"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 4"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 4">×</button></div>
+                                {% for pair_number in range(1, 5) %}
+                                <div class="build-match-pair"><span class="match-number" aria-hidden="true">{{ pair_number }}</span><label class="match-field"><span>Term</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term {{ pair_number }}"></label><span class="match-arrow" aria-hidden="true">↔</span><label class="match-field match-field-right"><span>Definition</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition {{ pair_number }}"></label><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" title="Delete pair {{ pair_number }} from question {{ q.number }}" aria-label="Delete question {{ q.number }} matching pair {{ pair_number }}">×</button></div>
+                                {% endfor %}
                             </div>
                             <button class="build-add-choice" type="button" onclick="addMatchPair(this)"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#plus"></use></svg> Add Pair</button>
                         </div>
@@ -209,9 +208,9 @@ function renumberMatchPairs(question, qNumber) {
         right.name = `match_right_${qNumber}_${pIndex + 1}`;
         left.setAttribute("aria-label", `Question ${qNumber} matching term ${pIndex + 1}`);
         right.setAttribute("aria-label", `Question ${qNumber} matching definition ${pIndex + 1}`);
-        pair.querySelector(".btn-delete")?.setAttribute(
-            "aria-label", `Delete question ${qNumber} matching pair ${pIndex + 1}`
-        );
+        const remove = pair.querySelector(".btn-delete");
+        remove.setAttribute("aria-label", `Delete question ${qNumber} matching pair ${pIndex + 1}`);
+        remove.title = `Delete pair ${pIndex + 1} from question ${qNumber}`;
     });
 }
 
@@ -226,11 +225,12 @@ function changeQuestionType(select) {
 function addMatchPair(button) {
     const question = button.closest(".question-block");
     const list = question.querySelector(".matching-pairs-list");
-    const row = document.createElement("div");
-    row.className = "build-match-pair";
-    row.innerHTML = `<span class="match-number"></span><input type="text" class="match-left" placeholder="Term / prompt"><span class="match-arrow">↔</span><input type="text" class="match-right" placeholder="Definition / match"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete pair">×</button>`;
+    // Clone the labeled row so new pairs get exactly the same controls.
+    const row = list.querySelector(".build-match-pair").cloneNode(true);
+    row.querySelectorAll("input").forEach(input => { input.value = ""; });
     list.appendChild(row);
     renumberQuestions();
+    row.querySelector(".match-left").focus();
 }
 
 function deleteMatchPair(button) {
@@ -239,8 +239,11 @@ function deleteMatchPair(button) {
         alert("A matching question needs at least two pairs.");
         return;
     }
-    button.closest(".build-match-pair").remove();
+    const row = button.closest(".build-match-pair");
+    const neighbor = row.nextElementSibling || row.previousElementSibling;
+    row.remove();
     renumberQuestions();
+    neighbor?.querySelector(".match-left")?.focus();
 }
 
 function renumberQuestions() {

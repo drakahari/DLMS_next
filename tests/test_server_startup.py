@@ -105,6 +105,8 @@ class ServerStartupTests(unittest.TestCase):
         for value, expected in (
             (" 127.0.0.1 ", "127.0.0.1"),
             ("::1", "::1"),
+            ("::1:1234", "::1:1234"),
+            ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
             ("study-host.local", "study-host.local"),
         ):
             with self.subTest(value=value):

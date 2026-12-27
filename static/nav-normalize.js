@@ -1,4 +1,27 @@
 (() => {
+  // Give keyboard users a route past the repeated navigation. A fragment alone
+  // scrolls in some browsers without actually moving keyboard focus.
+  const main = document.querySelector('main, [role="main"]');
+  if (main && !document.querySelector('.dlms-skip-link')) {
+    if (!main.id) {
+      let id = 'dlms-main-content';
+      for (let suffix = 2; document.getElementById(id); suffix++) id = `dlms-main-content-${suffix}`;
+      main.id = id;
+    }
+    if (!main.hasAttribute('tabindex')) main.tabIndex = -1;
+    const skip = document.createElement('a');
+    skip.className = 'dlms-skip-link';
+    skip.href = `#${main.id}`;
+    skip.textContent = 'Skip to main content';
+    skip.addEventListener('click', event => {
+      event.preventDefault();
+      document.querySelector('.dashboard-sidebar.open')?.classList.remove('open');
+      main.focus({preventScroll: true});
+      main.scrollIntoView({block: 'start'});
+    });
+    document.body.prepend(skip);
+  }
+
   const readCookie = (name) => {
     const prefix = `${name}=`;
     const match = document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith(prefix));

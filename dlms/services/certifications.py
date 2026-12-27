@@ -2,6 +2,7 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+import hmac
 from io import BytesIO
 import json
 import re
@@ -22,6 +23,15 @@ TABLES = ('certifications','certification_cycles','certification_training','cert
 
 class Conflict(ValueError):
     pass
+
+
+class TrainingEditReview(ValueError):
+    """A linked material edit needs review before the transaction may write."""
+    def __init__(self, impact, token, *, reselect_upload=False):
+        super().__init__('Review how this course edit affects its linked renewal records.')
+        self.impact = impact
+        self.token = token
+        self.reselect_upload = reselect_upload
 
 
 def identifier(value):
@@ -231,6 +241,70 @@ def get(cur,table,record_id):
     result=dict(row);result['data']=json.loads(result.pop('data_json'));return result
 
 
+def training_allocation_impact(period, allocation, training):
+    """Describe inconsistencies from saved inputs; never adjust recorded credits."""
+    rules = period.get('tracking', {})
+    start, end = rules.get('reporting_start', ''), rules.get('reporting_end', '')
+    explicit_date = allocation.get('reporting_date') or ''
+    effective_date = explicit_date or training['completed']
+    outside = bool((start and effective_date < start) or (end and effective_date > end))
+    return dict(
+        start=start, end=end, effective_date=effective_date, explicit_date=explicit_date,
+        outside=outside, excluded_by_window=bool(start and end and outside),
+        excess_time=duration.minutes(allocation) > duration.minutes(training),
+        missing_exception_reason=bool(explicit_date and explicit_date != training['completed']
+                                      and not allocation.get('rationale')),
+    )
+
+
+def _training_edit_preview(cur, training_id, previous, proposed):
+    if (previous['completed'] == proposed['completed']
+            and duration.minutes(previous) == duration.minutes(proposed)):
+        return None
+    linked = cur.execute("""
+        SELECT a.id AS allocation_id, a.data_json AS allocation_json,
+               p.id AS period_id, p.period_order, p.data_json AS period_json,
+               c.id AS credential_id, c.data_json AS credential_json
+        FROM certification_allocations a
+        JOIN certification_cycles p ON p.id = a.cycle_id
+        JOIN certifications c ON c.id = p.certification_id
+        WHERE a.training_id = ?
+        ORDER BY c.id, p.period_order
+    """, (training_id,)).fetchall()
+    if not linked:
+        return None
+
+    rows = []
+    for row in linked:
+        period = json.loads(row['period_json'])
+        allocation = json.loads(row['allocation_json'])
+        credential = json.loads(row['credential_json'])
+        before = training_allocation_impact(period, allocation, previous)
+        after = training_allocation_impact(period, allocation, proposed)
+        # Reuse the planner's own year boundaries, not an inferred issuer rule.
+        annual = tracking.progress({'data': period, 'allocations': []})['annual']
+        for status in (before, after):
+            status['annual_window'] = next(
+                ([part['start'], part['end']] for part in annual
+                 if part['start'] <= status['effective_date'] <= part['end']),
+                None,
+            )
+        rows.append(dict(
+            allocation_id=row['allocation_id'], period_id=row['period_id'],
+            credential_id=row['credential_id'], credential=credential['name'],
+            issuer=credential['issuer'], period_order=row['period_order'],
+            period_start=period.get('start', ''), expiration=period.get('expiration', ''),
+            unit=period['unit'], proposed=allocation.get('proposed'),
+            submitted=allocation['submitted'], accepted=allocation['accepted'],
+            associated_time=duration.label(allocation), before=before, after=after,
+        ))
+    return dict(
+        before_date=previous['completed'], after_date=proposed['completed'],
+        before_duration=duration.label(previous), after_duration=duration.label(proposed),
+        rows=rows,
+    )
+
+
 def detail(cur,record_id):
     cert=get(cur,'certifications',record_id)
     cycles=[r for r in records(cur,'certification_cycles') if r['certification_id']==record_id]
@@ -239,6 +313,10 @@ def detail(cur,record_id):
     allocations=records(cur,'certification_allocations')
     for cycle in cycles:
         cycle['allocations']=[{**a,'training':activities[a['training_id']]} for a in allocations if a['cycle_id']==cycle['id']]
+        for allocation in cycle['allocations']:
+            allocation['training_impact'] = training_allocation_impact(
+                cycle['data'], allocation['data'], allocation['training']['data']
+            )
         cycle['totals']={key:round(sum(a['data'][key] for a in cycle['allocations']),2) for key in ('hours','submitted','accepted')}
         cycle['progress']=tracking.progress(cycle)
         cycle['planning']=tracking.planning_progress(cycle)
@@ -270,7 +348,7 @@ def validate_period(cur, cert_id, cert_data, proposed, existing=None, *, new_ren
     return order
 
 
-def apply(conn, payload, uploads=None, *, _nested=False):
+def apply(conn, payload, uploads=None, *, _nested=False, training_review_key=None):
     """Global optimistic revision + durable action identity protects retries/tabs/restore."""
     if not isinstance(payload,dict):raise ValueError('A certification request is required.')
     request_id=identifier(payload.get('request_id')); generation=identifier(payload.get('generation'))
@@ -381,6 +459,24 @@ def apply(conn, payload, uploads=None, *, _nested=False):
                         raise ValueError('That deadline already has a different date. Keep it or explicitly clear it before classifying the old date.')
                     data[classification]=legacy['value']
                     data['legacy_deadline']={**legacy,'classification':classification}
+            if action == 'training' and existing:
+                proposed = normalize('training', data)
+                impact = _training_edit_preview(cur, record_id, previous, proposed)
+                if impact:
+                    # Confirm this exact proposal and linked snapshot under the
+                    # existing generation/revision guard. Preview writes nothing.
+                    binding = json.dumps({
+                        'request_id': request_id, 'generation': generation,
+                        'revision': current['revision'], 'training_id': record_id,
+                        'course': proposed, 'impact': impact,
+                        # Replacement evidence must be reselected, not silently lost.
+                        'uploads': {key: sha256(value[1]).hexdigest() for key, value in prepared.items()},
+                    }, sort_keys=True).encode()
+                    key = training_review_key.encode() if isinstance(training_review_key, str) else training_review_key
+                    token = hmac.digest(key, b'dlms-training-edit-review-v1\0' + binding, 'sha256').hex() if key else ''
+                    confirmed = payload.get('training_impact_confirmation')
+                    if not token or not isinstance(confirmed, str) or not confirmed.isascii() or not hmac.compare_digest(confirmed, token):
+                        raise TrainingEditReview(impact, token, reselect_upload=bool(prepared))
             for key,(mime,content) in prepared.items():
                 if key not in ({'badge','certificate'} if action=='certification' else {'certificate'} if action in ('cycle','training') else set()):raise ValueError('This record does not support that upload.')
                 ref=uuid.uuid4().hex

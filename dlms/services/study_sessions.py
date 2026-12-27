@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .attempts import LearningPayloadError, _learning_identifier, _learning_integer, _validate_question_response
-from .generated_practice_lifecycle import _verify_artifact, quiz_is_transient
+from .generated_practice_lifecycle import _verify_artifact, quiz_artifact_fingerprint, quiz_is_transient
+from .question_identity import is_generated_question, valid_question_uid
 
 
 class StudyConflict(LearningPayloadError):
@@ -60,6 +61,92 @@ def question_revision(cur, question_id, *, ignore_copy_provenance=False):
     return hashlib.sha256(encode(content).encode()).hexdigest()
 
 
+def _study_question_evidence(cur, question_id, *, runtime=None):
+    """Snapshot supported grading content without changing the resume contract."""
+    row = cur.execute("""SELECT q.quiz_id,q.question_uid,q.canonical_question_uid,q.source_question_uid,
+        q.is_generated_copy,q.question_text,q.question_type,q.matching_round_size,q.matching_direction,
+        q.media_json,q.correct_letters,q.correct_text,z.generation_kind,z.source_file,z.title AS quiz_title
+        FROM questions q JOIN quizzes z ON z.id=q.quiz_id WHERE q.id=?""", (question_id,)).fetchone()
+    if row is None or not valid_question_uid(row["question_uid"]):
+        return None
+    generated = is_generated_question(row)
+    if not generated and (row["canonical_question_uid"] != row["question_uid"] or row["source_question_uid"]):
+        return None
+    try:
+        media = json.loads(row["media_json"] or "{}")
+    except (TypeError, ValueError):
+        return None
+    qtype = row["question_type"] or "choice"
+    # Media-backed and unsupported records have no per-question asset proof.
+    # Keep the previous strict proof path instead of guessing their content.
+    if (not isinstance(media, dict) or set(media) - {"source_number", "composition_sources"}
+            or qtype not in {"choice", "matching"}
+            or str(row["question_text"] or "").endswith("[Image hotspot]")):
+        return None
+    content = {"version": 1, "type": qtype, "prompt": row["question_text"],
+               "correct_letters": row["correct_letters"], "correct_text": row["correct_text"]}
+    if qtype == "matching":
+        content.update(round_size=row["matching_round_size"], direction=row["matching_direction"],
+                       pairs=[tuple(pair) for pair in cur.execute("""SELECT left_text,right_text
+                           FROM matching_pairs WHERE question_id=? ORDER BY pair_order,id""", (question_id,))])
+    else:
+        content["choices"] = [tuple(choice) for choice in cur.execute("""SELECT label,text,is_correct
+            FROM choices WHERE question_id=? ORDER BY choice_order,label,id""", (question_id,))]
+    if runtime is not None:
+        # Only stamp an answer if the artifact the learner sees agrees with
+        # the database fields that will later be used to verify its evidence.
+        if runtime.get("type", "choice") != qtype or runtime.get("question") != content["prompt"]:
+            return None
+        try:
+            if qtype == "matching":
+                if ([(pair["left"], pair["right"]) for pair in runtime["pairs"]] != content["pairs"]
+                        or runtime.get("round_size") != content["round_size"]
+                        or (runtime.get("direction") or "term_to_definition")
+                            != (content["direction"] or "term_to_definition")):
+                    return None
+            else:
+                labels = [label for label, _text, correct in content["choices"] if correct]
+                if ([(choice["label"], choice["text"]) for choice in runtime["choices"]]
+                        != [(label, text) for label, text, _correct in content["choices"]]
+                        or runtime.get("correct") != labels):
+                    return None
+        except (KeyError, TypeError):
+            return None
+    return {"quiz_id": row["quiz_id"], "uid": row["question_uid"],
+            "canonical_uid": row["canonical_question_uid"], "source_uid": row["source_question_uid"],
+            "generated": generated,
+            "grading": hashlib.sha256(encode(content).encode()).hexdigest()}
+
+
+def _paired_study_source(question, source):
+    return bool(question and source and question["generated"] and not source["generated"]
+                and question["source_uid"] == question["canonical_uid"] == source["uid"] == source["canonical_uid"]
+                and question["grading"] == source["grading"])
+
+
+def study_question_evidence_matches(cur, item, *, question_id, quiz_id, cache):
+    """True/False for a stored snapshot; None means use the prior exact check."""
+    if not isinstance(item, dict) or "question_evidence_v1" not in item:
+        return None
+
+    def current(qid):
+        if qid not in cache:
+            cache[qid] = _study_question_evidence(cur, qid)
+        return cache[qid]
+
+    saved = item["question_evidence_v1"]
+    live = current(question_id)
+    if item.get("id") != question_id or live is None or saved != live or live["quiz_id"] != quiz_id:
+        return False
+    if live["generated"]:
+        source_id = item.get("source_id")
+        if type(source_id) is not int or source_id <= 0:
+            return False
+        source = current(source_id)
+        return item.get("source_evidence_v1") == source and _paired_study_source(live, source)
+    return not item.get("source_id")
+
+
 def hotspot_result(selected, target):
     x, y = selected["x"], selected["y"]
     if target.get("type") == "circle":
@@ -100,6 +187,16 @@ def manifest(cur, quiz_id, questions, variants):
                 item["source_id"] = source["id"]
                 item["source_revision"] = question_revision(cur, row["id"])
         question = questions[index]
+        if question.get("type", "choice") in {"choice", "matching"} and not (
+            question.get("image_url") or question.get("target")
+        ):
+            evidence = _study_question_evidence(cur, row["id"], runtime=question)
+            if evidence is not None:
+                item["question_evidence_v1"] = evidence
+                if item["source_id"]:
+                    source_evidence = _study_question_evidence(cur, item["source_id"])
+                    if _paired_study_source(evidence, source_evidence):
+                        item["source_evidence_v1"] = source_evidence
         if question.get("type") == "matching":
             variant = variants.get(str(index))
             if not isinstance(variant, dict):
@@ -126,7 +223,13 @@ def public_session(cur, row):
         return None
     result = dict(row)
     result.pop("owner", None)
-    result["manifest"] = json.loads(result.pop("manifest_json"))
+    # Evidence snapshots are for server-side projections, not the browser's
+    # resume contract. Keep the public manifest shape unchanged.
+    result["manifest"] = [
+        {key: value for key, value in item.items()
+         if key not in {"question_evidence_v1", "source_evidence_v1"}}
+        for item in json.loads(result.pop("manifest_json"))
+    ]
     responses = cur.execute("SELECT * FROM study_responses WHERE session_id = ? ORDER BY sequence", (row["id"],)).fetchall()
     result["sequence"] = max((r["sequence"] for r in responses), default=0)
     result["sequence_complete"] = len(responses) == result["sequence"]
@@ -154,6 +257,70 @@ def public_session(cur, row):
     return result
 
 
+def recovery_choice(cur, quiz_id, *, registry, data_folder, quiz_folder, artifact_names, requested=None, readiness):
+    """Read one eligible unfinished review, without claiming it or changing history."""
+    if requested is not None:
+        if not isinstance(requested, str) or not requested or len(requested) > 128:
+            return None, "missing", None
+        relevant = cur.execute(
+            "SELECT * FROM study_sessions WHERE quiz_id=? AND id=? AND last_activity_at IS NOT NULL",
+            (quiz_id, requested),
+        ).fetchone()
+        if relevant is None:
+            return None, "missing", None
+        if relevant["completed_at"]:
+            return None, "completed", None
+    else:
+        relevant = cur.execute(
+            """SELECT * FROM study_sessions WHERE quiz_id=? AND completed_at IS NULL
+               AND last_activity_at IS NOT NULL ORDER BY last_activity_at DESC,rowid DESC LIMIT 1""",
+            (quiz_id,),
+        ).fetchone()
+        if relevant is None:
+            return None, None, None
+
+    entry = next((item for item in registry if item.get("id") == quiz_id), None)
+    if not entry or not readiness["ready"]:
+        return None, "unavailable", None
+    try:
+        html, filename = artifact_names(entry)
+        for root, name in ((data_folder, filename), (quiz_folder, html)):
+            root = Path(root).resolve()
+            path = (root / name).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                return None, "unavailable", None
+        fingerprint = quiz_artifact_fingerprint(
+            entry, quiz_id, data_folder=data_folder, quiz_artifact_names=artifact_names
+        )
+    except (ValueError, OSError):
+        return None, "unavailable", None
+    revision = assessment_revision(cur, quiz_id)
+
+    if requested is None:
+        # Look past newer finished/stale reviews and entries with missing saves.
+        # Any eligible older review can also be addressed directly from History.
+        eligible = cur.execute("""
+            SELECT s.* FROM study_sessions s
+            WHERE s.quiz_id=? AND s.completed_at IS NULL AND s.last_activity_at IS NOT NULL
+              AND s.assessment_revision=? AND s.fingerprint=?
+              AND (SELECT count(*) FROM study_responses WHERE session_id=s.id) =
+                  (SELECT coalesce(max(sequence),0) FROM study_responses WHERE session_id=s.id)
+            ORDER BY s.last_activity_at DESC,s.rowid DESC LIMIT 1
+        """, (quiz_id, revision, fingerprint)).fetchone()
+        if eligible is not None:
+            return eligible, None, html
+
+    if relevant["assessment_revision"] != revision or relevant["fingerprint"] != fingerprint:
+        return None, "older_revision", html
+    count, maximum = cur.execute(
+        "SELECT count(*),coalesce(max(sequence),0) FROM study_responses WHERE session_id=?",
+        (relevant["id"],),
+    ).fetchone()
+    if count != maximum:
+        return None, "missing_saves", html
+    return relevant, None, html
+
+
 def claim(conn, data, *, registry, data_folder, artifact_names):
     if not isinstance(data, dict):
         raise LearningPayloadError("A session request is required")
@@ -172,6 +339,15 @@ def claim(conn, data, *, registry, data_folder, artifact_names):
     if row:
         if row["quiz_id"] != quiz_id or row["assessment_revision"] != revision or row["fingerprint"] != data.get("fingerprint"):
             raise StudyConflict("This session uses an older assessment. Start a new review; its history is retained.")
+        if data.get("serverRecovery") is True:
+            if data.get("takeover") is not True or row["completed_at"] or not row["last_activity_at"]:
+                raise StudyConflict("This saved review is no longer unfinished. Saved history is retained.")
+            count, maximum = cur.execute(
+                "SELECT count(*),coalesce(max(sequence),0) FROM study_responses WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+            if count != maximum:
+                raise StudyConflict("Earlier saves are missing. Retry them in the original quiz tab if available.")
         if row["owner"] != owner and data.get("takeover") is not True:
             raise StudyConflict("Another tab owns this session. Select Resume and take over to continue here.")
         conn.execute("UPDATE study_sessions SET owner = ?, generation = ? WHERE id = ?", (owner, generation(cur), session_id))

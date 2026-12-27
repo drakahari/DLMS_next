@@ -1,6 +1,7 @@
 """DLMS-122 Segment 2 review and canonical-publication coverage."""
 
 import html
+import io
 import json
 import os
 import tempfile
@@ -318,7 +319,7 @@ class ExternalAIReviewRouteTests(unittest.TestCase):
         draft_id, review = dlms._stage_external_ai_quiz_response(raw)
         return draft_id, review, raw
 
-    def _post(self, draft_id, review, *, submitted=None, **form_changes):
+    def _post(self, draft_id, review, *, submitted=None, action="publish", **form_changes):
         submitted = submitted or _submitted_questions(review)
         source = review["source"]
         form = {
@@ -336,8 +337,117 @@ class ExternalAIReviewRouteTests(unittest.TestCase):
         }
         form.update(form_changes)
         return self.client.post(
-            f"/external-ai/review/{draft_id}/publish", data=form
+            f"/external-ai/review/{draft_id}/{action}", data=form
         )
+
+    def _download(self, draft_id, review, **options):
+        prepared = self._post(draft_id, review, action="download-draft", **options)
+        self.assertEqual(prepared.status_code, 200)
+        self.assertEqual(prepared.headers["Cache-Control"], "no-store")
+        path = prepared.get_json()["download_url"]
+        # Wrong sessions, HEAD and repeated GETs may not retrieve the plaintext.
+        self.assertEqual(dlms.app.test_client().get(path).status_code, 404)
+        self.assertEqual(self.client.head(path).status_code, 405)
+        download = self.client.get(path)
+        self.assertEqual(self.client.get(path).status_code, 404)
+        return download
+
+    def _restore_draft_file(self, data):
+        builder = "/external-ai/quiz-builder"
+        return self.client.post(builder + "/restore-draft", data={
+            "csrf_token": csrf_token(self.client, builder),
+            "draft_file": (io.BytesIO(data), "arbitrary-name.json"),
+        })
+
+    def test_explicit_transfer_roundtrips_current_edits_without_overwriting_or_publishing(self):
+        draft_id, review, raw = self._stage(_question(), _question("Which bin takes glass?"))
+        stored_before = dlms._load_external_ai_draft(draft_id)
+        submitted = _submitted_questions(review)
+        submitted[0]["question"] = "Current browser-only question edit"
+        submitted[0]["choices"].reverse()
+        for label, choice in zip("AB", submitted[0]["choices"]):
+            choice["label"] = label
+        submitted[0]["correct_answers"] = ["B"]
+        submitted[1]["delete"] = True
+        download = self._download(draft_id, review, submitted=submitted,
+                              quiz_title="Edited portable draft", exam_minutes="73")
+        self.assertEqual(download.status_code, 200)
+        self.assertIn("attachment", download.headers["Content-Disposition"])
+        self.assertEqual(download.headers["Cache-Control"], "no-store")
+        file_model = download.get_json()
+        self.assertEqual(file_model["raw_response"], raw)
+        self.assertNotIn("id", file_model)
+        self.assertNotIn("correctness_confirmed", json.loads(file_model["review_payload"])[0])
+        self.assertEqual(dlms._load_external_ai_draft(draft_id), stored_before)
+        copies = [self._restore_draft_file(download.data) for _ in range(2)]
+        ids = [response.location.rsplit("/", 1)[-1] for response in copies]
+        self.assertEqual([response.status_code for response in copies], [302, 302])
+        self.assertEqual(len({*ids, draft_id}), 3)
+        restored = dlms._load_external_ai_draft(ids[0])["review_draft"]
+        self.assertEqual(restored["title"], "Edited portable draft")
+        self.assertEqual(restored["exam_minutes"], 73)
+        self.assertEqual(restored["questions"][0]["question"], "Current browser-only question edit")
+        self.assertEqual(restored["questions"][0]["proposed_correct_answers"], ["B"])
+        self.assertFalse(restored["questions"][0]["correctness_confirmed"])
+        self.assertTrue(restored["questions"][1]["excluded"])
+        self.assertEqual(dlms.load_registry(), [])
+
+    def test_reject_untrusted_identity_duplicate_or_oversized_files_without_writes(self):
+        draft_id, review, _raw = self._stage()
+        downloaded = self._download(draft_id, review).get_json()
+        path = Path(dlms.EXTERNAL_AI_DRAFT_FOLDER)
+        before = {p.name: p.read_bytes() for p in path.iterdir()}
+        variants = [
+            json.dumps({**downloaded, "id": draft_id}).encode(),
+            json.dumps({**downloaded, "schema_version": True}).encode(),
+            json.dumps({**downloaded, "review_payload": "[]"}).encode(),
+            b'{"format": "one", "format": "two"}',
+            b"x" * (external_ai_structured.EXTERNAL_AI_TRANSFER_MAX_BYTES + 1),
+        ]
+        for bad in variants:
+            with self.subTest(size=len(bad)):
+                self.assertIn(self._restore_draft_file(bad).status_code, (400, 413))
+                self.assertEqual({p.name: p.read_bytes() for p in path.iterdir()}, before)
+        without_csrf = self.client.post("/external-ai/quiz-builder/restore-draft", data={
+            "draft_file": (io.BytesIO(json.dumps(downloaded).encode()), "draft.json"),
+        })
+        self.assertEqual(without_csrf.status_code, 400)
+        self.assertEqual(dlms.load_registry(), [])
+
+    def test_source_cleanup_keeps_review_bytes_and_portable_backup_excludes_them(self):
+        draft_id, _review, raw = self._stage()
+        draft_path = Path(dlms.EXTERNAL_AI_DRAFT_FOLDER) / f"{draft_id}.json"
+        before = draft_path.read_bytes()
+        import_folder = self.root / "source-to-clear"
+        import_folder.mkdir()
+        (import_folder / "temporary.pdf").write_bytes(b"synthetic import")
+        with mock.patch.multiple(
+            dlms,
+            PDF_QUESTION_BANK_FOLDER=str(import_folder),
+            PDF_TERMINOLOGY_BANK_FOLDER=str(import_folder),
+            PDF_IMPORT_DRAFT_FOLDER=str(import_folder),
+            IMAGE_BUILDER_DRAFT_FOLDER=str(import_folder),
+            CONTENT_PACK_STAGING_FOLDER=str(import_folder),
+            UPLOAD_FOLDER=str(import_folder),
+            _remove_unprotected_content_packs=mock.Mock(return_value=0),
+            _ensure_runtime_data_dirs=mock.Mock(),
+        ):
+            dlms._reset_source_content_core()
+        self.assertEqual(list(import_folder.iterdir()), [])
+        self.assertEqual(draft_path.read_bytes(), before)
+        self.assertEqual(dlms._load_external_ai_draft(draft_id)["raw_response"], raw)
+        self.assertTrue(dlms._backup_rel_is_excluded(f"external_ai_drafts/{draft_id}.json"))
+        self.assertNotIn(f"external_ai_drafts/{draft_id}.json", str(dlms._backup_file_inventory()))
+
+    def test_desktop_source_policy_rejects_deleted_or_changed_review_files(self):
+        from desktop.maintenance import MaintenanceUnresolved, _validate_files
+
+        review = "external_ai_drafts/0123456789abcdef0123456789abcdef.json"
+        before = {review: "same-review", "uploads/old.pdf": "clear-this"}
+        _validate_files("source", before, {review: "same-review"}, self.root)
+        for after in ({}, {review: "changed"}):
+            with self.subTest(after=after), self.assertRaises(MaintenanceUnresolved):
+                _validate_files("source", before, after, self.root)
 
     def test_review_is_source_neutral_escaped_and_reference_only(self):
         literal = '<script>window.external_ai_attack = true</script>'

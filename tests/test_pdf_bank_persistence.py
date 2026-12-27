@@ -327,7 +327,8 @@ class PDFPersistenceTests(unittest.TestCase):
     def test_question_bank_listing_preserves_filename_order_defaults_and_counts(self):
         self.questions.mkdir()
         (self.questions / "b.json").write_text(json.dumps({
-            "id": "bank-b", "title": "Second", "questions": [{"active": False}, {}],
+            "id": "bank-b", "title": "Second",
+            "questions": [{"number": 1, "active": False}, {"number": 2}],
             "used_question_numbers": [1, 1, 2], "generated_quizzes": [1], "unknown": True,
         }), encoding="utf-8")
         (self.questions / "a.json").write_text('{"questions": []}', encoding="utf-8")
@@ -348,6 +349,16 @@ class PDFPersistenceTests(unittest.TestCase):
         self.assertEqual(1, banks[1]["active_count"])
         self.assertEqual(2, banks[1]["used_count"])
         self.assertIn("[PDF BANKS] Skipping invalid bank 'broken.json'", output.getvalue())
+
+    def test_legacy_listing_does_not_claim_an_unmatched_printed_use(self):
+        self.questions.mkdir()
+        (self.questions / "unmatched.json").write_text(json.dumps({
+            "id": "unmatched", "questions": [{"active": True}, {"number": 7}],
+            "used_question_numbers": [1, 1, 2, 7],
+        }), encoding="utf-8")
+        listed, = dlms._list_pdf_question_banks()
+        self.assertEqual(1, listed["used_count"])
+        self.assertTrue(listed["ambiguous_legacy_usage"])
 
     def test_terminology_bank_listing_preserves_filename_order_defaults_and_counts(self):
         self.terms.mkdir()

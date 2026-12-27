@@ -1,3 +1,32 @@
+from dlms.runtime import (
+    DLMS_ORIGINAL_USAGE,
+    DLMS_SERVER_HOST,
+    _desktop_or_default_port,
+    _dlms_browser_host,
+    _dlms_desktop_browser_available,
+    _dlms_detect_lan_ip,
+    _dlms_is_loopback_host,
+    _dlms_parse_startup_options,
+    _dlms_url_host,
+    _dlms_validate_server_host,
+    _dlms_write_cli,
+)
+
+# Handle the Original command line before importing Flask or touching a
+# profile. Desktop and WSGI import this module and keep normal initialization.
+if __name__ == "__main__":
+    try:
+        startup = _dlms_parse_startup_options(allow_help=True)
+        if startup is None:
+            _dlms_write_cli(DLMS_ORIGINAL_USAGE)
+            raise SystemExit(0)
+        DLMS_SERVER_PORT = _desktop_or_default_port()
+    except ValueError as exc:
+        _dlms_write_cli(f"[DLMS] Startup error: {exc} Run with --help for usage.", error=True)
+        raise SystemExit(2)
+else:
+    DLMS_SERVER_PORT = _desktop_or_default_port()
+
 from flask import Flask, send_from_directory, send_file, request, redirect, render_template, jsonify, Response, flash, url_for, has_request_context, g
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 import os, re, json, time, sqlite3, sys, shutil, signal, threading, csv, io, random, secrets, zipfile, tempfile, html, warnings, unicodedata, ipaddress, copy
@@ -18,17 +47,6 @@ from dlms.prompts import (
     DEFAULT_MEDICAL_CONTENT_PACK_PROMPT,
     DEFAULT_MEDICAL_STUDY_PACK_AI_ADDENDUM,
     DEFAULT_STUDY_CONTENT_PACK_PROMPT,
-)
-from dlms.runtime import (
-    DLMS_SERVER_HOST,
-    DLMS_SERVER_PORT,
-    _dlms_browser_host,
-    _dlms_desktop_browser_available,
-    _dlms_detect_lan_ip,
-    _dlms_is_loopback_host,
-    _dlms_parse_startup_options,
-    _dlms_url_host,
-    _dlms_validate_server_host,
 )
 from dlms.browser_presence import BrowserPresenceManager
 from dlms.persistence import profile_snapshot as _profile_snapshot
@@ -52,6 +70,7 @@ from dlms.services import backups as _backup_service
 from dlms.services import content_packs as _content_pack_service
 from dlms.services import content_pack_mutations as _content_pack_mutation_service
 from dlms.services import external_ai_structured as _external_ai_structured_service
+from dlms.services import question_review as _question_review_service
 from dlms.services import history as _history_service
 from dlms.services.dashboard_activity import recent_quiz_activity
 from dlms.services.quiz_sequence import quiz_sequence
@@ -283,7 +302,7 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     return path
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.3.5"
+APP_VERSION = "3.3.6"
 APP_DATA_DIR = get_app_data_dir(APP_NAME)
 # Before secret/config/bootstrap/recovery writes; released once startup settles.
 _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
@@ -487,6 +506,16 @@ def reject_declared_oversized_workflow_upload():
         "/settings/data/restore/stage", "/settings/backup/restore/stage",
     }:
         request.max_content_length = BACKUP_UPLOAD_MAX_BYTES + UPLOAD_MULTIPART_OVERHEAD_BYTES
+    if request.method == "POST" and request.path == "/external-ai/quiz-builder/restore-draft":
+        request.max_content_length = (
+            _external_ai_structured_service.EXTERNAL_AI_TRANSFER_MAX_BYTES
+            + UPLOAD_MULTIPART_OVERHEAD_BYTES
+        )
+    if request.method == "POST" and re.fullmatch(r"/external-ai/review/[a-f0-9]{32}/download-draft", request.path):
+        request.max_content_length = (
+            _question_review_service.QUESTION_REVIEW_MAX_PAYLOAD_BYTES
+            + UPLOAD_MULTIPART_OVERHEAD_BYTES
+        )
     if request.method == "POST" and request.path.startswith("/certifications/"):
         request.max_content_length = 21 * 1024 * 1024
     if request.method != "POST" or not request.content_length:
@@ -1351,6 +1380,23 @@ def _study_mistake_options():
                 media_source=_portable_quiz_media_source)
 
 
+_publication_recovery_attention = (None, False)
+
+
+def _record_publication_recovery_attention(report):
+    """Expose only a profile-bound flag, not private journal names or errors."""
+    global _publication_recovery_attention
+    _publication_recovery_attention = (APP_DATA_DIR, bool(report["unsafe"] or report["failed"]))
+
+
+def _settings_publication_recovery_attention():
+    # Settings reads the last reconciliation; it never starts one.
+    return _publication_recovery_attention == (APP_DATA_DIR, True)
+
+
+app.jinja_env.globals["publication_recovery_attention"] = _settings_publication_recovery_attention
+
+
 # Run journal recovery under exclusive profile access before a request can see partially published work.
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def reconcile_quiz_publications():
@@ -1369,7 +1415,10 @@ def reconcile_quiz_publications():
         join_path=os.path.join,
         print_message=print,
     )
-    if _read_data_root_marker(APP_DATA_DIR) is None or result['unsafe'] or result['failed']:
+    if _read_data_root_marker(APP_DATA_DIR) is None:
+        return result
+    _record_publication_recovery_attention(result)
+    if result['unsafe'] or result['failed']:
         return result
     from dlms.services import study_mistakes, review_marks
     with registry_lock:
@@ -4004,7 +4053,7 @@ def _reset_source_content_core():
             PDF_QUESTION_BANK_FOLDER,
             PDF_TERMINOLOGY_BANK_FOLDER,
             PDF_IMPORT_DRAFT_FOLDER,
-            EXTERNAL_AI_DRAFT_FOLDER,
+            # Shared External AI and OCR Matching reviews are unfinished work, not imported sources.
             IMAGE_BUILDER_DRAFT_FOLDER,
             CONTENT_PACK_STAGING_FOLDER,
             UPLOAD_FOLDER,
@@ -4946,6 +4995,7 @@ def _complete_staged_restore(token):
             recover_one=_recover_one_restore_operation,
             validate_journal=_validate_restore_operation_journal,
             finish_cleanup=_finish_restore_operation_cleanup,
+            has_pending_operation=_restore_operation_state_exists,
             print_message=print,
         )
 
@@ -4965,6 +5015,8 @@ def _discard_restore_stage(stage_dir):
 
 def _settings_restore_error(exc):
     messages = {
+        "stage_unavailable": "This restore confirmation has expired, was canceled, or was already used. This request did not start another restore. Prepare a new restore from your backup ZIP.",
+        "operation_pending": "A previous restore still needs recovery or cleanup. This request did not begin applying another restore. Keep any safety backups and recovery files, check disk space and data-folder access, then restart DLMS before trying again.",
         "not_modified": "Restore stopped before changing live data. Check the selected backup, available disk space and data-folder access before retrying.",
         "rolled_back": "Restore failed. DLMS successfully restored the pre-restore snapshot. Your safety backup remains in the DLMS backups folder. Check available disk space and data-folder access before trying again.",
         "restored": "Restore encountered an error, but recovery validated and retained the restored data. Review your Library before continuing. Your safety backup remains in the DLMS backups folder.",
@@ -4975,6 +5027,14 @@ def _settings_restore_error(exc):
     if isinstance(exc, RestoreFutureSchemaError):
         return "Restore stopped before changing live data. This backup requires a newer DLMS version; use a compatible version or another backup.", 400
     if isinstance(exc, _restore_service.RestoreFailure):
+        if exc.low_space and exc.outcome == "not_modified":
+            return ("DLMS stopped before changing live data because there was not enough disk space. Free space on the data and temporary-file drives, "
+                    "then prepare a new restore from your backup ZIP. Keep any existing backups and recovery files."), exc.status
+        if exc.low_space and exc.outcome == "rolled_back":
+            return ("DLMS ran out of disk space during the restore and verified rollback to the pre-restore snapshot. "
+                    "Keep the safety backup. Free space before trying again."), exc.status
+        if exc.low_space and exc.outcome == "recovery_required":
+            return "DLMS encountered a disk-space error. " + messages["recovery_required"], exc.status
         return messages.get(exc.outcome, messages["recovery_required"]), exc.status
     public_error = "DLMS could not confirm the restore outcome. Stop making changes and retain any safety backup and recovery files. Restart DLMS to retry pending recovery; if it fails, seek help with your DLMS version and this message."
     status = (
@@ -6009,58 +6069,6 @@ def _load_anki_attempt_missed_rows(attempt_id):
     return rows
 
 
-def _load_anki_missed_tsv_rows(attempt_id, attempt_qnums):
-    conn = get_db()
-    cur = conn.cursor()
-    q_marks = ",".join("?" for _ in attempt_qnums)
-    cur.execute(
-        f"""
-        SELECT
-            mq.attempt_question_number,
-            q.question_number AS question_number,
-            q.question_text AS question_text,
-            (
-                SELECT GROUP_CONCAT(x, CHAR(10))
-                FROM (
-                    SELECT c2.label || '. ' || c2.text AS x
-                    FROM choices c2
-                    WHERE c2.question_id = q.id
-                    ORDER BY c2.choice_order, c2.label, c2.id
-                )
-            ) AS choices_text,
-            (
-                SELECT GROUP_CONCAT(c3.label, ', ')
-                FROM choices c3
-                WHERE c3.question_id = q.id
-                  AND c3.is_correct = 1
-                ORDER BY c3.choice_order, c3.label, c3.id
-            ) AS correct_letters,
-            (
-                SELECT GROUP_CONCAT(x, CHAR(10))
-                FROM (
-                    SELECT c4.label || '. ' || c4.text AS x
-                    FROM choices c4
-                    WHERE c4.question_id = q.id
-                      AND c4.is_correct = 1
-                    ORDER BY c4.choice_order, c4.label, c4.id
-                )
-            ) AS correct_text,
-            qu.title AS quiz_title
-        FROM missed_questions mq
-        JOIN questions q ON q.id = mq.question_id
-        JOIN attempts a ON a.id = mq.attempt_id
-        JOIN quizzes qu ON qu.id = a.quiz_id
-        WHERE mq.attempt_id = ?
-          AND mq.attempt_question_number IN ({q_marks})
-        ORDER BY mq.attempt_question_number
-        """,
-        [attempt_id, *attempt_qnums],
-    )
-    rows = cur.fetchall()
-    conn.close()
-    return rows
-
-
 
 
 
@@ -6112,13 +6120,6 @@ logger = logging.getLogger(__name__)
 
 
 
-
-
-# =====================================================
-# EXPORT MISSED QUESTIONS → TSV (ANKI IMPORT)
-# =====================================================
-def _format_anki_missed_tsv(rows):
-    return _anki_service.format_anki_missed_tsv(rows, logger=logger)
 
 
 
@@ -6428,12 +6429,7 @@ app.register_blueprint(create_anki_blueprint(AnkiRouteDependencies(
     load_attempt_missed_rows=lambda attempt_id: _load_anki_attempt_missed_rows(
         attempt_id
     ),
-    load_missed_tsv_rows=lambda attempt_id, question_numbers: _load_anki_missed_tsv_rows(
-        attempt_id,
-        question_numbers,
-    ),
     attempt_history_context=lambda: _attempt_history_context(),
-    format_anki_missed_tsv=lambda rows: _format_anki_missed_tsv(rows),
     log_info=lambda *args, **kwargs: logger.info(*args, **kwargs),
 )))
 
@@ -6461,7 +6457,7 @@ def _persist_study_response(conn, cur, data):
 
 
 app.register_blueprint(create_study_blueprint(StudyRouteDependencies(
-    get_db=lambda: get_db(), artifact_options=_study_artifact_options,
+    get_db=lambda: get_db(), artifact_options=_study_artifact_options, quiz_folder=lambda: QUIZ_FOLDER,
     run_delete=lambda: _run_reset_with_backup("study-history", lambda: _restore_service.delete_study_history_core(DB_PATH)),
     operation_error=lambda exc, operation: _destructive_operation_error(exc, operation),
 )))
@@ -6784,6 +6780,9 @@ app.register_blueprint(create_external_ai_blueprint(ExternalAIRouteDependencies(
         draft_id, review_draft
     ),
     delete_draft=lambda draft_id: _delete_external_ai_draft(draft_id),
+    restore_draft=lambda stream: _external_ai_structured_service.restore_external_ai_draft(
+        EXTERNAL_AI_DRAFT_FOLDER, stream
+    ),
     publish_quiz=lambda *args, **kwargs: _publish_quiz(*args, **kwargs),
     normalize_exam_minutes=lambda value: normalize_exam_minutes(value),
     print_message=lambda message: print(message),
@@ -7153,7 +7152,9 @@ def _run_quiz_publication_startup_reconciliation():
             "[QUIZ PUBLICATION RECOVERY] startup recovery could not complete; "
             f"it will retry next launch ({type(exc).__name__}: {exc})"
         )
-        return {"processed": 0, "preserved": 0, "rolled_back": 0, "unsafe": 0, "failed": 1}
+        report = {"processed": 0, "preserved": 0, "rolled_back": 0, "unsafe": 0, "failed": 1}
+        _record_publication_recovery_attention(report)
+        return report
 
 
 def _run_restore_startup_reconciliation():
@@ -7188,12 +7189,6 @@ _startup_snapshot_access.__exit__(None, None, None)
 
 
 if __name__ == "__main__":
-    try:
-        startup = _dlms_parse_startup_options()
-    except ValueError as exc:
-        print(f"[DLMS] Startup error: {exc}", file=sys.stderr)
-        raise SystemExit(2)
-
     server_host = startup["host"]
     start_browser_presence_monitor(server_host)
     _dlms_print_access_urls(server_host, DLMS_SERVER_PORT)

@@ -134,17 +134,23 @@ def _verify_exam(cur, quiz_id, reference, questions):
         raise ValueError("The saved Exam attempt has incomplete question evidence.")
 
 
-def _verify_artifact(entry, quiz_id, fingerprint, *, data_folder, quiz_artifact_names):
-    if not isinstance(fingerprint, str) or len(fingerprint) != 71 or not fingerprint.startswith("sha256:"):
-        raise ValueError("The quiz page identity is missing. Reload the quiz and retry.")
+def quiz_artifact_fingerprint(entry, quiz_id, *, data_folder, quiz_artifact_names):
+    """Compute the identity shared by the browser and all durable save paths."""
     _html_name, json_name = quiz_artifact_names(entry)
     raw = (Path(data_folder) / json_name).read_bytes().decode("utf-8")
     identity = "\0".join((
         "quiz-recovery-v1", "1", str(quiz_id), f"/data/{json_name}",
         str(entry.get("exam_minutes") or 90), raw,
     ))
-    current = "sha256:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    if fingerprint != current:
+    return "sha256:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def _verify_artifact(entry, quiz_id, fingerprint, *, data_folder, quiz_artifact_names):
+    if not isinstance(fingerprint, str) or len(fingerprint) != 71 or not fingerprint.startswith("sha256:"):
+        raise ValueError("The quiz page identity is missing. Reload the quiz and retry.")
+    if fingerprint != quiz_artifact_fingerprint(
+        entry, quiz_id, data_folder=data_folder, quiz_artifact_names=quiz_artifact_names
+    ):
         raise ValueError("This quiz changed. Reload it before recording completion.")
 
 

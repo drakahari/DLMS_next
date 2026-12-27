@@ -50,7 +50,7 @@ is not a full backup, and an Anki deck is not an interactive DLMS quiz.
 | [Quiz Library Reference `.txt`](15-import-export-and-portability.md#download-the-full-library-reference) | Read, search, or print a library listing. | No. | No. | Reference report, not a transfer format. |
 | [Matching CSV](11-matching-terminology-and-image-based-content.md#import-a-matching-csv) | Import left/right pairs. | Yes. | No. | Represents pairs, not a complete rich quiz. |
 | [External AI JSON/text](12-external-ai-workflows.md) | Return structured choice or matching content manually. | Yes, through its matching workflow. | No. | Untrusted exchange data; only accepted fields survive validation. |
-| [Legacy Anki TSV](14-anki-decks-and-printable-cards.md#advanced-legacy-tsv-compatibility) | Support older tab-separated card workflows. | Not through the guided interface. | No. | Advanced external-study compatibility only. |
+| [Legacy Anki TSV](14-anki-decks-and-printable-cards.md#advanced-legacy-tsv-compatibility) | Support older tab-separated exports of whole choice quizzes. | Not through the guided interface. | No. | Advanced external-study compatibility only. |
 
 Other downloadable text, such as a Law Case Review export or a parser's
 cleaned working text, is useful for reading or a specific workflow. It is not a

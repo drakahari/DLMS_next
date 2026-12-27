@@ -144,6 +144,10 @@ A backup includes persistent material such as:
 - Law Study content; and
 - other persistent runtime data recorded in the backup manifest.
 
+Portable and safety backup ZIPs exclude unfinished External AI and OCR
+Matching reviews. Use **Download Draft JSON** in External AI Review & Repair
+to save those External AI edits separately.
+
 It deliberately excludes temporary uploads, transient import/staging work,
 temporary logo previews, database sidecar files, atomic working files, and
 older backup archives. An in-progress transient import should therefore be
@@ -374,8 +378,11 @@ published state.
 
 **Clear Imported / Source Content** removes reusable material used to create
 activities, including non-protected Content Packs, PDF & Image Import question
-and terminology banks, PDF and image-builder drafts, External AI drafts,
+and terminology banks, PDF and image-builder drafts,
 temporary uploads, and import/staging content. Protected packs remain.
+
+Unfinished External AI and OCR Matching reviews are preserved by this cleanup;
+their normal temporary lifetime still applies.
 
 Already-published quizzes are preserved. Before a removable Content Pack is
 deleted, DLMS copies dependencies needed by existing quizzes into quiz-owned

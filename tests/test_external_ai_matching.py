@@ -1,5 +1,6 @@
 """Focused DLMS-130 External AI matching/terminology workflow coverage."""
 
+import io
 import json
 import tempfile
 import unittest
@@ -87,6 +88,32 @@ def _submitted(review, *, confirmed=True):
 
 
 class ExternalAIMatchingServiceTests(unittest.TestCase):
+    def test_matching_draft_transfer_keeps_incomplete_edits_and_requires_reconfirmation(self):
+        raw = json.dumps(_envelope())
+        review = external_ai_structured.build_external_ai_review_draft(
+            raw, content_type="matching",
+        )
+        submitted = _submitted(review)
+        submitted[0]["direction"] = "definition_to_term"
+        submitted[0]["round_size"] = 2
+        submitted[0]["pairs"][0]["right"] = ""
+        data = external_ai_structured.export_external_ai_draft(
+            {"raw_response": raw, "review_draft": review},
+            json.dumps(submitted), title="Repaired matching", source=_source(), exam_minutes=47,
+        )
+        self.assertNotIn("review_confirmed", json.loads(json.loads(data)["review_payload"])[0])
+        with tempfile.TemporaryDirectory(prefix="dlms-matching-transfer-") as folder:
+            draft_id = external_ai_structured.restore_external_ai_draft(folder, io.BytesIO(data))
+            from dlms.persistence.external_ai_drafts import load_external_ai_draft
+            restored = load_external_ai_draft(folder, draft_id)["review_draft"]
+        question = restored["questions"][0]
+        self.assertEqual(restored["exam_minutes"], 47)
+        self.assertEqual(question["direction"], "definition_to_term")
+        self.assertEqual(question["round_size"], 2)
+        self.assertEqual(question["pairs"][0]["right"], "")
+        self.assertEqual(question["validation_state"], "needs_repair")
+        self.assertFalse(question["review_confirmed"])
+
     def test_matching_prompt_is_bounded_provider_neutral_and_uses_canonical_fields(self):
         prompt = external_ai_structured.build_external_ai_quiz_prompt(
             "Neutral terminology",

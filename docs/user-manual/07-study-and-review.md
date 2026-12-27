@@ -52,7 +52,7 @@ A completed regular review remains accessible through **Open current quiz**;
 **Continue your quiz sequence** offers the next quiz in the same saved folder order.
 These links do not change recommendation selection or award learning credit.
 
-In the 3.3.5 candidate, after a fully saved review of a previous
+In the 3.3.6 candidate, after a fully saved review of a previous
 version of the quiz, **Continue to next quiz** may offer optional navigation
 to the next eligible quiz in folder order. The changed quiz still needs a new
 review. Opening the next quiz does not complete the changed quiz or award credit.
@@ -93,7 +93,7 @@ Smart Review instead when you specifically want the current weak-concept set.
 or 50 questions, then choose **Start Smart Review**. The resulting session can
 be smaller when fewer source questions qualify.
 
-In the 3.3.5 candidate, the named quiz is offered with a **Start
+In the 3.3.6 candidate, the named quiz is offered with a **Start
 Study** action after it is saved. If there is not enough qualifying material,
 use **Practice from Quiz Library** or **Check Learning Scope**. **Study
 concept** likewise offers a named saved quiz and Start Study when generation

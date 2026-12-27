@@ -70,7 +70,7 @@ def pool(cur, selected_scope, opts):
         return dict(eligible=[], unavailable=[], recorded=0, fingerprint=digest([]))
     rows = {r['id']: r for r in cur.execute('SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title FROM questions q JOIN quizzes z ON z.id=q.quiz_id')}
     by_uid = {r['question_uid']: r for r in rows.values() if r['question_uid'] and not is_generated_question(r)}
-    revisions, payloads, assessments = {}, {}, {}
+    revisions, payloads, assessments, evidence_cache = {}, {}, {}, {}
     available, unavailable, matched = {}, {}, set()
 
     def revision(qid):
@@ -127,12 +127,18 @@ def pool(cur, selected_scope, opts):
                 return  # Unanswered is not a mistake, even if a legacy boolean says false.
             if legacy:
                 reason = 'Legacy response has no verifiable content revision.'
-            elif record['assessment_revision'] != assessment(row['quiz_id']):
-                reason = 'Quiz changed since this answer; its content revision cannot be verified.'
             else:
                 item = json.loads(record['manifest_json'])[record['ordinal'] - 1]
+                evidence = study.study_question_evidence_matches(
+                    cur, item, question_id=row['id'], quiz_id=row['quiz_id'], cache=evidence_cache
+                )
                 if item['id'] != row['id']:
                     reason = 'Saved question identity cannot be verified.'
+                elif evidence is False:
+                    reason = ('Generated copy or original source changed since this answer.'
+                              if generated else 'Question grading content changed since this answer.')
+                elif evidence is None and record['assessment_revision'] != assessment(row['quiz_id']):
+                    reason = 'Quiz changed since this answer; its content revision cannot be verified.'
                 elif saved.get('questionType') == 'matching':
                     variant = item.get('variant') or {}
                     if len(saved['selected']) != len(variant.get('sourcePairIndexes', [])):
@@ -143,7 +149,8 @@ def pool(cur, selected_scope, opts):
                         return
                 elif saved.get('questionType') != 'hotspot':
                     reason = 'Saved question type cannot be verified.'
-                if not reason and generated and grading_content(payload(row['id']), opts) != grading_content(payload(qid), opts):
+                if (not reason and generated and evidence is None
+                        and grading_content(payload(row['id']), opts) != grading_content(payload(qid), opts)):
                     reason = 'Generated copy no longer matches its original source content.'
                 source_payload = payload(qid)
                 if not reason and (source_payload.get('type') not in {'choice', 'matching'} or str(source_payload.get('question') or '').endswith('[Image hotspot]')):

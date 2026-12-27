@@ -87,7 +87,16 @@ is preserved so you can correct the problem rather than losing the work.
 
 Choose **Publish Reviewed Quiz** only when the content is ready. The result is a
 normal quiz in the Quiz Library. **Start Over** discards the temporary draft;
-successful publication removes it as well. Abandoned drafts expire.
+successful publication removes it as well. Imported-source cleanup preserves
+unfinished reviews, but temporary drafts may be removed 24 hours after staging or the last server
+save, even if the editor stays open, and are excluded from ordinary and safety backup ZIPs.
+
+To keep the pasted response and current edits, choose **Download Draft JSON**
+in Review & Repair. The file is plain text and not encrypted; keep it private.
+DLMS does not add source files or saved app credentials. From External AI Quiz
+Builder, choose **Restore Draft for Review** to open a new temporary copy.
+It does not replace an existing draft or publish a quiz, and every kept
+answer or matching pair must be confirmed again.
 
 ## Build matching and terminology content
 

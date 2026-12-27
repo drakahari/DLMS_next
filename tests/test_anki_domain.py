@@ -12,7 +12,6 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import bootstrap_current_schema_database
-from tests.csrf_test_utils import csrf_token
 
 
 class AnkiDomainTests(unittest.TestCase):
@@ -240,65 +239,6 @@ class AnkiDomainTests(unittest.TestCase):
             self.assertEqual(
                 "Front\tBack\tTags", dlms.export_anki_tsv_for_quiz(99)
             )
-
-    def test_missed_tsv_route_preserves_exact_rows_tags_encoding_and_filename(self):
-        database = self._database("missed-tsv.db")
-        database.seed_quiz(
-            "Café Quiz",
-            "cafe-quiz.html",
-            [{
-                "id": 41,
-                "number": 9,
-                "question": "Question\tüber?",
-                "choices": [
-                    {"label": "B", "text": "Beta", "is_correct": True},
-                    {"label": "A", "text": "Alpha\tvalue", "is_correct": False},
-                ],
-            }],
-            quiz_id=4,
-        )
-        connection = database.connect()
-        try:
-            connection.execute(
-                """
-                INSERT INTO attempts (
-                    id, quiz_id, score, total, percent, mode
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                ("attempt", 4, 0, 1, 0, "Exam"),
-            )
-            connection.execute(
-                """
-                INSERT INTO missed_questions (
-                    attempt_id, question_id, attempt_question_number
-                ) VALUES (?, ?, ?)
-                """,
-                ("attempt", 41, 1),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-        client = dlms.app.test_client()
-
-        with mock.patch.object(dlms, "get_db", side_effect=database.connect):
-            response = client.post(
-                "/export/anki/missed",
-                json={"attempt_id": "attempt", "attempt_question_numbers": [1]},
-                headers={"X-CSRFToken": csrf_token(client)},
-            )
-
-        self.assertEqual(200, response.status_code)
-        self.assertEqual(
-            "Front\tBack\tTags\n"
-            "Question über?\n\nB. Beta\nA. Alpha value\t"
-            "Correct: B\nB. Beta\tCafé_Quiz missed",
-            response.get_data(as_text=True),
-        )
-        self.assertEqual(
-            "attachment; filename=missed_questions_anki.tsv",
-            response.headers["Content-Disposition"],
-        )
-        self.assertIn("charset=utf-8", response.content_type)
 
     def test_apkg_generation_preserves_model_deck_notes_and_html_escaping(self):
         observed = {}

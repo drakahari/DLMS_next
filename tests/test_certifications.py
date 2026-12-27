@@ -32,6 +32,16 @@ class CertificationTests(foundation.unittest.TestCase):
     def apply(self,payload,uploads=None):
         with closing(dlms.get_db()) as c, c:return cert.apply(c,payload,uploads)
 
+    def apply_reviewed_training_edit(self, payload):
+        # These lifecycle checks intentionally edit linked training. Follow
+        # the same preview/confirmation contract without a browser.
+        with closing(dlms.get_db()) as conn:
+            with self.assertRaises(cert.TrainingEditReview) as preview:
+                cert.apply(conn, payload, training_review_key="synthetic test key")
+            return cert.apply(conn, {
+                **payload, "training_impact_confirmation": preview.exception.token,
+            }, training_review_key="synthetic test key")
+
     def create(self,name='Earned sample'):
         return self.apply(self.request('certification',dict(name=name,issuer='Example issuer',earned='2025-06-01')))['id']
 
@@ -54,7 +64,7 @@ class CertificationTests(foundation.unittest.TestCase):
         allocation=self.apply(self.request('allocation',dict(hours=6,submitted=5,accepted=3),cycle_id=cycle['id'],training_id=tid))
         with self.assertRaisesRegex(cert.Conflict,'already has'):
             self.apply(self.request('allocation',dict(hours=6,submitted=5,accepted=3),cycle_id=cycle['id'],training_id=tid))
-        self.apply(self.request('training',dict(name='Workshop',completed='2026-09-01',hours=9),id=tid))
+        self.apply_reviewed_training_edit(self.request('training',dict(name='Workshop',completed='2026-09-01',hours=9),id=tid))
         with closing(dlms.get_db()) as c, c:
             self.assertEqual(cert.detail(c.cursor(),cid)['cycles'][0]['totals'],dict(hours=6,submitted=5,accepted=3))
         newer=self.apply(self.request('cycle',dict(start='2026-10-01',expiration='2029-10-01',required=20,unit='CEUs'),certification_id=cid))
@@ -481,7 +491,7 @@ finally:c.close()
             learning_before={t:[tuple(r) for r in conn.execute('SELECT * FROM '+t)] for t in ('study_sessions','study_responses','learning_events')}
         for cycle in cycles:
             self.apply(self.request('allocation',dict(hours=6,submitted=5,accepted=2.5),cycle_id=cycle['id'],training_id=tid))
-        self.apply(self.request('training',dict(name='Shared workshop',completed='2026-01-01',hours=10),id=tid))
+        self.apply_reviewed_training_edit(self.request('training',dict(name='Shared workshop',completed='2026-01-01',hours=10),id=tid))
         self.apply(self.request('delete',table='certifications',id=first,confirm=True))
         with closing(dlms.get_db()) as conn, conn:
             self.assertEqual(cert.detail(conn.cursor(),second)['cycles'][0]['totals'],dict(hours=6,submitted=5,accepted=2.5))
@@ -611,7 +621,7 @@ finally:c.close()
             self.apply(self.request('allocation',dict(hours=6,proposed=5,reviewed='yes',submitted=4,accepted=2,rationale='Issuer allows field training',source='https://example.org/rules'),cycle_id=period['id'],training_id=activity))
         with self.assertRaisesRegex(cert.Conflict,'already has'):
             self.apply(self.request('allocation',dict(hours=1),cycle_id=one['id'],training_id=activity))
-        self.apply(self.request('training',dict(name='Stream survey',completed='2026-06-10',hours=10),id=activity))
+        self.apply_reviewed_training_edit(self.request('training',dict(name='Stream survey',completed='2026-06-10',hours=10),id=activity))
         with closing(dlms.get_db()) as c, c:
             self.assertEqual(sum(r['data']['hours'] for r in cert.records(c.cursor(),'certification_training')),10)
             self.assertEqual(self.cycle(a)['totals']['accepted'],2)
@@ -850,6 +860,89 @@ finally:c.close()
         self.assertIn('2 h 52.5 min', empty)
         self.assertEqual(titles(library()), newest)
         self.assertEqual(snapshot(), before)
+
+    def test_use_toward_renewal_returns_to_filtered_library(self):
+        from html import unescape
+        import re
+        from urllib.parse import parse_qs, urlencode, urlsplit
+
+        library = '/certifications/training'
+        provider = 'A+B & Co Café'
+        filters = dict(q=provider, year='2026', sort='title')
+
+        def course(name, completed, course_provider=provider):
+            return self.apply(self.request('training', dict(name=name, provider=course_provider,
+                              completed=completed, duration_minutes=45)))['id']
+
+        saved_course = course('Alpha renewal', '2026-01-02')
+        canceled_course = course('Zulu canceled', '2026-12-04')
+        course('Wrong year', '2025-03-03')
+        course('Wrong provider', '2026-01-02', 'Other')
+        credential = self.create('Fictional renewal credential')
+        period = self.cycle(credential)['id']
+
+        def check_url(url, path, *, saved=False, expected=filters):
+            parts = urlsplit(url)
+            self.assertEqual((parts.scheme, parts.netloc, parts.path), ('', '', path))
+            query = dict(expected, **({'saved': '1'} if saved else {}))
+            self.assertEqual(parse_qs(parts.query), {key: [value] for key, value in query.items()})
+
+        def links(text, label):
+            return [unescape(href) for href in re.findall(r'href="([^"]+)">' + label + '</a>', text)]
+
+        def form_action(text):
+            return unescape(re.search(r'class="cert-use-form" action="([^"]+)"', text).group(1))
+
+        page = self.client.get(library, query_string=dict(filters, saved='1', next='//invalid.example')).text
+        save_link, cancel_link = links(page, 'Use toward renewal')
+        save_path = f'{library}/{saved_course}/renewals'
+        cancel_path = f'{library}/{canceled_course}/renewals'
+        check_url(save_link, save_path)
+        check_url(cancel_link, cancel_path)
+        before = self.cycle(credential)['allocations']
+        cancel_page = self.client.get(cancel_link).text
+        back, = links(cancel_page, 'Cancel')
+        check_url(back, library)
+        returned = self.client.get(back).text
+        self.assertLess(returned.index('Alpha renewal'), returned.index('Zulu canceled'))
+        self.assertNotIn('Wrong year', returned)
+        self.assertNotIn('Wrong provider', returned)
+        self.assertEqual(self.cycle(credential)['allocations'], before)
+
+        # An unrelated or malicious query item is never emitted in the form.
+        save_page = self.client.get(save_link + '&' + urlencode({'return': 'https://invalid.example', 'saved': '1'})).text
+        target = form_action(save_page)
+        check_url(target, save_path)
+        hidden = {key: unescape(value) for key, value in re.findall(
+            r'type="hidden" name="([^"]+)" value="([^"]*)"', save_page)}
+        selection = dict(hidden, certifications=credential,
+                         **{f'period_{credential}': period, f'estimate_{credential}': '-1'})
+        refused = self.client.post(target, data=selection, headers=self.headers)
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn('No renewal selections were saved', refused.text)
+        check_url(form_action(refused.text), save_path)
+        back, = links(refused.text, 'Cancel')
+        check_url(back, library)
+        self.assertEqual(self.cycle(credential)['allocations'], before)
+
+        selection[f'estimate_{credential}'] = '0.75'
+        saved = self.client.post(target + '&next=//invalid.example', data=selection, headers=self.headers)
+        self.assertEqual(saved.status_code, 303)
+        check_url(saved.location, library, saved=True)
+        result = self.client.get(saved.location).text
+        self.assertIn('Changes saved.', result)
+        self.assertLess(result.index('Alpha renewal'), result.index('Zulu canceled'))
+        self.assertNotIn('Wrong year', result)
+        allocation, = self.cycle(credential)['allocations']
+        self.assertEqual(allocation['training_id'], saved_course)
+        self.assertEqual(allocation['data']['proposed'], 0.75)
+        self.assertEqual(allocation['data']['accepted'], 0)
+        self.assertEqual(allocation['data']['submitted'], 0)
+
+        defaults = self.client.get(cancel_path, query_string={'year': '0000', 'sort': 'newest', 'next': '//invalid.example'}).text
+        check_url(form_action(defaults), cancel_path, expected={})
+        back, = links(defaults, 'Cancel')
+        check_url(back, library, expected={})
 
     def test_training_edit_returns_to_filtered_library(self):
         from html import unescape

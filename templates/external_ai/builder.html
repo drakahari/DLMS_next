@@ -86,6 +86,14 @@
                 <div class="external-ai-builder-actions"><a class="build-secondary-link" href="/upload">Back to Build Quiz</a><button class="build-primary-button" type="submit">Validate &amp; Review</button></div>
             </section>
         </form>
+        <section class="dashboard-panel build-step-panel" aria-labelledby="restore-external-ai-draft">
+            <h2 id="restore-external-ai-draft">Restore an External AI draft</h2>
+            <p>Choose a draft JSON previously downloaded from Review &amp; Repair. DLMS opens a new temporary review without replacing a draft or publishing a quiz. Review and confirm the answers again.</p>
+            <form method="POST" action="{{ url_for('external_ai.external_ai_restore_draft') }}" enctype="multipart/form-data">
+                <label class="build-field"><span>DLMS draft JSON (up to 4 MiB)</span><input name="draft_file" type="file" accept=".json,application/json" required></label>
+                <button class="build-secondary-link" type="submit">Restore Draft for Review</button>
+            </form>
+        </section>
 
         <aside class="dashboard-panel external-ai-workflow-distinction" aria-labelledby="externalAiDistinctionHeading">
             <h2 id="externalAiDistinctionHeading">Choose the right External AI workflow</h2>

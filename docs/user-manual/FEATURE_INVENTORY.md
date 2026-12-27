@@ -699,10 +699,10 @@ below.
 | Screen / reach | Anki Tools navigation; quiz Study Mode; History/missed results; Law Study. |
 | What and why | Turns selected quiz questions, missed questions, or recognized Law rule-card material into text front/back Anki-compatible study packages without replacing DLMS study/history. The current card model is best suited to choice questions and Law cards; it does not expand matching pairs into individual cards or embed image/hotspot interaction. |
 | Controls | Export quiz questions; filter missed questions by quiz/all, minimum misses (1–100), and currently weak/repeated/recovered/once status; select individual cards into a named Custom Deck; preview first 20 while exporting all. |
-| Outputs | Current guided workflows produce `.apkg` decks or printable physical flashcards with front/back and duplex flip controls. Law exports can select cases/course/all. Two legacy TSV compatibility endpoints remain for quiz-choice and selected missed-question data, but no current Anki Tools, quiz runtime, History Review, or Help control links to them. |
+| Outputs | Current guided workflows produce `.apkg` decks or printable physical flashcards with front/back and duplex flip controls. Law exports can select cases/course/all. The legacy full-quiz choice TSV compatibility endpoint remains, but no current Anki Tools, quiz runtime, History Review, or Help control links to it. |
 | External dependency | Anki is an external application used to import/open `.apkg`; DLMS creates the package locally. |
 | Evidence | `dlms/routes/anki.py`; Anki templates/services/tests; Study runtime; Help Anki/assets. |
-| Manual / screenshot / status | Ch. 14; UM-24; **Verified**. Present `.apkg` and printable cards as ordinary workflows. Mention TSV, if needed, only as advanced/legacy compatibility and do not present the missed-question POST endpoint as a normal procedure. |
+| Manual / screenshot / status | Ch. 14; UM-24; **Verified**. Present `.apkg` and printable cards as ordinary workflows. Mention the full-quiz choice TSV, if needed, only as advanced/legacy compatibility. |
 
 ### 17. Settings, backup, maintenance, and removal
 
@@ -882,7 +882,7 @@ endpoints and static assets are not pages.
 | Import/preview saved case packet | Law Study | Paste/save raw packet, inspect recognized sections, create case | Saved Import and structured Case Review | Workflow-only | 13 |
 | Law Case Review detail/editor | Law Case Reviews | Brief, Socratic, IRAC, rules, notes, export/edit/delete | Saves study work; Anki/export | Secondary | 13–14 |
 | Image Study Editor | System Tools/subject images | Choose pack/dataset; Clickable Regions or Image Prep | Saves regions/derived overlays; test result | Maintenance/authoring | 11 |
-| Anki Tools | Primary/secondary navigation | Choose quiz/history/Law/custom workflow | `.apkg` exports and printable cards; legacy TSV has no current guided control | Primary family | 14 |
+| Anki Tools | Primary/secondary navigation | Choose quiz/history/Law/custom workflow | `.apkg` exports and printable cards; the legacy full-quiz choice TSV has no guided control | Primary family | 14 |
 | Custom Deck Builder | Anki Tools | Filter/select cards, name, preview | Download `.apkg` or printable view | Secondary | 14 |
 | Printable cards | Custom Deck | Front/back preview and duplex flip controls | Print | Workflow-only | 14 |
 | Settings overview | Primary navigation | Open Appearance, Navigation, AI, Parsing, Lifecycle, Backup, Reset, System Tools | Specialized settings pages | Primary | 16–17 |
@@ -908,7 +908,7 @@ endpoints and static assets are not pages.
 - JSON endpoints for attempts, learning events, scheduling, recovery-aware
   Dashboard composition, folder ordering, maintenance, and shutdown support the
   visible screens; users should not be instructed to call them directly.
-- Two legacy TSV compatibility endpoints remain technically reachable but are
+- The legacy full-quiz TSV compatibility endpoint remains reachable but is
   not linked from the current Anki Tools, quiz runtime, History Review, or Help
   UI. The manual should emphasize current `.apkg` and versioned bundle workflows
   rather than presenting raw endpoints as ordinary procedures.
@@ -989,7 +989,7 @@ Findings are documentation inputs, not changes to application behavior.
 | DAF-14 | Exact limits are numerous and can overwhelm workflows. | PDF, screenshots, bundles, backups, packs, text, timers, pairs, and counts each have validated bounds. | Put task-critical bounds next to the upload step; consolidate the full table in Feature/Format Reference. |
 | DAF-15 | Learning Intelligence can imply more precision than sparse evidence supports unless explained. | Mastery caps, `Not enough data`, recent windows, and Trend minimums deliberately constrain claims. | Lead with plain-language four-factor Mastery, then subordinate exact formulas and explain why sparse evidence is capped. |
 | DAF-16 | Generated-copy identity is important but implementation terminology is not user friendly. | Explicit lineage and generated metadata now make analytics/review/scheduling coherent; legacy fallback is conservative. | Explain the benefit (“practice answers count toward the source”) without exposing UIDs, contracts, fingerprints, or naming-prefix fallbacks. |
-| DAF-17 | Export formats can be confused; TSV exposure is now verified. | Human-readable text, `.apkg`, legacy TSV, Portable Quiz Bundle, Content/Study Pack ZIP, and full Backup ZIP serve different purposes and preserve different data. The two TSV compatibility endpoints export quiz-choice or selected missed-question data, but no current guided Anki Tools, quiz runtime, History Review, or Help control links to them. The individual-quiz text export action is visible on every quiz card and writes `Import compatible: Yes`, although its serializer represents classic question text, A–Z choices, and answers rather than matching pairs, hotspots, images, concepts, or other rich quiz data. | Add a “Which export should I use?” table in Chapters 14–17. Present `.apkg` and printable cards as ordinary Anki workflows. Describe individual text export only for compatible classic choice content and direct rich quiz transfer to Portable Quiz Bundles. If TSV is mentioned, place it in an Advanced/Legacy Compatibility note; do not teach the missed-question POST endpoint as a normal workflow. |
+| DAF-17 | Export formats can be confused; TSV exposure is now verified. | Human-readable text, `.apkg`, legacy TSV, Portable Quiz Bundle, Content/Study Pack ZIP, and full Backup ZIP serve different purposes and preserve different data. The legacy full-quiz choice TSV export has no current guided Anki Tools, quiz runtime, History Review, or Help control. The individual-quiz text export action is visible on every quiz card and writes `Import compatible: Yes`, although its serializer represents classic question text, A–Z choices, and answers rather than matching pairs, hotspots, images, concepts, or other rich quiz data. | Add a “Which export should I use?” table in Chapters 14–17. Present `.apkg` and printable cards as ordinary Anki workflows. Describe individual text export only for compatible classic choice content and direct rich quiz transfer to Portable Quiz Bundles. If full-quiz choice TSV is mentioned, place it in an Advanced/Legacy Compatibility note. |
 | DAF-18 | Destructive settings require more than a generic reset explanation. | Clear history, reset intelligence, reset library/results, clear source content, fresh state, and permanent removal have materially different scopes/backups. | Give each action a preservation/removal table and keep typed confirmation prominent. |
 | DAF-19 | Some advanced pages are reachable but should not dominate a beginner path. | Diagnostics, regex tools, source metadata, image masks/hotspot geometry, and Content Pack management are powerful secondary workflows. | Use progressive disclosure: quick-start links first, advanced/reference sections later. |
 | DAF-20 | The stable-release boundary must remain explicit during manual drafting. | Current source/version is 3.2.0 on a development branch; repository text may still correctly refer to 3.1.0 as the latest published release or historical baseline. | Label this manual source as documenting 3.2.0 behavior without claiming publication until the release exists. Preserve historical references. |
@@ -1020,7 +1020,7 @@ Findings are documentation inputs, not changes to application behavior.
 | IT and Medical | Subject aggregation, matching/images/AI entry points | Area 15 | No independent duplicated persistence implied |
 | Law | Prompt/import/archive/case detail/IRAC/Socratic/rules/notes/export/Anki | Areas 15–16 | Embedded activities versus standalone future previews resolved in DAF-06 |
 | Admin image editor | Clickable Regions, Image Prep, keyboard authoring | Area 13 | Spatial accessibility limitation noted |
-| Anki | Quiz/missed/custom/Law package exports and printable cards | Area 16 | Legacy TSV verified as unlinked compatibility endpoints |
+| Anki | Quiz/missed/custom/Law package exports and printable cards | Area 16 | Full-quiz TSV remains an unlinked compatibility endpoint |
 | Settings | Appearance, navigation, AI, parsing, lifecycle, backup, reset, tools | Area 17 | Each settings family included |
 | Maintenance | Restore staging, rebuild, scoped resets/removal | Area 17 | API mechanics omitted; user outcomes included |
 | Help | Topic index, contextual/specialized help, assets | Area 18/current-state section | Existing conflicts and missing 3.2 captures recorded |
@@ -1067,7 +1067,7 @@ Findings are documentation inputs, not changes to application behavior.
 | Learning/history workflows | Yes | Profile, concepts, Mastery/Trend, diagnostics, schedules, History/Analytics | Ch. 7–9 | UM-10–14 | Sparse-evidence explanation required (DAF-15) |
 | Matching/image/hotspot workflows | Yes | Manual/CSV/bank/OCR/AI matching; image builder/editor; quiz keyboard operation | Ch. 10–13 | UM-18–19 | Manual assistive-tech review remains prudent |
 | Study/Content Pack and subject workflows | Yes | Catalog, management, AI ZIP, images, IT/Medical/Other, Law | Ch. 12–13 | UM-21–23 | None; pack naming and the verified future-preview distinction need careful prose |
-| Anki/external-study workflows | Yes | `.apkg`, custom/missed/Law decks, printable cards, legacy TSV compatibility | Ch. 14 | UM-24 | None; TSV is not linked from current guided UI |
+| Anki/external-study workflows | Yes | `.apkg`, custom/missed/Law decks, printable cards, plus full-quiz choice TSV compatibility | Ch. 14 | UM-24 | None; TSV is not linked from current guided UI |
 | Maintenance/data-management workflows | Yes | Backup/restore, scoped resets, fresh state/removal, rebuild, shutdown | Ch. 17–18 | UM-26–27 | None for manual drafting; existing non-manual copy correction remains DAF-01 |
 | Settings/runtime workflows | Yes | Appearance, navigation, AI, parsing, lifecycle, local/LAN modes | Ch. 16 and appendix | UM-25 | None for manual drafting; existing Help correction needs separate approval |
 | Platform/runtime differences | Yes | Six target packages, data locations, signing warnings, packaged/source OCR, loopback/LAN | Ch. 2, 16, appendix | UM-25 only where instructive | Per-target release UAT remains external evidence |

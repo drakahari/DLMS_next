@@ -232,7 +232,7 @@
   });
 
   // Serialize each pair as a single record so reordering cannot separate terms from definitions.
-  form?.addEventListener("submit", () => {
+  const serializeReview = () => {
     const payload = cards.map((card) => {
       const concepts = String(
         card.querySelector('[data-pdf-role="concepts"]')?.value || "",
@@ -261,7 +261,9 @@
     });
     const hidden = document.getElementById("pdfReviewPayload");
     if (hidden) hidden.value = JSON.stringify(payload);
-  });
+  };
+  form?.addEventListener("submit", serializeReview);
+  form?.addEventListener("dlms:serialize-review", serializeReview);
 
   updateSelectionCount();
 })();

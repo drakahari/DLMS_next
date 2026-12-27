@@ -303,8 +303,10 @@ class LocalSettingsSurface(QFrame):
         portable = self._section(column, "Portable Backup",
             "Create and download one ZIP snapshot containing persistent DLMS data.",
             ["Included: quizzes, history, settings, Study and Content Packs, quiz assets, "
-             "import source banks, drafts, Law Study content, backgrounds and persistent logos.",
-             "Excluded: temporary uploads, staging files, temporary previews and older backup archives. "
+             "import source banks, PDF and image-builder drafts, Law Study content, backgrounds and persistent logos.",
+             "Excluded from portable and safety backup ZIPs: unfinished External AI and OCR Matching reviews, "
+             "temporary uploads, staging files, temporary previews and older backup archives. "
+             "To keep an External AI review, use Download Draft JSON in Review & Repair. "
              "Accepted pending Desktop work must settle first."],
             "create_backup", "Save Backup As…", profile, activate)
         inventory_heading = QLabel("Recent safety backups kept on this device", self)
@@ -358,7 +360,7 @@ class LocalSettingsSurface(QFrame):
              "Source packs, import banks, certifications, settings and backup archives remain."),
             ("source", "Clear Imported / Source Content",
              "Remove reusable source material without deleting published quizzes.",
-             "Protected packs and published dependencies are preserved; removable packs, banks, drafts and staging are cleared."),
+             "Protected packs, published dependencies, and unfinished External AI and OCR Matching reviews are preserved. Other removable packs, banks and import staging are cleared."),
             ("settings", "Reset Application Settings",
              "Restore appearance, parsing, AI Integration, navigation and folder preferences to defaults.",
              "Quizzes, populated folder assignments, history and learning evidence remain. Empty folders and hidden state reset."),

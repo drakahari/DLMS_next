@@ -196,10 +196,39 @@ def build_daily_review_plan(
             }
         )
 
+    topic_signals = intelligence.get("topics") or []
+    coverage_topic = next(
+        (topic for topic in topic_signals if topic.get("broaden_coverage")),
+        None,
+    ) if (not due_questions and selected_concept is None
+          and not any(topic.get("is_due") for topic in topic_signals)) else None
+    if coverage_topic:
+        items.append({
+            "id": f"concept-coverage-{coverage_topic['concept_id']}",
+            "kind": "concept_coverage",
+            "priority": 30,
+            "title": f"Practice more of {coverage_topic['name']}",
+            "reason": (
+                f"{coverage_topic['coverage_answered_count']} of "
+                f"{coverage_topic['coverage_question_count']} tagged source questions have recorded answers. "
+                "Repeat performance does not show how you would do on the rest."
+            ),
+            "action": {
+                "label": "Try Unanswered Questions",
+                "url": "/concept-review/generate",
+                "method": "POST",
+                "fields": {
+                    "concept_id": str(coverage_topic["concept_id"]),
+                    "question_count": "20",
+                    "practice_mode": "coverage",
+                },
+            },
+        })
+
     # Adaptive Study is already a cross-signal recommendation. Do not present
     # it as another card when a more specific due/concept action is already in
     # the plan; that would describe the same material twice.
-    if adaptive and not due_questions and selected_concept is None:
+    if adaptive and not due_questions and selected_concept is None and coverage_topic is None:
         top = adaptive[0]
         evidence = sum(
             int(candidate.get("evidence") or 0) for candidate in adaptive
