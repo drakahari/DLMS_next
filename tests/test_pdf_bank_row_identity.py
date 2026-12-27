@@ -161,3 +161,54 @@ def test_legacy_printed_history_maps_only_unambiguous_rows_and_remains_intact():
     assert final["ambiguous_legacy_question_numbers"] == [1]
     assert final["generated_quizzes"][0] == legacy
     assert _generate(client, url, title + " exhausted", "unused") == url
+
+
+def test_numeric_terminal_key_warns_without_guessing_or_making_fake_rows():
+    client = dlms.app.test_client()
+    uploaded = _post(client, "/pdf-import/analyze", {
+        "pdf_file": (BytesIO(digital_pdf([
+            "1. Which instrument measures air temperature?",
+            "A. Thermometer", "B. Rain gauge",
+            "2. Which instrument measures rainfall?",
+            "A. Thermometer", "B. Rain gauge",
+            "Answer Key", "1. 2", "2. B",
+        ])), "numeric-terminal-key.pdf"),
+        "pdf_content_type": "question_bank", "rights_ok": "1",
+    })
+    review = uploaded.location
+    assert review.startswith("/pdf-import/review/")
+    draft_id = review.rsplit("/", 1)[-1]
+    questions = dlms._load_pdf_import_draft(draft_id)["questions"]
+    assert [(row["number"], row["correct_answers"]) for row in questions] == [(1, []), (2, ["B"])]
+    assert [row["choices"][1]["text"] for row in questions] == ["Rain gauge", "Rain gauge"]
+    assert questions[0]["correctness_confirmation_required"] is True
+    warning = "The terminal Answer Key uses an unsupported numeric answer label (1. 2)"
+    assert warning in client.get(review).get_data(as_text=True)
+    save = f"/pdf-import/save/{draft_id}"
+    blocked = _post(client, save, {"quiz_title": "Synthetic terminal key"})
+    assert blocked.location == review
+    assert warning in client.get(review).get_data(as_text=True)
+    corrected = _post(client, save, {
+        "quiz_title": "Synthetic terminal key",
+        "review_payload": json.dumps([
+            {**row, "index": i, "correct_answers": [answer], "correctness_confirmed": True}
+            for i, (row, answer) in enumerate(zip(questions, ("A", "B")))
+        ]),
+    })
+    assert corrected.location.startswith("/pdf-import/bank/")
+    _, saved = _quiz(_generate(client, corrected.location, "Generated terminal key", "all"))
+    assert saved == [(AIR, ["A"]), (RAIN, ["B"])]
+    quiz_id, _ = _quiz(_generate(client, corrected.location, "Grade corrected key", "range"))
+    _grade(client, quiz_id, "A", 1)
+
+
+def test_terminal_key_like_text_is_not_detached_before_regular_content():
+    from dlms.parsing.smart_pdf import _pdf_split_terminal_answer_key
+
+    lines = [
+        "1. Which entry names the answer-key legend?",
+        "A. Name", "B. Number", "Answer Key", "1. 2",
+        "This sentence continues the original source.",
+    ]
+    stream = [{"text": line, "page": 1} for line in lines]
+    assert _pdf_split_terminal_answer_key(stream) == (stream, {}, [])

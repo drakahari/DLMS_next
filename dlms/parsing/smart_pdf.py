@@ -1594,18 +1594,25 @@ _PDF_TERMINAL_KEY_ROW = re.compile(
     r"(?P<labels>[A-Z](?:(?:\s*[,/&;]\s*|\s+(?:(?:and|or)\s+)?)[A-Z])*)$",
     re.I | re.ASCII,
 )
+# Recognize a numeric value only inside a complete, explicitly headed terminal
+# key. This keeps unsupported printed labels out of question and choice text
+# without accepting them as answers or broadening general PDF row detection.
+_PDF_TERMINAL_NUMERIC_KEY_ROW = re.compile(
+    r"^(?P<number>[0-9]{1,6})[ ]*[.):][ ]*[0-9]{1,6}$",
+    re.ASCII,
+)
 _PDF_MISSING_ANSWER_MARKER = "A correct-answer marker was not detected."
 
 
 def _pdf_split_terminal_answer_key(stream):
-    """Only detach a standalone key followed exclusively by numbered label rows."""
+    """Detach a standalone key followed exclusively by recognized or numeric rows."""
     # A key may repeat its exact heading on continuation pages. Walk backward
     # through that final run only, so a heading elsewhere is still ordinary text.
     heading_index = None
     rows_since_heading = 0
     for i in range(len(stream) - 1, -1, -1):
         text = stream[i]["text"]
-        if _PDF_TERMINAL_KEY_ROW.fullmatch(text):
+        if _PDF_TERMINAL_KEY_ROW.fullmatch(text) or _PDF_TERMINAL_NUMERIC_KEY_ROW.fullmatch(text):
             rows_since_heading += 1
         elif rows_since_heading and _PDF_TERMINAL_KEY_HEADING.fullmatch(text):
             heading_index = i
@@ -1624,7 +1631,11 @@ def _pdf_split_terminal_answer_key(stream):
         if _PDF_TERMINAL_KEY_HEADING.fullmatch(row["text"]):
             continue
         match = _PDF_TERMINAL_KEY_ROW.fullmatch(row["text"])
-        parsed = _pdf_match_correct_answer_line("Correct Answer: " + match["labels"])
+        if match:
+            parsed = _pdf_match_correct_answer_line("Correct Answer: " + match["labels"])
+        else:
+            match = _PDF_TERMINAL_NUMERIC_KEY_ROW.fullmatch(row["text"])
+            parsed = {"labels": [], "valid": False, "issues": [], "numeric_label": True}
         keys.setdefault(int(match["number"]), []).append((row, parsed))
     return prefix, keys, stream[heading_index:]
 
@@ -1643,6 +1654,8 @@ def _pdf_apply_terminal_answer(q, key_rows, unique_number):
     explicit_count = pdf_explicit_answer_count(q["question"])
     if not unique_number or len(key_rows) != 1:
         reason = "The terminal Answer Key has an ambiguous source question number"
+    elif declared.get("numeric_label"):
+        reason = "The terminal Answer Key uses an unsupported numeric answer label"
     elif not declared["valid"] or declared["issues"] or not set(labels) <= choice_labels:
         reason = "The terminal Answer Key has an ambiguous or unavailable answer label"
     elif inline and set(inline) != set(labels):
