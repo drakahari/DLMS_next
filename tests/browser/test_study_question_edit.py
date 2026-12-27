@@ -8,6 +8,45 @@ import pytest
 from tests.browser.test_critical_workflows import browser_server, browser_stack, pytestmark, _new_regular_study_quiz
 
 
+def test_study_edit_action_joins_question_counter_without_shifting_prompt(browser_stack):
+    browser = browser_stack.browser
+    _new_regular_study_quiz(browser_stack, 3)
+    browser.set_viewport(1440, 940)
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession && document.querySelector('#choices .choice')")
+    assert browser.evaluate("document.querySelector('#studyQuestionEditControl').hidden")
+    before = browser.evaluate("document.querySelector('#qText').offsetTop")
+    browser.click("#choices .choice[data-index='0']")
+    browser.wait_for("!document.querySelector('#studyQuestionEditControl').hidden")
+    assert browser.evaluate("document.querySelector('#qText').offsetTop") == before
+    assert browser.evaluate("""(() => {
+        const header = document.querySelector('#qHeader');
+        const counter = header.querySelector('#qHeaderText');
+        const button = header.querySelector('#studyQuestionEditControl button');
+        const c = counter.getBoundingClientRect();
+        const b = button.getBoundingClientRect();
+        const h = header.getBoundingClientRect();
+        return counter.textContent === 'Question 1 of 3'
+            && b.left > c.right && Math.abs((c.top+c.bottom)-(b.top+b.bottom)) < 3
+            && h.right - b.right < 30;
+    })()""")
+    browser.set_viewport(320, 800)
+    assert browser.evaluate("""(() => {
+        const h = document.querySelector('#qHeader').getBoundingClientRect();
+        const b = document.querySelector('#studyQuestionEditControl button').getBoundingClientRect();
+        const c = document.querySelector('#qHeaderText').getBoundingClientRect();
+        return b.width > 0 && b.left >= h.left && b.right <= h.right
+            && b.bottom <= h.bottom && (b.left >= c.right || b.top >= c.bottom);
+    })()""")
+    browser.click("#studyQuestionEditControl button")
+    browser.wait_for("document.querySelector('#studyQuestionEditDialog[open]')")
+    browser.click("#studyQuestionEditDialog button[type=button]")
+    browser.wait_for("document.activeElement === document.querySelector('#studyQuestionEditControl button')")
+    browser.click("#nextBtn")
+    assert browser.evaluate("document.querySelector('#qHeaderText').textContent === 'Question 2 of 3'")
+    assert browser.evaluate("document.querySelector('#studyQuestionEditControl').hidden")
+
+
 def test_middle_study_correction_preserves_position_history_and_reopens(browser_stack):
     browser = browser_stack.browser
     quiz_id, html = _new_regular_study_quiz(browser_stack, 3)
@@ -63,6 +102,8 @@ def test_middle_study_correction_preserves_position_history_and_reopens(browser_
     assert browser.evaluate("studyEditBodies.length===2 && studyEditBodies[0]===studyEditBodies[1]")
     assert browser.evaluate("document.querySelector('#qText').textContent") == "Completion question 2?"
     assert browser.evaluate("document.querySelector('#choices .choice').disabled && userAnswers.q0.join()==='0' && userAnswers.q1.join()==='0'")
+    assert browser.evaluate("!document.querySelector('#studyQuestionEditNotice').hidden && document.querySelector('#studyQuestionEditNotice').textContent.includes('Correction saved')")
+    assert browser.evaluate("document.querySelector('#studyQuestionEditControl').hidden")
     # Continue immediately without reloading; return to the original frozen card.
     browser.click("#nextBtn")
     browser.click("#choices .choice[data-index='0']")

@@ -7,7 +7,7 @@ from package_windows_webview2.build import ROOT, source_backend_version
 
 
 def test_captured_backend_identity_is_literal_without_import():
-    assert source_backend_version() == '3.3.9'
+    assert source_backend_version() == '3.3.10'
 
 
 @pytest.mark.parametrize('version', ['3.3.1', '3.3.2 RC1', '3.4.0 RC12'])
@@ -179,8 +179,8 @@ def test_public_windows_version_resource_and_setup_name():
                  __package__="package_windows_webview2")
     exec(textwrap.dedent(recipe), scope)
     resource = scope["version_text"]
-    assert "flags=0x0" in resource and resource.count("(3,3,9,0)") == 2
-    assert "'FileVersion', '3.3.9.0'" in resource and "'ProductVersion', '3.3.9'" in resource
+    assert "flags=0x0" in resource and resource.count("(3,3,10,0)") == 2
+    assert "'FileVersion', '3.3.10.0'" in resource and "'ProductVersion', '3.3.10'" in resource
     assert "Preview" not in resource and "Candidate" not in resource
     script = (root / "installer.iss").read_text()
     assert "AppVerName=DLMS Desktop {#BackendVersion} ({#Release}) (unsigned)" in script

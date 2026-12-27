@@ -16394,8 +16394,39 @@ h1, h2, h3 {
     }
 }
 
+/* Keep the question steady when the saved-answer action joins the counter. */
+#qHeader:has(#qHeaderText) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .25rem .75rem;
+}
+#qHeaderText {
+    display: flex;
+    align-items: center;
+    min-block-size: 2.25rem;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+#studyQuestionEditControl {
+    margin-inline-start: auto;
+    max-inline-size: 100%;
+}
+#studyQuestionEditControl button {
+    box-sizing: border-box;
+    width: auto;
+    max-inline-size: 100%;
+    min-block-size: 2.25rem;
+    margin: 0;
+    padding: .35rem .75rem;
+    font-size: .875rem;
+    line-height: 1.2;
+    white-space: normal;
+}
+#studyQuestionEditNotice { margin-block: .6rem; }
+
 /* Study corrections keep the active quiz beneath one keyboard-modal editor. */
-#studyQuestionEditControl { margin-block: .6rem; }
 #studyQuestionEditDialog {
     width: min(42rem, calc(100% - 2rem));
     max-block-size: calc(100dvh - 2rem);

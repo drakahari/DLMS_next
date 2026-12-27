@@ -105,7 +105,7 @@ def main():
     parser.add_argument('--app-only', action='store_true', help='defer DMG creation to normal Terminal if device access is blocked')
     parser.add_argument('--inputs', type=Path, help='verified wheelhouse/interpreter inputs; defaults to the task preview cache')
     parser.add_argument('--expected-commit', required=True, help='Exact clean candidate source; never a moving branch')
-    parser.add_argument('--release', required=True, help='macos-339-stable1 for 3.3.9, preview1-candidate suffix for RCs')
+    parser.add_argument('--release', required=True, help='macos-3310-stable1 for 3.3.10, preview1-candidate suffix for RCs')
     parser.add_argument('--bundle-build', required=True, help='Increasing numeric Mac build number (1-9999)')
     args = parser.parse_args()
     from desktop.build_info import application_version

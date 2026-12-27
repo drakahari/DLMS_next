@@ -903,26 +903,40 @@ function studyQuestionCanEdit() {
 }
 
 function updateStudyQuestionEditControl() {
+    const header = document.getElementById("qHeader");
     const prompt = document.getElementById("qText");
-    if (!prompt) return;
+    if (!header || !prompt) return;
     let control = document.getElementById("studyQuestionEditControl");
+    let notice = document.getElementById("studyQuestionEditNotice");
     if (!control) {
+        // Add the header slots at runtime so playable quizzes generated before
+        // this update also get the layout without rewriting their saved HTML.
+        const count = document.createElement("span");
+        count.id = "qHeaderText";
+        header.tabIndex = -1;
         control = document.createElement("div");
         control.id = "studyQuestionEditControl";
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = "Edit this question";
         button.addEventListener("click", openStudyQuestionEditor);
-        const notice = document.createElement("span");
+        control.append(button);
+        header.replaceChildren(count, control);
+
+        // Keep the longer confirmation with the question, not in the compact header.
+        notice = document.createElement("div");
+        notice.id = "studyQuestionEditNotice";
         notice.setAttribute("aria-live", "polite");
-        control.append(button, notice);
-        prompt.insertAdjacentElement("afterend", control);
+        prompt.insertAdjacentElement("afterend", notice);
     }
     const button = control.querySelector("button");
     button.hidden = !studyQuestionCanEdit();
-    control.querySelector("span").textContent = frozenStudyQuestion()
+    control.hidden = button.hidden;
+    const isFrozen = frozenStudyQuestion();
+    notice.hidden = !isFrozen;
+    const message = isFrozen
         ? "Correction saved for future attempts. This review keeps the original question and saved answer." : "";
-    control.hidden = button.hidden && !frozenStudyQuestion();
+    if (notice.textContent !== message) notice.textContent = message;
 }
 
 async function openStudyQuestionEditor() {
@@ -1066,7 +1080,7 @@ function renderQuestion() {
     const selected = userAnswers[key] || [];
     updateStudyQuestionEditControl();
 
-    const headerEl = document.getElementById("qHeader");
+    const headerEl = document.getElementById("qHeaderText") || document.getElementById("qHeader");
     const textEl = document.getElementById("qText");
     const choicesEl = document.getElementById("choices");
 
