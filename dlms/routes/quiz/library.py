@@ -723,22 +723,30 @@ def quiz_library(dependencies):
     conn = dependencies.get_db()
     try:
         smart_view_data = dependencies.quiz_smart_views(conn.cursor(), registry)
+        smart_matches = smart_view_data["matches"]
+        active_smart_view = next(
+            (item for item in smart_view_data["views"] if item["key"] == smart),
+            None,
+        )
+        allowed_ids = None
+        if active_smart_view and not active_smart_view["client_derived"]:
+            allowed_ids = set(smart_matches[smart])
+
+        # Server-side Smart Views already know which cards they will render.
+        # Filter the base render list, not the summary/count scope. Folder
+        # visibility and browser-side behavior remain unchanged.
         from dlms.services.quiz_readiness import quiz_readiness
-        readiness_by_id = {q['id']: quiz_readiness(conn.cursor(), q['id']) for q in render_filtered if isinstance(q.get('id'), int)}
+        readiness_by_id = {
+            q["id"]: quiz_readiness(conn.cursor(), q["id"])
+            for q in render_filtered
+            if isinstance(q.get("id"), int)
+            and (allowed_ids is None or q["id"] in allowed_ids)
+        }
     finally:
         conn.close()
-    smart_matches = smart_view_data["matches"]
     generation_presentations = smart_view_data.get("generation", {})
     completion_presentations = smart_view_data.get("completion", {})
     source_provenance = smart_view_data.get("provenance", {})
-    active_smart_view = next(
-        (
-            item
-            for item in smart_view_data["views"]
-            if item["key"] == smart
-        ),
-        None,
-    )
     base_normal_filtered = list(normal_filtered)
     base_normal_ids = {
         int(q["id"])
@@ -751,8 +759,7 @@ def quiz_library(dependencies):
             base_normal_ids.intersection(smart_matches[item["key"]])
         )
         smart_views.append({**item, "count": count})
-    if active_smart_view and not active_smart_view["client_derived"]:
-        allowed_ids = set(smart_matches[smart])
+    if allowed_ids is not None:
         normal_filtered = [q for q in normal_filtered if q.get("id") in allowed_ids]
         render_filtered = [q for q in render_filtered if q.get("id") in allowed_ids]
     elif active_smart_view:

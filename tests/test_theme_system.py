@@ -729,6 +729,43 @@ class ThemeSystemTests(unittest.TestCase):
             with self.subTest(legacy_style=legacy_style):
                 self.assertNotIn(legacy_style, preview)
 
+    def test_paste_preview_submit_palette_contrast_in_every_shipped_theme(self):
+        from dlms.themes import THEME_REGISTRY
+
+        client = dlms.app.test_client()
+        css = re.sub(r"/\*.*?\*/", "", self._style_css(), flags=re.S)
+        normal, = self._rule_blocks(css, ".build-primary-button:where(.paste-preview-submit)")
+        hover, = self._rule_blocks(css, ".paste-preview-submit:hover")
+        self.assertIn("--theme-primary-action-bg", normal)
+        self.assertIn("--theme-paste-preview-hover-text", hover)
+        self.assertIn("--theme-primary-action-bg", hover)
+        self.assertIn("--theme-primary-action-text", hover)
+        gradient = re.findall(r"#[0-9a-fA-F]{6}", normal)
+        self.assertEqual(len(gradient), 2)
+        paste = client.get("/paste").get_data(as_text=True)
+        self.assertIn('class="build-primary-button paste-preview-submit"', paste)
+        for theme in sorted(THEME_REGISTRY):
+            with self.subTest(theme=theme):
+                with mock.patch.object(dlms, "load_portal_config", return_value={"theme": theme}):
+                    variables = self._css_variables(client.get("/dynamic.css").get_data(as_text=True))
+                label = variables.get("theme-primary-action-text", "#fff")
+                normal_stops = [variables["theme-primary-action-bg"]] * 2 if "theme-primary-action-bg" in variables else gradient
+                hover_label = variables.get("theme-paste-preview-hover-text", label)
+                # Shared button hover keeps its actual themed blue-1/blue-2 gradient.
+                hover_stops = [variables["theme-primary-action-bg"]] * 2 if "theme-primary-action-bg" in variables else [
+                    variables["theme-accent"], variables["theme-accent-2"],
+                ]
+                for state, ink, stops in (
+                    ("normal/focus", label, normal_stops),
+                    ("hover", hover_label, hover_stops),
+                ):
+                    left, right = (self._rgba(stop)[:3] for stop in stops)
+                    minimum = min(
+                        self._contrast(ink, tuple(a + (b - a) * i / 100 for a, b in zip(left, right)))
+                        for i in range(101)
+                    )
+                    self.assertGreaterEqual(minimum, 4.5, f"{theme} {state}: {minimum:.2f}:1")
+
     def test_paste_quiz_and_preview_text_contrast_across_palettes(self):
         client = dlms.app.test_client()
         for theme in ("dark", "light", "purple-gold", "maroon-gold", "ethereal"):

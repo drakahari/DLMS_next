@@ -5086,6 +5086,19 @@ a.settings-hub-card:active {
     box-shadow: 0 8px 20px rgba(19,91,205,.24);
 }
 
+/* Keep the Paste CTA gradient readable with the default white label.
+   Themes that supply their own primary background retain it. */
+.build-primary-button:where(.paste-preview-submit) {
+    background: var(--theme-primary-action-bg, linear-gradient(135deg, #1867d1, #1556b8));
+}
+
+/* Keep the existing hover colors. A solid theme fill stays solid when
+   hovered, rather than briefly fading through transparent on focus change. */
+.paste-preview-submit:hover {
+    background: var(--theme-primary-action-bg, linear-gradient(135deg, var(--blue-1), var(--blue-2)));
+    color: var(--theme-paste-preview-hover-text, var(--theme-primary-action-text, #fff)) !important;
+}
+
 .build-alternate-stack {
     display: grid;
     gap: 14px;
