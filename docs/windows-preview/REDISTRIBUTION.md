@@ -32,7 +32,7 @@ static LZO source are included even when no separate LZO DLL is shipped.
 
 CPython 3.14.7 uses its PSF/third-party notices. Matching Windows PCbuild source
 and official OpenSSL3.5.7, libffi3.4.4 and SQLite3.50.4.0 external tags are supplied;
-these are distinct from the OCR libraries. Wheel-specific Pillow12.3.0 and
+these are distinct from the OCR libraries. Wheel-specific Pillow 13.0.0 and
 pypdfium2 5.14.0/PDFium notices are collected from the actual Windows wheels,
 including comprehensive native BUILD_LICENSES. Sources/notices are technical
 correspondence, not a claim of reproducible vendor wheels or an invented upstream
