@@ -49,8 +49,9 @@ bundle_data.extend(copy_metadata("pypdfium2"))
 bundle_data.extend(collect_data_files("tzdata"))
 bundle_data.extend(copy_metadata("tzdata"))
 
+entry = project_root / ("tools/macos_original.py" if sys.platform == "darwin" else "app.py")
 analysis = Analysis(
-    [str(project_root / "app.py")],
+    [str(entry)],
     pathex=[str(project_root)],
     binaries=ocr_binaries,
     datas=bundle_data,
