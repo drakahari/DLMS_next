@@ -11,6 +11,17 @@
 <p>System Tools also provides a secondary route to Image Study Editor. Ordinary study, quiz creation, and Study Pack use do not require System Tools.</p>
 </section>
 
+<section class="help-panel help-anchor" id="repair-older-questions">
+<h2>Repair Older Question Identities</h2>
+<p>Some older original questions are missing identifiers needed for in-place Study editing. This repair is separate from <strong>Rebuild All Quiz Pages</strong>, which refreshes generated page files. Neither tool is a routine update step.</p>
+<ol>
+<li>In browser-based DLMS or Desktop Server with a compatible backend, open <a href="/admin/maintenance">Settings → System Tools</a> and choose <strong>Preview Older Question Repair</strong>. It checks the whole Quiz Library and reports how many questions and quizzes qualify and why other questions were skipped. It does not change your library.</li>
+<li>If questions qualify, review the counts, then choose <strong>Confirm and Repair</strong>. Cancel leaves the library unchanged. DLMS makes and verifies a safety backup before applying the repair. If the backup cannot be created or verified (even because of another item in your library), no identities are changed. Leave your data intact and resolve the backup error before retrying. If the preview is out of date, run a new preview before confirming again.</li>
+<li>The repair adds missing identifiers only where DLMS can verify the original question. It does not change wording, answer keys, grades, existing IDs, or history. Existing Study sessions keep their original state; start a fresh Study to use newly available editing where supported. The repair is not available in Desktop Local and does not enable editing in a timed Exam.</li>
+</ol>
+<p>Protected generated or linked questions, questions with media such as images, unsupported types, and questions DLMS cannot verify are left alone. The tool does not guess what an older question should have contained.</p>
+</section>
+
 <section class="help-panel help-anchor" id="backup-restore">
 <h2>Backup &amp; Restore</h2>
 <div class="help-callout"><strong>Check mode and destination:</strong> The Linux Qt Desktop Local steps here use managed native controls for the named Local profile. Other hosts follow their release-specific prompts. In Desktop Server, web Settings belongs to the configured server; backup/reset there affects server data, not Local. In browser-based DLMS, “this device” means the application/server host, which may be different from your browser computer. Web screenshots and web button names below describe the browser/server workflow.</div>
@@ -68,4 +79,4 @@
 <p>Successful quiz-library/fresh-state resets and permanent removal clear this browser’s quiz recovery records. Other reset operations can invalidate old Study queues. Do not clear browser storage to fix a save failure. A failed scoped reset may have applied some changes; its safety backup is a recovery point, not automatic rollback. Preserve errors and recovery files.</p></section>
 
 <div class="help-topic-nav"><a href="/settings/backup">Open Backup &amp; Restore</a><a href="/settings/reset-remove">Open Reset &amp; Remove</a><a href="/settings">Open Settings</a></div>
-<div class="help-version">Documentation for DLMS 3.3.10.</div></article></div></main></div><script>document.getElementById('menuButton')?.addEventListener('click',()=>document.getElementById('dashboardSidebar')?.classList.toggle('open'));</script><script src="/static/nav-normalize.js"></script><script src="/static/help-navigation.js"></script></body></html>
+<div class="help-version">Documentation for DLMS 3.3.11.</div></article></div></main></div><script>document.getElementById('menuButton')?.addEventListener('click',()=>document.getElementById('dashboardSidebar')?.classList.toggle('open'));</script><script src="/static/nav-normalize.js"></script><script src="/static/help-navigation.js"></script></body></html>

@@ -14,6 +14,7 @@ case "$release" in
     linux-338-stable1) stable_version=3.3.8 ;;
     linux-339-stable1) stable_version=3.3.9 ;;
     linux-3310-stable1) stable_version=3.3.10 ;;
+    linux-3311-stable1) stable_version=3.3.11 ;;
     linux-337-stable1) stable_version=3.3.7 ;;
 esac
 if [ -n "$stable_version" ]; then

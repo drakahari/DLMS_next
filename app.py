@@ -29,6 +29,7 @@ else:
 
 from flask import Flask, send_from_directory, send_file, request, redirect, render_template, jsonify, Response, flash, url_for, has_request_context, g
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
+from itsdangerous import BadData, URLSafeTimedSerializer
 from contextlib import closing
 import os, re, json, time, sqlite3, sys, shutil, signal, threading, csv, io, random, secrets, zipfile, tempfile, html, warnings, unicodedata, ipaddress, copy
 from datetime import datetime
@@ -79,6 +80,7 @@ from dlms.services import learning as _learning_service
 from dlms.services import learning_scope as _learning_scope_service
 from dlms.services import generated_practice_lifecycle as _generated_practice_lifecycle
 from dlms.services import quiz_publication as _quiz_publication_service
+from dlms.services import legacy_identity_repair as _legacy_identity_repair_service
 from dlms.services import quiz_composition as _quiz_composition_service
 from dlms.services import quiz_duplicates as _quiz_duplicate_service
 from dlms.services import quiz_smart_views as _quiz_smart_view_service
@@ -303,7 +305,7 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     return path
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.3.10"
+APP_VERSION = "3.3.11"
 APP_DATA_DIR = get_app_data_dir(APP_NAME)
 # Before secret/config/bootstrap/recovery writes; released once startup settles.
 _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
@@ -557,6 +559,7 @@ def coordinate_profile_snapshot():
         return None
     exclusive = request.endpoint in {
         "maintenance.settings_confirm_restore", "maintenance.settings_cancel_restore",
+        "maintenance.apply_legacy_question_identities",
         "maintenance.reset_quiz_library", "maintenance.reset_learning_intelligence",
         "maintenance.reset_source_content", "maintenance.reset_app_settings",
         "maintenance.reset_all_data", "maintenance.remove_all_dlms_data",
@@ -6342,7 +6345,104 @@ app.register_blueprint(create_settings_blueprint(SettingsRouteDependencies(
 )))
 
 
+def _legacy_question_identity_repair_available():
+    # Desktop Local uses its protected maintenance lane and cannot edit Study
+    # questions in place. Desktop Server is handled by the ordinary server.
+    return _study_service.inline_question_edit_allowed()
+
+
+app.jinja_env.globals["legacy_question_identity_repair_available"] = _legacy_question_identity_repair_available
+
+
+def _legacy_question_identity_repair_root():
+    if not _legacy_question_identity_repair_available():
+        raise _legacy_identity_repair_service.RepairConflict(
+            "Question identity repair is available in the browser or Desktop Server mode, not Desktop Local.")
+    root = _require_owned_app_data_root("repair legacy question identities")
+    journal = Path(_quiz_publication_staging_root())
+    # Do not reconcile on preview or override held publication/restore evidence.
+    if (_restore_operation_state_exists() or _settings_publication_recovery_attention()
+            or journal.is_symlink() or (journal.exists() and any(journal.iterdir()))):
+        raise _legacy_identity_repair_service.RepairConflict(
+            "Data recovery needs attention. Resolve it before running question identity repair.")
+    database = Path(DB_PATH)
+    if (not database.is_file() or database.is_symlink()
+            or database.resolve().parent != Path(root).resolve()
+            or database.name != "results.db"):
+        raise _legacy_identity_repair_service.RepairConflict(
+            "The existing DLMS database could not be verified. No repair was started.")
+    return root, database
+
+
+def _legacy_question_identity_plan(conn, root):
+    return _legacy_identity_repair_service.plan_repair(
+        conn, registry=load_registry(), quiz_folder=QUIZ_FOLDER, data_folder=DATA_FOLDER,
+        profile_key=os.path.normcase(os.path.realpath(root)), generation=_study_service.generation(conn.cursor()),
+    )
+
+
+def _legacy_question_identity_plan_token():
+    return URLSafeTimedSerializer(app.secret_key, salt="dlms-legacy-question-identities-v1")
+
+
+def _read_legacy_question_identity_plan(database, root):
+    # Read an existing DB only; never create/initialize one through this route.
+    with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        return _legacy_question_identity_plan(conn, root)
+
+
+def _preview_legacy_question_identities():
+    root, database = _legacy_question_identity_repair_root()
+    with registry_lock:
+        plan = _read_legacy_question_identity_plan(database, root)
+    return plan.counts() | {"plan_token": _legacy_question_identity_plan_token().dumps(plan.digest)}
+
+
+@_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
+def _apply_legacy_question_identities(token):
+    conflict = _legacy_identity_repair_service.RepairConflict
+    try:
+        reviewed = _legacy_question_identity_plan_token().loads(token, max_age=900)
+    except BadData as exc:
+        raise conflict("This preview is invalid or has expired. Run Preview again.") from exc
+    # Match restore's profile -> restore -> registry -> SQLite lock order. The
+    # portable backup takes its own reentrant profile lock before any DB write.
+    with RESTORE_OPERATION_LOCK:
+        root, database = _legacy_question_identity_repair_root()
+        with registry_lock:
+            planned = _read_legacy_question_identity_plan(database, root)
+        if reviewed != planned.digest:
+            raise conflict("The quiz library changed. Run Preview again; no repair was started.")
+        if not planned.rows:
+            raise conflict("There are no verified questions to repair.")
+        try:
+            backup_path, _ = _create_dlms_backup("legacy-question-identities")
+            backup = Path(backup_path)
+            if (not backup.is_file() or backup.is_symlink()
+                    or backup.resolve().parent != Path(BACKUP_FOLDER).resolve()
+                    or backup.suffix != ".zip"):
+                raise ValueError("No verified backup was retained")
+            _validate_dlms_backup(backup_path)
+        except Exception as exc:
+            raise _legacy_identity_repair_service.RepairBackupError() from exc
+        with registry_lock, closing(sqlite3.connect(database.absolute().as_uri() + "?mode=rw", uri=True)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            current = _legacy_question_identity_plan(conn, root)
+            if current.digest != reviewed or current.rows != planned.rows:
+                raise conflict("The quiz library changed. No identities were written. Run Preview again.")
+            _legacy_identity_repair_service.apply_plan(conn, current)
+    return {"repaired_questions": len(current.rows),
+            "repaired_quizzes": current.counts()["eligible_quizzes"], "backup": backup.name}
+
+
 app.register_blueprint(create_maintenance_blueprint(MaintenanceRouteDependencies(
+    preview_legacy_question_identities=_preview_legacy_question_identities,
+    apply_legacy_question_identities=_apply_legacy_question_identities,
     backup_upload_max_bytes=lambda: BACKUP_UPLOAD_MAX_BYTES,
     upload_multipart_overhead_bytes=lambda: UPLOAD_MULTIPART_OVERHEAD_BYTES,
     create_backup=lambda label: _create_dlms_backup(label),

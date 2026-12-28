@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from tests.browser.test_critical_workflows import browser_server, browser_stack, pytestmark, _new_regular_study_quiz
+from tests.browser.test_critical_workflows import browser_server, browser_stack, pytestmark, _new_regular_study_quiz, _set_theme
 
 
 def test_study_edit_action_joins_question_counter_without_shifting_prompt(browser_stack):
@@ -210,3 +210,51 @@ def test_multiple_corrections_across_reload_keep_same_clean_checkpoint_and_view(
         assert conn.execute("SELECT assessment_revision FROM study_sessions WHERE id=?", (session,)).fetchone()[0] == previous
         assert conn.execute("SELECT ordinal,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
                             (session,)).fetchall() == [(1, 1), (2, 1), (3, 1)]
+
+
+@pytest.mark.parametrize("width,scale,theme", [(1100, 1, "light"), (640, 2, "dark")])
+def test_study_editor_focus_ring_clears_field_labels(browser_stack, width, scale, theme):
+    browser = browser_stack.browser
+    browser.context = browser.command('browsingContext.create', {'type': 'tab'})['context']
+    browser.navigate(browser_stack.base_url + "/")
+    _set_theme(browser, theme)
+    _new_regular_study_quiz(browser_stack, 3)
+    browser.activate()
+    browser.wait_for('document.hasFocus()')
+    browser.set_viewport(width, 820)
+    browser.evaluate(f"document.documentElement.style.zoom='{scale}'; true")
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession && document.querySelector('#choices .choice')")
+    browser.click("#choices .choice[data-index='0']")
+    browser.wait_for("!document.querySelector('#studyQuestionEditControl').hidden")
+    browser.click("#studyQuestionEditControl button")
+    browser.wait_for("document.querySelector('#studyQuestionEditDialog[open] textarea') === document.activeElement")
+    names = browser.evaluate("[...document.querySelectorAll('#studyQuestionEditDialog label:has(textarea) > span')].map(label => label.textContent)")
+    assert names[0] == "Question" and names[-1] == "Explanation"
+    assert any(name.startswith("Choice ") for name in names)
+    for name in names:
+        browser.wait_for(f"document.activeElement.previousElementSibling?.textContent === {json.dumps(name)}")
+        ring = browser.evaluate("""(() => {
+            const field = document.activeElement;
+            const css = getComputedStyle(field);
+            return {gap: (field.getBoundingClientRect().top -
+                field.previousElementSibling.getBoundingClientRect().bottom) / (field.currentCSSZoom || Number(document.documentElement.style.zoom)),
+                outset: parseFloat(css.outlineWidth) + parseFloat(css.outlineOffset),
+                style: css.outlineStyle,
+                padBlock: parseFloat(css.paddingBlockStart), padInline: parseFloat(css.paddingInlineStart)};
+        })()""")
+        # The same visible outer ring must clear the label after autofocus
+        # and as Tab moves the keyboard among the other text fields.
+        assert ring["gap"] >= max(6, ring["outset"]) + 1, (name, ring)
+        assert ring["padBlock"] >= 8 and ring["padInline"] >= 10, (name, ring)
+        assert ring["style"] == "solid" and ring["outset"] == 6, (name, ring)
+        if name != names[-1]:
+            browser.press_key("\ue004")
+            if name.startswith("Choice "):
+                browser.wait_for("document.activeElement.type === 'checkbox'")
+                browser.press_key("\ue004")
+    browser.press_key("x")
+    assert browser.evaluate("document.activeElement.value.includes('x')")
+    browser.press_key("\ue00c")
+    browser.wait_for("!document.querySelector('#studyQuestionEditDialog') && document.activeElement === document.querySelector('#studyQuestionEditControl button')")
+    assert browser.evaluate("document.querySelector('#qText').textContent.includes('Completion question 1')")

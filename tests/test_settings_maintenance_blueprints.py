@@ -207,6 +207,8 @@ class SettingsMaintenanceBlueprintTests(unittest.TestCase):
         "print_message",
     }
     MAINTENANCE_DEPENDENCIES = {
+        "preview_legacy_question_identities",
+        "apply_legacy_question_identities",
         "backup_upload_max_bytes",
         "upload_multipart_overhead_bytes",
         "create_backup",

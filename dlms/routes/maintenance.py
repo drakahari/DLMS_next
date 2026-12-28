@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import Any
 
-from flask import Blueprint, jsonify, redirect, render_template, request
+from flask import Blueprint, current_app, jsonify, redirect, render_template, request
 from dlms.services.storage_health import is_low_space_error, LOW_SPACE_MESSAGE, storage_snapshot
 from dlms.persistence.profile_snapshot import ProfileBusyError, BUSY_MESSAGE
 from dlms.services.backups import BackupRestoreLimitError, BACKUP_RESTORE_LIMIT_MESSAGE, SnapshotConsistencyError
-from dlms.services.restore import RestoreFutureSchemaError
+from dlms.services.restore import DataRootOwnershipError, RestoreFutureSchemaError
+from dlms.services.legacy_identity_repair import RepairBackupError, RepairConflict
 
 
 Dependency = Callable[..., Any]
@@ -45,6 +46,8 @@ class MaintenanceRouteDependencies:
     remove_all_runtime_data: Dependency
     schedule_post_removal_shutdown: Dependency
     print_message: Dependency
+    preview_legacy_question_identities: Dependency
+    apply_legacy_question_identities: Dependency
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -57,6 +60,38 @@ def _bind_dependencies(view_func, dependencies):
 
 def admin_maintenance(_dependencies):
     return render_template("admin/maintenance.html")
+
+
+def _legacy_identity_result(operation, *args):
+    if operation is None:
+        return jsonify(status="error", error="Question identity repair is unavailable."), 409
+    try:
+        response = jsonify(status="ok", **operation(*args))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except (RepairConflict, ProfileBusyError) as exc:
+        return jsonify(status="error", error=str(exc)), 409
+    except DataRootOwnershipError:
+        return jsonify(status="error", error="DLMS could not verify ownership of this data folder. No repair was started."), 409
+    except RepairBackupError:
+        current_app.logger.exception("Could not verify the pre-repair question identity backup")
+        return jsonify(status="error", error="DLMS could not create and verify the safety backup. No question identities were changed."), 500
+    except Exception:
+        current_app.logger.exception("Question identity repair could not finish")
+        return jsonify(status="error", error="DLMS could not confirm the repair. Check the current preview and keep any safety backup before retrying."), 500
+
+
+def preview_legacy_question_identities(dependencies):
+    return _legacy_identity_result(dependencies.preview_legacy_question_identities)
+
+
+def apply_legacy_question_identities(dependencies):
+    payload = request.get_json(silent=True)
+    if (not isinstance(payload, dict) or set(payload) != {"confirmation", "plan_token"}
+            or payload["confirmation"] != "repair-legacy-question-identities"
+            or not isinstance(payload["plan_token"], str) or not 1 <= len(payload["plan_token"]) <= 512):
+        return jsonify(status="error", error="Preview the eligible questions and confirm the exact repair before applying."), 400
+    return _legacy_identity_result(dependencies.apply_legacy_question_identities, payload["plan_token"])
 
 
 def _run_reset(dependencies, reset_callable, *, log_label, operation):
@@ -297,6 +332,10 @@ def settings_reset_remove_page(dependencies):
 def create_maintenance_blueprint(dependencies):
     blueprint = Blueprint("maintenance", __name__)
     rules = (
+        ("/api/maintenance/legacy-question-identities/preview",
+         "preview_legacy_question_identities", preview_legacy_question_identities, ["GET"]),
+        ("/api/maintenance/legacy-question-identities/apply",
+         "apply_legacy_question_identities", apply_legacy_question_identities, ["POST"]),
         (
             "/admin/maintenance",
             "admin_maintenance",

@@ -3335,6 +3335,22 @@ a.settings-hub-card:active {
     color: var(--theme-page-text, #eaf2ff) !important;
 }
 
+/* A repair needs a fresh preview; hidden controls stay out of the tab order. */
+.legacy-identity-confirm:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dlms-space-sm);
+}
+
+.legacy-identity-confirm p {
+    flex-basis: 100%;
+}
+
+.system-tools-action [aria-disabled="true"] {
+    cursor: wait;
+}
+
 .system-tools-secondary-action {
     justify-self: start;
 }
@@ -16439,5 +16455,12 @@ h1, h2, h3 {
 }
 #studyQuestionEditDialog::backdrop { background: rgba(0, 0, 0, .65); }
 #studyQuestionEditDialog label { display: block; margin-block: .5rem; }
-#studyQuestionEditDialog textarea { display: block; width: 100%; box-sizing: border-box; }
+/* Leave room above each field for its visible keyboard focus outline. */
+#studyQuestionEditDialog textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin-block-start: .5rem;
+    padding: .5rem .65rem;
+}
 #studyQuestionEditDialog button { margin-inline-end: .5rem; }
