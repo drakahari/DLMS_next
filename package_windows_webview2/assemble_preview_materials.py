@@ -42,6 +42,24 @@ def archive_tree(target, root, *, exclude=()):
                 archive.write(path, path.relative_to(root).as_posix())
 
 
+def verify_supplement(path, wheels, version):
+    """Reject a stale source kit even when its filenames look current."""
+    expected = ('7032b9e2eed8e1b4ed44fb821882037e107b0a6c58912da911a5499c9700a0e8'
+                if version in ('3.3.4', '3.3.5', '3.3.6', '3.3.7', '3.3.8', '3.3.9', '3.3.10', '3.3.11') else
+                'bf0d38173e13f74d0b011964f7ddebb22a7756f7bf924ffd3815e874a505e46d')
+    if digest(path) != expected:
+        raise ValueError('Expected matching supplementary Windows Python sources')
+    # A later lock edit must also update the source-to-wheel mapping.
+    with zipfile.ZipFile(path) as archive:
+        entries = json.loads(archive.read('SOURCE_INDEX.json'))
+        for entry in entries:
+            if entry['wheel'] not in wheels:
+                raise ValueError('Windows source index differs from wheel lock: ' + entry['package'])
+            with archive.open(entry['source_file']) as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != entry['source_sha256']:
+                    raise ValueError('Windows source entry differs: ' + entry['source_file'])
+
+
 def main():
     parser = argparse.ArgumentParser()
     for name in ('linux-materials', 'native-sources', 'python-extras', 'installer-sources', 'updated-python', 'wheelhouse', 'output', 'delivery'):
@@ -100,13 +118,14 @@ def main():
     shutil.copyfile(installer_source,installer_target)
     record(installer_target,'Official Inno7.1.0 installer engine source; separate from application runtime')
 
-    if digest(args.updated_python) != 'bf0d38173e13f74d0b011964f7ddebb22a7756f7bf924ffd3815e874a505e46d':
-        raise ValueError('Expected matching supplementary Windows Python sources')
+    # Bind the delivered source archive to the current wheels before recording it.
+    # The previous supplement still contains pypdf 6.21.4 and must not travel with 7.4.2.
+    wheel_rows = json.loads((ROOT / 'package_windows/wheels-lock.json').read_text())
     supplement = args.delivery / f'DLMS-Desktop-{version}-windows-updated-python-sources.zip'
     shutil.copyfile(args.updated_python, supplement)
+    verify_supplement(supplement, wheel_rows, version)
     record(supplement, 'Updated Python sources and SOURCE_INDEX.json for the six revised Windows pins')
 
-    wheel_rows = json.loads((ROOT / 'package_windows/wheels-lock.json').read_text())
     for row in wheel_rows:
         if digest(args.wheelhouse / row['file']) != row['sha256']:
             raise ValueError('Pinned Windows wheel differs: ' + row['file'])
