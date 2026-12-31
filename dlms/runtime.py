@@ -102,8 +102,6 @@ def _dlms_parse_startup_options(argv=None, environ=None, desktop_available=None,
     env = os.environ if environ is None else environ
     # Unlike ignored legacy launcher options, an explicit migration command
     # must stand alone. It never starts a normal browser or server.
-    if allow_help and any(arg in {"-h", "--help"} for arg in args):
-        return None
     if any(arg.partition("=")[0] == "--upgrade-history-offline" for arg in args):
         if args != ["--upgrade-history-offline"]:
             raise ValueError("--upgrade-history-offline must be used alone, after stopping every old DLMS/WSGI worker.")

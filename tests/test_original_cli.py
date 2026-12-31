@@ -47,6 +47,11 @@ class OriginalCliTests(unittest.TestCase):
             self.assertIn(word, result.stdout)
         self.assertFalse(self.profile.exists())
         self.assertEqual(result.stderr, "")
+        # Preserve the original left-to-right help contract for normal flags.
+        result = self.entry("--help", "--host")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Usage:", result.stdout)
+        self.assertFalse(self.profile.exists())
 
         journal = self.profile / ".restore_operations" / "held.json"
         journal.parent.mkdir(parents=True)
@@ -63,6 +68,12 @@ class OriginalCliTests(unittest.TestCase):
         for argv, guidance in (
             (("--host",), "--host requires"),
             (("--host", "--help"), "--host requires"),
+            (("--host", "-h"), "--host requires"),
+            (("--upgrade-history-offline", "--help"), "--upgrade-history-offline must be used alone"),
+            (("--help", "--upgrade-history-offline"), "--upgrade-history-offline must be used alone"),
+            (("--upgrade-history-offline", "--no-browser"), "--upgrade-history-offline must be used alone"),
+            (("--upgrade-history-offline=yes",), "--upgrade-history-offline must be used alone"),
+            (("--upgrade-history-offline", "--forwarded-unknown"), "--upgrade-history-offline must be used alone"),
             (("--host=http://localhost",), "Invalid --host"),
             (("--host=127.0.0.1:1234",), "without a port. Original listens on port 9001"),
             (("--host", "localhost:9001"), "without a port. Original listens on port 9001"),
