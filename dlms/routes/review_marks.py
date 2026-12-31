@@ -46,16 +46,22 @@ def create_review_mark_blueprint(deps):
         try:
             if type(d.get('quiz_id')) is not int or not 1 <= d['quiz_id'] <= 2**63-1: raise ValueError('A quiz is required.')
             cur=conn.cursor(); opts=deps.options(cur)
-            rows=marks.quiz_context(cur,d['quiz_id'],d.get('fingerprint'),opts)
+            rows, mark_fingerprint, mark_revision, frozen=marks.review_context(cur,d,opts)
             current={(m['question_uid'],m['question_revision']) for m in marks.catalog(cur,opts)}
             marked=[]; unavailable={}
             for i,row in enumerate(rows):
+                if i in frozen:
+                    unavailable[str(i)] = 'The answered card belongs to the original Study review. Mark it in a fresh review of the corrected question.'
+                    continue
                 try:
                     row=marks.source(cur,row,allow_origin=True)
                     if marks.is_generated_question(row): unavailable[str(i)]='This copy is marked separately when no matching source revision can be verified. Use its quiz for direct review.'
                     if (row['question_uid'],marks.revision(cur,row)) in current: marked.append(i)
                 except marks.Conflict as exc: unavailable[str(i)]=str(exc)
-            return jsonify(ok=True,**marks.state(cur),assessment_revision=study.assessment_revision(cur,d['quiz_id']),indexes=marked,unavailable=unavailable)
+            current_context = dict(ok=True, **marks.state(cur), assessment_revision=mark_revision, indexes=marked, unavailable=unavailable)
+            if d.get("studyContinuation") is not None:
+                current_context["fingerprint"] = mark_fingerprint
+            return jsonify(current_context)
         finally: conn.close()
 
     @bp.post('/api/review-marks/save')

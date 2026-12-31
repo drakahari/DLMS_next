@@ -1086,6 +1086,7 @@ function applyStudyEditSnapshots(session) {
 function studyQuestionCanEdit() {
     const question = quiz[index];
     return !examMode && !studyCompletionInProgress && !studyQuestionEditorOpening
+        && !reviewMarkPending && !reviewMarkSaving
         && durableStudySession?.purpose === "regular" && !durableStudySession.completed_at
         && durableStudySession.editable_question_positions?.includes(index)
         && !frozenStudyQuestion() && question?.type === "choice"
@@ -1266,6 +1267,9 @@ async function openStudyQuestionEditor() {
                 // The currently rendered question is still the exact old card.
                 durableStudySession.edited_question_snapshots[String(position)] = {...quiz[position]};
                 studyQuestionEditedOnPage = true;
+                // Keep the old Study carrier for responses, but drop the
+                // former source-bound mark context before rendering another card.
+                invalidateReviewMarkContext();
                 payload = null;
                 dialog.close();
                 renderQuestion();
@@ -2110,6 +2114,13 @@ function applyStudyFeedback() {
 
 let reviewMarkContext = null;
 let reviewMarkLoad = null;
+let reviewMarkContextVersion = 0;
+let reviewMarkSaving = false;
+function invalidateReviewMarkContext() {
+    reviewMarkContextVersion++;
+    reviewMarkContext = null;
+    reviewMarkLoad = null;
+}
 let reviewMarkPending = null;
 let legacyReviewMarksAdopted = false;
 let desktopReviewIdentity = null;
@@ -2134,6 +2145,7 @@ function reviewMarkStatus(message) {
 }
 async function loadReviewMarks() {
     if (!quizContentFingerprint || !durableStudySupported) return null;
+    const contextVersion = reviewMarkContextVersion;
     if (!desktopReviewChecked) {
         const identity=await fetch('/_desktop/request/context',{headers:{'X-DLMS-Recovery-Client':'1'},cache:'no-store'});
         if (identity.status !== 404) {
@@ -2154,10 +2166,16 @@ async function loadReviewMarks() {
         }
         desktopReviewChecked=true;
     }
-    const data=await studyRequest('/api/review-marks/context',{quiz_id:Number(window.QUIZ_ID),fingerprint:quizContentFingerprint});
-    reviewMarkContext=data;
+    // The old page carrier is still required for its Study history. Ask the
+    // server to verify the live source separately for unedited mark positions.
+    const continuation = studyQuestionEditedOnPage
+        ? {...studyCredentials(), carrierFingerprint:quizContentFingerprint} : null;
+    const data=await studyRequest('/api/review-marks/context',{quiz_id:Number(window.QUIZ_ID),fingerprint:quizContentFingerprint,
+        ...(continuation ? {studyContinuation:continuation} : {})});
+    if (contextVersion !== reviewMarkContextVersion) return null;
+    reviewMarkContext={...data, ...(continuation ? {studyContinuation:continuation} : {})};
     if (reviewMarkPending) reviewMarkStatus('A mark request is awaiting confirmation. Select the mark button to retry it; your previous browser marks are retained.');
-    return data;
+    return reviewMarkContext;
 }
 function editableLegacyReviewIndexes() {
     // Keep local selections but do not adopt an old frozen card as a mark for
@@ -2175,32 +2193,69 @@ function offerLegacyReviewMarks() {
     button.onclick=()=>saveReviewMarkIndexes(editableLegacyReviewIndexes(),true,button);
     document.getElementById('questionTools')?.append(button);
 }
+async function desktopReviewCall(path, envelope) {
+    const response=await studyFetch('/_desktop/request/'+path,{method:'POST',headers:{'Content-Type':'application/json',
+        'X-DLMS-Recovery-Client':'1'},body:JSON.stringify(envelope),cache:'no-store'});
+    const value=await response.json().catch(()=>({}));
+    if(!response.ok) throw new Error(value.error||'Review outcome is uncertain; original evidence was retained.');
+    return value;
+}
+
+function offerObsoleteReviewResolution(envelope) {
+    if (document.getElementById('resolveObsoleteReviewMark')) return;
+    const button=document.createElement('button'); button.type='button'; button.id='resolveObsoleteReviewMark';
+    button.textContent='Archive the unsaved obsolete mark';
+    button.onclick=async()=>{
+        button.disabled=true;
+        try {
+            await desktopReviewCall('resolve-stale-review-mark',envelope);
+            localStorage.removeItem(reviewMarkPendingKey);
+            reviewMarkPending=null;
+            button.remove();
+            invalidateReviewMarkContext();
+            reviewMarkStatus('The obsolete mark was not saved; its recovery evidence was kept. Select the current question to mark it.');
+            await loadReviewMarks();
+            updateStudyAnkiButton();
+        } catch(problem) {
+            reviewMarkStatus(problem.message+' The original evidence was retained.');
+            button.disabled=false;
+        }
+    };
+    document.getElementById('questionTools')?.append(button);
+}
+
 async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
-    if (!indexes.length) return;
+    if (!indexes.length || reviewMarkSaving) return;
+    reviewMarkSaving=true;
     const button=document.getElementById('studyAnkiBtn'); if (button) button.disabled=true;
     let reviewCommitted=false;
     try {
         if (!reviewMarkContext) await loadReviewMarks();
         if (!reviewMarkContext) throw new Error('This quiz page cannot verify its source. Open a registered current quiz, or regenerate an older saved quiz, before saving marks. Existing browser marks are retained.');
-        if (!reviewMarkPending) reviewMarkPending={action:'mark',request_id:createLearningSessionId(),quiz_id:Number(window.QUIZ_ID),fingerprint:quizContentFingerprint,
-            generation:reviewMarkContext.generation,revision:reviewMarkContext.revision,assessment_revision:reviewMarkContext.assessment_revision,indexes,marked,legacy:Boolean(adoptedButton)};
+        if (!reviewMarkPending) reviewMarkPending={action:'mark',request_id:createLearningSessionId(),quiz_id:Number(window.QUIZ_ID),fingerprint:reviewMarkContext.fingerprint || quizContentFingerprint,
+            generation:reviewMarkContext.generation,revision:reviewMarkContext.revision,assessment_revision:reviewMarkContext.assessment_revision,indexes,marked,legacy:Boolean(adoptedButton),
+            ...(reviewMarkContext.studyContinuation ? {studyContinuation:reviewMarkContext.studyContinuation} : {})};
         localStorage.setItem(reviewMarkPendingKey,JSON.stringify(desktopReviewIdentity ?
             {context:desktopReviewIdentity,payload:reviewMarkPending} : reviewMarkPending));
         if (desktopReviewIdentity) {
             const envelope={kind:'review_save',payload:reviewMarkPending,context:desktopReviewIdentity};
-            async function call(path) {
-                const response=await fetch('/_desktop/request/'+path,{method:'POST',headers:{'Content-Type':'application/json',
-                    'X-DLMS-Recovery-Client':'1','X-CSRFToken':window.dlmsCsrfToken || document.querySelector('[name=csrf-token]')?.content || ''},
-                    body:JSON.stringify(envelope),cache:'no-store'});
-                const value=await response.json();
-                if(!response.ok) throw new Error(value.error||'Review outcome is uncertain; original evidence was retained.');
-                return value;
+            const current=await desktopReviewCall('status',envelope);
+            if(current.state==='stale' && current.no_write===true) {
+                if(current.retained===true) {
+                    offerObsoleteReviewResolution(envelope);
+                    reviewMarkStatus('The obsolete mark was not saved. Archive its retained recovery evidence before marking again.');
+                } else {
+                    localStorage.removeItem(reviewMarkPendingKey);
+                    reviewMarkPending=null;
+                    invalidateReviewMarkContext();
+                    reviewMarkStatus('The quiz or marks changed; no mark was saved. Reload or resume and mark the current question.');
+                }
+                return;
             }
-            const current=await call('status');
-            if(current.state==='absent'||current.state==='retryable') await call('action');
+            if(current.state==='absent'||current.state==='retryable') await desktopReviewCall('action',envelope);
             else if(current.state!=='committed') throw new Error(`Original mark request is ${current.state}. Check saved marks before retrying.`);
             reviewCommitted=true;
-            await call('ack');
+            await desktopReviewCall('ack',envelope);
         } else await studyRequest('/api/review-marks/save',reviewMarkPending);
         localStorage.removeItem(reviewMarkPendingKey);
         reviewMarkPending=null;
@@ -2225,11 +2280,16 @@ async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
             document.getElementById('questionTools')?.append(reset);
         }
     }
-    finally { if (button) button.disabled=false; updateStudyAnkiButton(); }
+    finally { reviewMarkSaving=false; if (button) button.disabled=false; updateStudyAnkiButton(); updateStudyQuestionEditControl(); }
 }
-function toggleCurrentQuestionForAnki() {
-    if (examMode || frozenStudyQuestion()) return;
-    saveReviewMarkIndexes([index],!reviewMarkContext?.indexes.includes(index));
+async function toggleCurrentQuestionForAnki() {
+    if (examMode || frozenStudyQuestion() || reviewMarkSaving) return;
+    const position=index;
+    try {
+        if (!reviewMarkContext) await loadReviewMarks();
+        if (position!==index || examMode || frozenStudyQuestion() || !reviewMarkContext) return;
+        await saveReviewMarkIndexes([position],!reviewMarkContext.indexes.includes(position));
+    } catch(error) { reviewMarkStatus(error.message); }
 }
 function updateStudyAnkiButton() {
     const btn=document.getElementById('studyAnkiBtn'); if (!btn) return;

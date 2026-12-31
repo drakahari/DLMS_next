@@ -48,6 +48,42 @@ class ReviewMarkTests(unittest.TestCase):
         c=self.context()
         return dict(request_id=uuid.uuid4().hex,generation=c['generation'],revision=c['revision'],ids=ids or [m['id'] for m in self.rows()])
 
+    def test_native_obsolete_mark_archive_requires_same_generation_no_receipt(self):
+        import threading
+        from desktop.requests import PendingRequests
+        from desktop.recovery import RecoveryFailure
+        authority={"uuid":"synthetic", "epoch":1}
+        payload=self.mark_data()
+        envelope=dict(kind="review_save",payload=payload,context={"profile_uuid":"synthetic","epoch":1})
+        with mock.patch("desktop.requests.read_manifest",return_value=authority):
+            requests=PendingRequests({"root":Path(dlms.APP_DATA_DIR)}, "synthetic",dlms,threading.RLock())
+            requests.accept(envelope)
+            active=requests._path("review_save",payload["request_id"])
+            saved=active.read_bytes()
+            # A currently valid mark is retryable, not an obsolete no-write case.
+            with self.assertRaises(RecoveryFailure):
+                requests.resolve_stale_review_mark(envelope)
+            entry=next(row for row in dlms.load_registry() if row["id"]==self.quiz_id)
+            _,filename=dlms._quiz_artifact_names(entry)
+            with (Path(dlms.DATA_FOLDER)/filename).open("ab") as file:
+                file.write(b" ")
+            proof=requests.status(envelope)
+            self.assertEqual(proof["state"],"stale")
+            self.assertTrue(proof["retained"] and proof["no_write"])
+            with mock.patch.object(requests,"_source_journals",return_value=True):
+                self.assertEqual(requests.status(envelope)["state"],"unknown")
+                with self.assertRaises(RecoveryFailure):
+                    requests.resolve_stale_review_mark(envelope)
+            with self.assertRaises(RecoveryFailure):
+                requests.resolve_stale_review_mark(envelope | {"payload":payload | {"marked":False}})
+            self.assertTrue(requests.resolve_stale_review_mark(envelope)["archived_unsaved"])
+            self.assertFalse(active.exists())
+            self.assertEqual(requests._rejected_review_path(payload["request_id"]).read_bytes(),saved)
+            self.assertEqual(requests.status(envelope)["state"],"rejected")
+            with self.assertRaises(RecoveryFailure):
+                requests.accept(envelope)
+        self.assertEqual(self.rows(),[])
+
     def test_mark_retry_conflict_no_learning_or_completion(self):
         d=self.mark_data(); first=self.client.post('/api/review-marks/save',json=d,headers=self.headers)
         self.assertEqual(first.json,self.client.post('/api/review-marks/save',json=d,headers=self.headers).json)

@@ -168,6 +168,51 @@ class PendingRequests:
             fsync_directory(destination.parent)
             return {"ok": True, "discarded_unsaved": True}
 
+    def _rejected_review_path(self, identifier):
+        root = self.paths["root"] / "rejected-review-marks"
+        if root.is_symlink() or (root.exists() and not root.is_dir()):
+            raise RecoveryFailure("Obsolete Review evidence directory is unsafe", 500)
+        path = root / self._path("review_save", identifier).name
+        assert_safe_leaf(path)
+        return path
+
+    def _rejected_review(self, envelope, identifier):
+        path = self._rejected_review_path(identifier)
+        if not path.exists():
+            return False
+        if path.stat().st_size > MAX_BODY:
+            raise RecoveryFailure("Obsolete Review evidence needs inspection", 500)
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RecoveryFailure("Obsolete Review evidence needs inspection", 500) from exc
+        if value != self._record("review_save", envelope["payload"], identifier, envelope["context"]):
+            raise RecoveryFailure("Obsolete Review identity has different content", 409)
+        return True
+
+    def resolve_stale_review_mark(self, envelope):
+        """Archive only an exact obsolete mark positively proven not written."""
+        kind, payload, identifier = self._parts(envelope)
+        if kind != "review_save" or payload.get("action") != "mark":
+            raise RecoveryFailure("Only an obsolete unsaved question mark can be archived here", 400)
+        with self.gate:
+            if self._rejected_review(envelope, identifier):
+                return {"ok": True, "already_cleared": True}
+            proof = self.status(envelope)
+            if proof.get("state") != "stale" or proof.get("no_write") is not True or proof.get("retained") is not True:
+                raise RecoveryFailure("Mark is saved, retryable, or cannot be proven unsaved; keep its evidence", 409)
+            path = self._path(kind, identifier)
+            if self._read(path) != self._record(kind, payload, identifier, envelope["context"]):
+                raise RecoveryFailure("Request identity already has different content", 409)
+            destination = self._rejected_review_path(identifier)
+            destination.parent.mkdir(mode=0o700, exist_ok=True)
+            if len(list(destination.parent.glob("*.json"))) >= MAX_RECORDS:
+                raise RecoveryFailure("Obsolete mark evidence storage is full; retain the request", 507)
+            path.rename(destination)
+            fsync_directory(self.root)
+            fsync_directory(destination.parent)
+            return {"ok": True, "archived_unsaved": True}
+
     def study_source_journal(self):
         from dlms.services import study_edit_recovery
         root = Path(self.app._quiz_publication_staging_root())
@@ -196,6 +241,15 @@ class PendingRequests:
                 if len(canonical(self._record(kind, payload, identifier, envelope["context"])).encode()) > MAX_BODY:
                     raise RecoveryFailure("This correction exceeds the Local recovery limit; no edit was retained", 413)
                 return study_edit_status(self.app, conn, payload, publication_pending=self._source_journals)
+            retained_review = False
+            if kind == "review_save":
+                if self._rejected_review(envelope, identifier):
+                    return {"state": "rejected", "request_id": identifier}
+                path = self._path(kind, identifier)
+                assert_safe_leaf(path)
+                retained_review = path.exists()
+                if retained_review and self._read(path) != self._record(kind, payload, identifier, envelope["context"]):
+                    raise RecoveryFailure("Request identity already has different content", 409)
             if kind == "study_mistakes":
                 from dlms.services import study_mistakes as mistakes
                 expected = mistakes.digest(payload)
@@ -219,6 +273,26 @@ class PendingRequests:
                             return {"state": "stale", "request_id": identifier}
                     except (ValueError, TypeError, KeyError):
                         return {"state": "stale", "request_id": identifier}
+                elif kind == "review_save":
+                    from dlms.services import review_marks
+                    # A mark and its exact receipt commit in one SQL transaction.
+                    # Same generation, absent receipt, and settled publication
+                    # prove no write; only then may an obsolete mark be resolved.
+                    try:
+                        if type(payload.get("revision")) is not int or review_state["revision"] != payload.get("revision"):
+                            raise review_marks.Conflict("Marks changed. Reload before saving.")
+                        review_marks.validate_mark(conn.cursor(), payload, {
+                            "registry": self.app.load_registry(), "data_folder": self.app.DATA_FOLDER,
+                            "artifact_names": self.app._quiz_artifact_names,
+                        })
+                    except (ValueError, TypeError, KeyError, IndexError) as exc:
+                        if self._source_journals():
+                            return {"state": "unknown", "request_id": identifier}
+                        return {"state": "stale", "request_id": identifier, "retained": retained_review,
+                                "no_write": True, "detail": str(exc)}
+                    if self._source_journals():
+                        return {"state": "unknown", "request_id": identifier}
+                    return {"state": "absent", "request_id": identifier, "retained": retained_review}
                 elif review_state["revision"] != payload.get("revision"):
                     return {"state": "stale", "request_id": identifier}
                 return {"state": "absent", "request_id": identifier}
@@ -262,6 +336,8 @@ class PendingRequests:
         with self.gate:
             path = self._path(kind, identifier)
             assert_safe_leaf(path)
+            if kind == "review_save" and self.status(envelope)["state"] != "absent":
+                raise RecoveryFailure("Review mark is not a verified retryable request; no new mark was retained", 409)
             if path.exists():
                 if self._read(path) != record:
                     raise RecoveryFailure("Request ID was already used with different content", 409)

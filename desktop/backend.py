@@ -282,7 +282,7 @@ def main() -> int:
                         value, code = {"enabled": True, "context": pending_requests.context(), "study_question_edit": True}, 200
                     elif path == "/_desktop/request/list" and method == "GET":
                         value, code = {"records": pending_requests.list_records()}, 200
-                    elif path in {"/_desktop/request/status", "/_desktop/request/action", "/_desktop/request/ack", "/_desktop/request/study-edit-open", "/_desktop/request/discard-study-edit"} and method == "POST":
+                    elif path in {"/_desktop/request/status", "/_desktop/request/action", "/_desktop/request/ack", "/_desktop/request/study-edit-open", "/_desktop/request/discard-study-edit", "/_desktop/request/resolve-stale-review-mark"} and method == "POST":
                         if (request_origin != origin or not environ.get("CONTENT_TYPE", "").startswith("application/json")):
                             return denied(start_response)
                         length = int(environ.get("CONTENT_LENGTH") or "0")
@@ -295,6 +295,8 @@ def main() -> int:
                             value, code = pending_requests.acknowledge(envelope), 200
                         elif path.endswith("/discard-study-edit"):
                             value, code = pending_requests.discard_study_edit(envelope), 200
+                        elif path.endswith("/resolve-stale-review-mark"):
+                            value, code = pending_requests.resolve_stale_review_mark(envelope), 200
                         else:
                             edit_open = path.endswith("/study-edit-open")
                             is_edit = isinstance(envelope, dict) and envelope.get("kind") == "study_question_edit"
@@ -326,7 +328,15 @@ def main() -> int:
                             else:
                                 if pending_requests.has_study_edit():
                                     raise RecoveryFailure("Settle the accepted Study correction before another action", 409)
-                                target, record = pending_requests.accept(envelope)
+                                if isinstance(envelope, dict) and envelope.get("kind") == "review_save":
+                                    proof = pending_requests.status(envelope)
+                                    if proof["state"] == "committed":
+                                        target, record = None, None
+                                        value, code = proof["result"] | {"desktop_accepted": True}, 200
+                                    else:
+                                        target, record = pending_requests.accept(envelope)
+                                else:
+                                    target, record = pending_requests.accept(envelope)
                             if target is not None:
                                 if (not edit_open and os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1"
                                         and os.environ.get("DLMS_DESKTOP_TEST_ABORT_REQUEST") == "accepted"):
