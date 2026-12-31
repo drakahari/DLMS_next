@@ -193,6 +193,9 @@ class CurrentSchemaFixtureTests(unittest.TestCase):
                 "test_certifications.py",
                 "test_database_bootstrap.py",
                 "test_history_api_pagination.py",
+                # This immutable v13 migration fixture deliberately recreates
+                # legacy missed-question owner storage to test ambiguity.
+                "test_history_v14_migration.py",
                 "test_restore_migration.py",
                 # Only the retained(id) reader-handle probe is deliberately
                 # minimal; reset/application workflow cases use the full schema.
