@@ -51,7 +51,9 @@ from dlms.prompts import (
     DEFAULT_STUDY_CONTENT_PACK_PROMPT,
 )
 from dlms.browser_presence import BrowserPresenceManager
+from contextlib import contextmanager
 from dlms.persistence import profile_snapshot as _profile_snapshot
+from dlms.services import study_edit_recovery as _study_edit_recovery
 from dlms.persistence import json_files as _json_files
 from dlms.persistence import external_ai_drafts as _external_ai_draft_repository
 from dlms.persistence import portal as _portal_repository
@@ -555,7 +557,13 @@ csrf.init_app(app)
 def coordinate_profile_snapshot():
     # Backup takes exclusive access only while copying its private snapshot.
     # All dynamic requests participate, including GET normalization/lazy writes.
-    if request.endpoint in {"static", "maintenance.settings_create_backup"}:
+    if request.endpoint == "static":
+        return None
+    if request.endpoint == "maintenance.settings_create_backup":
+        # The backup service separately checks under its exclusive snapshot
+        # permit; this early gate avoids processing known-unresolved requests.
+        if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+            return jsonify(error=_study_edit_recovery.MESSAGE), 503
         return None
     exclusive = request.endpoint in {
         "maintenance.settings_confirm_restore", "maintenance.settings_cancel_restore",
@@ -563,6 +571,7 @@ def coordinate_profile_snapshot():
         "maintenance.reset_quiz_library", "maintenance.reset_learning_intelligence",
         "maintenance.reset_source_content", "maintenance.reset_app_settings",
         "maintenance.reset_all_data", "maintenance.remove_all_dlms_data",
+        "study.question_edit",
         "maintenance.wipe_database", "study.delete_history", "history.clear_db_history",
     }
     if os.environ.get("DLMS_DESKTOP_PROFILE") and request.endpoint in {
@@ -573,6 +582,10 @@ def coordinate_profile_snapshot():
     permit = _profile_snapshot.access(APP_DATA_DIR, exclusive=exclusive)
     permit.__enter__()
     g._dlms_snapshot_permit = permit
+    # A retained inline-edit journal fences every dynamic reader/writer. The
+    # exclusive edit permit also prevents new requests from seeing promotion.
+    if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+        return jsonify(error=_study_edit_recovery.MESSAGE), 503
 
 
 @app.teardown_request
@@ -1404,6 +1417,22 @@ app.jinja_env.globals["publication_recovery_attention"] = _settings_publication_
 # Run journal recovery under exclusive profile access before a request can see partially published work.
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def reconcile_quiz_publications():
+    # Recover an inline edit before any other publication can inspect its files.
+    # Coexisting transaction families are unexpected; do not guess ordering.
+    pending_edit = _study_edit_recovery.pending(_quiz_publication_staging_root())
+    journal_root = Path(_quiz_publication_staging_root())
+    if pending_edit and (not _read_data_root_marker(APP_DATA_DIR)
+                         or journal_root.is_symlink()
+                         or any(journal_root.glob("publication_*.json*"))):
+        result = {"processed": 0, "preserved": 0, "rolled_back": 0, "unsafe": 1, "failed": 0}
+        _record_publication_recovery_attention(result)
+        return result
+    with registry_lock:
+        corrections = _study_edit_recovery.recover_all(
+            journal_root, **_study_edit_recovery_options())
+    if corrections["unsafe"] or corrections["failed"]:
+        _record_publication_recovery_attention(corrections)
+        return corrections
     result = _quiz_publication_service.reconcile_quiz_publications(
         app_data_dir=APP_DATA_DIR,
         read_data_root_marker=_read_data_root_marker,
@@ -1421,6 +1450,8 @@ def reconcile_quiz_publications():
     )
     if _read_data_root_marker(APP_DATA_DIR) is None:
         return result
+    for key, count in corrections.items():
+        result[key] += count
     _record_publication_recovery_attention(result)
     if result['unsafe'] or result['failed']:
         return result
@@ -2112,6 +2143,15 @@ def _backup_summary():
     )
 
 
+@contextmanager
+def _backup_snapshot_guard():
+    with _profile_snapshot.access(APP_DATA_DIR, exclusive=True):
+        if (_study_edit_recovery.pending(_quiz_publication_staging_root())
+                or _study_edit_recovery.scratch_pending(_quiz_publication_staging_root())):
+            raise _backup_service.SnapshotConsistencyError(_study_edit_recovery.MESSAGE)
+        yield
+
+
 def _create_dlms_backup(label="manual"):
     """Create a portable ZIP snapshot without mutating the live data set."""
     return _backup_service.create_dlms_backup(
@@ -2131,7 +2171,7 @@ def _create_dlms_backup(label="manual"):
         now=datetime.now,
         platform=sys.platform,
         sqlite_module=sqlite3,
-        snapshot_guard=lambda: _profile_snapshot.access(APP_DATA_DIR, exclusive=True),
+        snapshot_guard=_backup_snapshot_guard,
         validate_snapshot=_backup_service.validate_quiz_relationships,
     )
 
@@ -2629,6 +2669,12 @@ def _recover_one_restore_operation(journal_path, journal, paths):
 
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def reconcile_restore_operations():
+    # Normal exclusive operations cannot create both journals. Preserve both
+    # if legacy/external manipulation introduces overlapping evidence.
+    if ((_study_edit_recovery.pending(_quiz_publication_staging_root())
+            or _study_edit_recovery.scratch_pending(_quiz_publication_staging_root()))
+            and _restore_operation_state_exists()):
+        raise _study_edit_recovery.RecoveryRequired(_study_edit_recovery.MESSAGE)
     return _restore_service.reconcile_restore_operations(
         require_owned_root=_require_owned_app_data_root,
         operation_root=_restore_operation_root,
@@ -3779,7 +3825,7 @@ def _commit_quiz_mutation(conn):
     return _quiz_mutation_service.commit_quiz_mutation(conn)
 
 
-def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspots=False):
+def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspots=False, staging_root=None):
     rebuild_json = rebuild_quiz_json_from_db
     if preserve_hotspots:
         from dlms.services.hotspot_artifacts import preserved_hotspot_bytes, write_preserved_hotspot_json
@@ -3808,7 +3854,7 @@ def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspo
         conn,
         quiz_id,
         quiz_entry,
-        staging_root=_quiz_publication_staging_root,
+        staging_root=staging_root or _quiz_publication_staging_root,
         quiz_artifact_names=_quiz_artifact_names,
         rebuild_quiz_json=rebuild_json,
         rebuild_quiz_html=rebuild_quiz_html_from_registry,
@@ -4119,6 +4165,8 @@ def _full_data_reset_core():
 
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def _run_reset_with_backup(reset_label, reset_callable):
+    if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+        raise _backup_service.SnapshotConsistencyError(_study_edit_recovery.MESSAGE)
     # Always acquire restore before registry, matching restore confirmation.
     # Keep configuration replacement outside concurrent read/modify/write saves.
     with RESTORE_OPERATION_LOCK, registry_lock:
@@ -5006,6 +5054,8 @@ def _pdf_targeted_ocr_candidates(pages, question_result):
 
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def _complete_staged_restore(token):
+    if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+        raise _backup_service.SnapshotConsistencyError(_study_edit_recovery.MESSAGE)
     # The route already owns the reentrant restore lock; direct callers use the
     # same ordering. Hold registry until promotion or rollback has completed.
     with RESTORE_OPERATION_LOCK, registry_lock:
@@ -5337,9 +5387,9 @@ def _current_learning_scope(cur, registry=None):
     return scope
 
 
-def _learning_intelligence_topics(cur, now=None):
+def _learning_intelligence_topics(cur, now=None, *, answer_events=None):
     return _learning_service._learning_intelligence_topics(
-        cur, now=now, scope=_current_learning_scope(cur)
+        cur, now=now, scope=_current_learning_scope(cur), answer_events=answer_events
     )
 
 
@@ -5347,35 +5397,38 @@ def _retention_schedule_for_topic(topic, now=None):
     return _learning_service._retention_schedule_for_topic(topic, now=now)
 
 
-def _learning_topics_with_retention(cur, now=None):
+def _learning_topics_with_retention(cur, now=None, *, answer_events=None):
     return _learning_service._learning_topics_with_retention(
         cur,
         now=now,
         learning_intelligence_topics=_learning_intelligence_topics,
         retention_schedule_for_topic=_retention_schedule_for_topic,
+        answer_events=answer_events,
     )
 
 
-def _review_schedule_payload(cur, now=None):
+def _review_schedule_payload(cur, now=None, *, answer_events=None):
     return _learning_service._review_schedule_payload(
         cur,
         now=now,
         learning_topics_with_retention=_learning_topics_with_retention,
         native_question_schedule=_native_spaced_repetition_schedule,
+        answer_events=answer_events,
     )
 
 
-def _native_spaced_repetition_schedule(cur, now=None, *, registry=None):
+def _native_spaced_repetition_schedule(cur, now=None, *, registry=None, answer_events=None):
     return _learning_service._native_spaced_repetition_schedule(
-        cur, now=now, scope=_current_learning_scope(cur, registry=registry)
+        cur, now=now, scope=_current_learning_scope(cur, registry=registry), answer_events=answer_events
     )
 
 
-def _learning_intelligence_payload(cur, now=None):
+def _learning_intelligence_payload(cur, now=None, *, answer_events=None):
     return _learning_service._learning_intelligence_payload(
         cur,
         now=now,
         learning_topics_with_retention=_learning_topics_with_retention,
+        answer_events=answer_events,
     )
 
 
@@ -5664,12 +5717,13 @@ def _review_select_candidates(candidates, topics, requested):
     )
 
 
-def _adaptive_study_candidates(cur, now=None):
+def _adaptive_study_candidates(cur, now=None, *, answer_events=None):
     return _learning_service._adaptive_study_candidates(
         cur,
         now=now,
         learning_topics_with_retention=_learning_topics_with_retention,
         scope=_current_learning_scope(cur),
+        answer_events=answer_events,
     )
 
 
@@ -5683,6 +5737,9 @@ def _daily_review_plan(cur, now=None):
     with registry_lock:
         registry = load_registry()
         scope = _current_learning_scope(cur, registry=registry)
+    # Reconcile evidence once for this read. Each view applies its own
+    # learning scope; do not keep a snapshot across requests or writes.
+    events = _learning_service._deduplicated_learning_answer_events(cur)
     plan = _learning_service._daily_review_plan(
         cur,
         registry=registry,
@@ -5692,6 +5749,7 @@ def _daily_review_plan(cur, now=None):
         learning_intelligence_payload=_learning_intelligence_payload,
         adaptive_study_candidates=_adaptive_study_candidates,
         scope=scope,
+        answer_events=events,
     )
     active = _exam_plans.state(cur)["active_plan_id"]
     if active:
@@ -6572,6 +6630,29 @@ from dlms.services import study_sessions as _study_service
 from dlms.routes.study import create_study_blueprint, StudyRouteDependencies
 
 
+def _study_edit_recovery_options():
+    return dict(root=APP_DATA_DIR, marker=_read_data_root_marker(APP_DATA_DIR), key=app.secret_key,
+                get_db=get_db, data_folder=DATA_FOLDER, quiz_folder=QUIZ_FOLDER,
+                registry_path=QUIZ_REGISTRY, artifact_names=_quiz_artifact_names)
+
+
+@_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
+def _publish_inline_study_edit(conn, qid, hook, operation):
+    # The route takes exclusive profile access before its SQL write begins.
+    _require_owned_app_data_root("save this Study correction")
+    with registry_lock:
+        if (_restore_operation_state_exists() or _settings_publication_recovery_attention()
+                or any(Path(_quiz_publication_staging_root()).glob("publication_*.json*"))):
+            raise _study_edit_recovery.RecoveryRequired(_study_edit_recovery.MESSAGE)
+        return _study_edit_recovery.publish(
+            conn, qid, hook, operation, journal_root=_quiz_publication_staging_root(),
+            load_registry=load_registry, stage_artifacts=lambda conn, qid, entry, scratch: _stage_quiz_mutation_artifacts(
+                conn, qid, entry, staging_root=lambda: str(scratch)),
+            promote_artifacts=_promote_quiz_mutation_artifacts,
+            save_registry=save_registry, commit=_commit_quiz_mutation,
+            **_study_edit_recovery_options())
+
+
 def _study_artifact_options():
     return dict(registry=load_registry(), data_folder=DATA_FOLDER, artifact_names=_quiz_artifact_names)
 
@@ -6594,7 +6675,7 @@ app.register_blueprint(create_study_blueprint(StudyRouteDependencies(
     get_db=lambda: get_db(), artifact_options=_study_artifact_options, quiz_folder=lambda: QUIZ_FOLDER,
     run_delete=lambda: _run_reset_with_backup("study-history", lambda: _restore_service.delete_study_history_core(DB_PATH)),
     operation_error=lambda exc, operation: _destructive_operation_error(exc, operation),
-    publish_question_edit=lambda conn, qid, hook: _finish_quiz_mutation(conn, qid, before_promotion=hook),
+    publish_question_edit=lambda conn, qid, hook, operation: _publish_inline_study_edit(conn, qid, hook, operation),
 )))
 
 

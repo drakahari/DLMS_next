@@ -98,6 +98,39 @@ class DurableActions:
         revision = self.app._study_service.assessment_revision(cur, quiz_id)
         return revision
 
+    def _study_fence(self, cur, payload, carrier):
+        """Verify the current source separately from the immutable Study evidence.
+
+        This does not enable Local editing. The service's owned() policy must
+        independently authorize continuation for this exact review.
+        """
+        try:
+            study = self.app._study_service
+            session = study.owned(cur, payload)
+            revision, fingerprint = study.continuation_descriptor(session)
+            original = session["assessment_revision"]
+            if payload.get("assessmentRevision") != original:
+                raise RecoveryFailure("Study evidence identity changed", 409)
+            if (revision, fingerprint) != (original, session["fingerprint"]):
+                manifest = json.loads(session["manifest_json"])
+                continuation = manifest[0].get("study_continuation", {})
+                # Only a server-bound edited regular review can use its own
+                # original, current, or previously acknowledged page carrier.
+                if (session["purpose"] != "regular" or session["completed_at"]
+                        or not any("study_edit" in item for item in manifest)
+                        or carrier not in {session["fingerprint"], fingerprint,
+                                           continuation.get("carrier_fingerprint")}):
+                    raise RecoveryFailure("Study continuation carrier is stale", 409)
+            elif carrier != fingerprint:
+                raise RecoveryFailure("Study page identity changed", 409)
+            if self._source(cur, session["quiz_id"], fingerprint) != revision:
+                raise RecoveryFailure("Study continuation revision changed", 409)
+            return original, revision, fingerprint
+        except self.app._study_service.LearningPayloadError as exc:
+            raise RecoveryFailure(f"Study action is stale; no action was retained: {exc}", 409) from exc
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise RecoveryFailure("Study continuation evidence is invalid", 409) from exc
+
     def _check_exam_workspace(self, cur, payload):
         from dlms.persistence import exam_workspace
         if not exam_workspace.accepts(cur, payload.get("workspaceGeneration")):
@@ -168,14 +201,10 @@ class DurableActions:
                 if kind == "exam":
                     self._check_exam_workspace(cur, payload)
                 # Bind an accepted action to the exact assessment revision before retaining it.
-                revision = self._source(cur, quiz_id, fingerprint)
-                if kind == "study" and payload.get("assessmentRevision") != revision:
-                    raise RecoveryFailure("Study source revision changed; reload before saving", 409)
                 if kind == "study":
-                    try:
-                        self.app._study_service.owned(cur, payload)
-                    except self.app._study_service.LearningPayloadError as exc:
-                        raise RecoveryFailure(f"Study action is stale; no action was retained: {exc}", 409) from exc
+                    revision, continuation_revision, continuation_fingerprint = self._study_fence(cur, payload, fingerprint)
+                else:
+                    revision = self._source(cur, quiz_id, fingerprint)
                 if kind == "exam":
                     try:
                         validated = self._validated_exam(cur, payload)
@@ -193,6 +222,12 @@ class DurableActions:
                       "profile_uuid": manifest["uuid"], "epoch": manifest["epoch"],
                       "fingerprint": fingerprint, "assessment_revision": revision,
                       "payload": payload, "validated_exam": validated, "payload_hash": digest(payload)}
+            # Version 1 remains the unchanged record for ordinary Study and
+            # Exam. A corrected Study alone needs both identities on replay.
+            if kind == "study" and (continuation_revision, continuation_fingerprint) != (revision, fingerprint):
+                record["version"] = 2
+                record["continuation_revision"] = continuation_revision
+                record["continuation_fingerprint"] = continuation_fingerprint
             record["record_hash"] = digest(record)
             try:
                 if len(canonical(record).encode()) > MAX_BODY:
@@ -212,9 +247,20 @@ class DurableActions:
             if path.stat().st_size > MAX_BODY:
                 raise ValueError("oversize")
             record = json.loads(path.read_text(encoding="utf-8"))
-            if (not isinstance(record, dict) or set(record) != {"version", "kind", "id", "profile_uuid", "epoch",
-                    "fingerprint", "assessment_revision", "payload", "validated_exam", "payload_hash", "record_hash"}
-                    or record["version"] != 1 or digest(record["payload"]) != record["payload_hash"]
+            keys = {"version", "kind", "id", "profile_uuid", "epoch", "fingerprint",
+                    "assessment_revision", "payload", "validated_exam", "payload_hash", "record_hash"}
+            if not isinstance(record, dict):
+                raise ValueError("invalid record")
+            if record.get("version") == 2:
+                keys |= {"continuation_revision", "continuation_fingerprint"}
+                if (record.get("kind") != "study" or record.get("validated_exam") is not None
+                        or not isinstance(record.get("continuation_revision"), str)
+                        or not isinstance(record.get("continuation_fingerprint"), str)
+                        or not re.fullmatch(r"sha256:[0-9a-f]{64}", record["continuation_fingerprint"])):
+                    raise ValueError("invalid continuation record")
+            elif record.get("version") != 1:
+                raise ValueError("invalid version")
+            if (set(record) != keys or digest(record["payload"]) != record["payload_hash"]
                     or digest({key: value for key, value in record.items() if key != "record_hash"}) != record["record_hash"]):
                 raise ValueError("invalid record")
             payload_id, _ = self._identity(record["kind"], record["payload"])
@@ -275,7 +321,14 @@ class DurableActions:
             else:
                 cur = conn.cursor()
                 try:
-                    revision = self._source(cur, record["payload"]["quizId"], record["fingerprint"])
+                    if record["version"] == 2:
+                        original, current, fingerprint = self._study_fence(cur, record["payload"], record["fingerprint"])
+                        if (original, current, fingerprint) != (record["assessment_revision"],
+                                record["continuation_revision"], record["continuation_fingerprint"]):
+                            raise RecoveryFailure("Accepted Study continuation changed", 409)
+                        revision = original
+                    else:
+                        revision = self._source(cur, record["payload"]["quizId"], record["fingerprint"])
                 except RecoveryFailure as exc:
                     self._quarantine(path, str(exc))
                     raise

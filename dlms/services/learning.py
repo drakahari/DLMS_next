@@ -1587,19 +1587,24 @@ def _daily_review_plan(
     adaptive_study_candidates=_adaptive_study_candidates,
     due_batch_size=DEFAULT_DUE_QUESTION_BATCH_SIZE,
     scope=None,
+    answer_events=None,
 ):
     """Compatibility boundary for callers of the original learning service."""
-    # The three canonical signals consume the same immutable answer snapshot.
-    # Keep injected test/custom providers on their original call contract.
-    if (review_schedule_payload is _review_schedule_payload
+    # The caller can explicitly supply reconciled evidence for this read.
+    # Without that opt-in, keep injected test/custom providers on their old
+    # call contract. Canonical providers can share the same immutable facts.
+    if answer_events is None and (
+            review_schedule_payload is _review_schedule_payload
             and learning_intelligence_payload is _learning_intelligence_payload
             and adaptive_study_candidates is _adaptive_study_candidates):
-        events = _deduplicated_learning_answer_events(cur)
-        review_schedule_payload = lambda cursor, now=None: _review_schedule_payload(
+        answer_events = _deduplicated_learning_answer_events(cur)
+    if answer_events is not None:
+        events = answer_events
+        review_schedule_payload = lambda cursor, now=None, provider=review_schedule_payload: provider(
             cursor, now=now, answer_events=events)
-        learning_intelligence_payload = lambda cursor, now=None: _learning_intelligence_payload(
+        learning_intelligence_payload = lambda cursor, now=None, provider=learning_intelligence_payload: provider(
             cursor, now=now, answer_events=events)
-        adaptive_study_candidates = lambda cursor, now=None: _adaptive_study_candidates(
+        adaptive_study_candidates = lambda cursor, now=None, provider=adaptive_study_candidates: provider(
             cursor, now=now, answer_events=events)
         learning_answer_events = lambda cursor: events
     else:

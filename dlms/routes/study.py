@@ -107,8 +107,10 @@ def create_study_blueprint(dependencies):
     @bp.post("/api/study/question-edit")
     def question_edit():
         # Do not route around native Desktop Local acknowledged-action recovery.
-        if not study.inline_question_edit_allowed():
-            return jsonify(error="In-place Study editing is available in a browser or Desktop Server mode only."), 409
+        if (not study.inline_question_edit_allowed()
+                and not (study.study_edit_continuation_allowed()
+                         and request.environ.get("dlms.desktop.managed_study_edit") is True)):
+            return jsonify(error="In-place Study editing requires the managed Desktop recovery workflow."), 409
         if request.content_length is not None and request.content_length > 2 * 1024 * 1024:
             return jsonify(error="The correction is too large."), 400
         return write(lambda conn, data: study_question_edit.edit(

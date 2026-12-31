@@ -263,7 +263,8 @@ def create_dlms_backup(
             # Uncertain publication remains available for established recovery;
             # it must not become a successful-looking portable snapshot.
             journals = Path(snapshot, ".quiz_publications")
-            if journals.exists() and any(journals.glob("publication_*.json*")):
+            if journals.exists() and (any(journals.glob("publication_*.json*"))
+                    or any(journals.glob("study_edit_*")) or any(journals.glob(".studyedit-scratch-*"))):
                 raise SnapshotConsistencyError("Quiz publication recovery is pending. Restart DLMS to retry recovery before taking a backup.")
             included_roots = sorted({rel.split("/", 1)[0] for _, rel in captured} | ({"results.db"} if db_temp else set()))
             manifest = {
@@ -903,6 +904,10 @@ def validate_quiz_relationships(root):
     differs from its database grading surrogate; content is never regenerated
     or normalized here. Existing file/schema validators run first on restore.
     """
+    # A portable archive must never import an unresolved inline-edit operation.
+    from .study_edit_recovery import pending, scratch_pending, MESSAGE
+    if pending(Path(root, ".quiz_publications")) or scratch_pending(Path(root, ".quiz_publications")):
+        raise SnapshotConsistencyError(MESSAGE)
     registry = Path(root, "config", "quizzes.json")
     if not registry.exists():
         return {"registered": 0, "legacy_without_id": 0}

@@ -86,6 +86,12 @@ def edit(conn, data, *, publish, **artifact_options):
         raise ValueError("Change the question, choices, answer key, or explanation before saving.")
     if (len(fixed["correct"]) > 1) != (len(correct) > 1):
         raise ValueError("Keep the current single-answer or multi-answer question type.")
+    # Capture the original DB proof before touching the source or receipt.
+    from .study_edit_recovery import database_proof
+    operation = {"quiz_id": quiz_id, "session_id": session["id"], "position": position,
+                 "question_id": item["id"], "uid": uid, "edit_id": edit_id,
+                 "request_hash": request_identity,
+                 "old_db": database_proof(cur, quiz_id, session["id"])}
     # Label order is unchanged; only text and correctness may change.
     cur.execute("UPDATE questions SET question_text=?, explanation=? WHERE id=? AND quiz_id=?",
                 (fixed["question"], fixed["explanation"], item["id"], quiz_id))
@@ -143,7 +149,7 @@ def edit(conn, data, *, publish, **artifact_options):
         item["study_edit"] = {"id": edit_id, "request": request_identity,
                               "question": question, "response": response}
         cur.execute("UPDATE study_sessions SET manifest_json=? WHERE id=?", (study.encode(manifest), session["id"]))
-    publish(conn, quiz_id, bind)
+    publish(conn, quiz_id, bind, operation)
     return response
 
 

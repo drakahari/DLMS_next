@@ -18,6 +18,7 @@ KINDS = {
     "study_mistakes": "/api/quiz-composer/study-mistakes/create",
     "review_save": "/api/review-marks/save",
     "review_generate": "/api/review-marks/generate",
+    "study_question_edit": "/api/study/question-edit",
 }
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{16,100}\Z")
 
@@ -52,7 +53,9 @@ class PendingRequests:
         kind, payload = envelope["kind"], envelope["payload"]
         if kind not in KINDS or not isinstance(payload, dict):
             raise RecoveryFailure("Unsupported Desktop request", 400)
-        identifier = payload.get("request_id")
+        identifier = payload.get("editId" if kind == "study_question_edit" else "request_id")
+        if kind == "study_question_edit" and isinstance(identifier, str):
+            identifier = identifier.strip()
         if not isinstance(identifier, str) or not IDENTIFIER.fullmatch(identifier):
             raise RecoveryFailure("Invalid immutable request ID", 400)
         self._require_context(envelope["context"])
@@ -77,6 +80,9 @@ class PendingRequests:
                     "payload_hash", "context", "record_hash"} or value["version"] != 1
                     or value["kind"] not in KINDS or not IDENTIFIER.fullmatch(value["id"])
                     or self._path(value["kind"], value["id"]) != path
+                    or (value["kind"] == "study_question_edit" and
+                        (not isinstance(value["payload"].get("editId"), str)
+                         or value["payload"]["editId"].strip() != value["id"]))
                     or digest(value["payload"]) != value["payload_hash"]
                     or digest({k: v for k, v in value.items() if k != "record_hash"}) != value["record_hash"]):
                 raise ValueError("invalid record")
@@ -108,16 +114,88 @@ class PendingRequests:
     def count(self):
         return len(list(self.root.glob("*.json")))
 
+    def has_study_edit(self):
+        return bool(list(self.root.glob("study_question_edit-*.json")))
+
+    def _rejected_edit_path(self, identifier):
+        root = self.paths["root"] / "rejected-study-edits"
+        if root.is_symlink() or (root.exists() and not root.is_dir()):
+            raise RecoveryFailure("Rejected Study evidence directory is unsafe", 500)
+        path = root / self._path("study_question_edit", identifier).name
+        assert_safe_leaf(path)
+        return path
+
+    def _rejected_edit(self, envelope, identifier):
+        path = self._rejected_edit_path(identifier)
+        if not path.exists():
+            return False
+        # The original accepted record is archived byte-for-byte. Its path
+        # differs from the active journal, so verify the full expected record.
+        if path.stat().st_size > MAX_BODY:
+            raise RecoveryFailure("Rejected Study evidence needs inspection", 500)
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RecoveryFailure("Rejected Study evidence needs inspection", 500) from exc
+        if value != self._record("study_question_edit", envelope["payload"], identifier, envelope["context"]):
+            raise RecoveryFailure("Rejected Study identity has different content", 409)
+        return True
+
+    def discard_study_edit(self, envelope):
+        """Explicitly resolve only an exact, positively proven unsaved edit."""
+        kind, payload, identifier = self._parts(envelope)
+        if kind != "study_question_edit":
+            raise RecoveryFailure("Only an unsaved Study correction can be discarded here", 400)
+        with self.gate:
+            if self._rejected_edit(envelope, identifier):
+                return {"ok": True, "already_cleared": True}
+            if self.status(envelope)["state"] != "absent":
+                raise RecoveryFailure("Correction is saved or cannot be proven unsaved; keep its evidence", 409)
+            path = self._path(kind, identifier)
+            assert_safe_leaf(path)
+            if not path.exists():
+                return {"ok": True, "already_cleared": True}
+            # Preserve the original record; a confirmed discard is not a
+            # request replay and must never silently erase uncertain evidence.
+            destination = self._rejected_edit_path(identifier)
+            destination.parent.mkdir(mode=0o700, exist_ok=True)
+            if len(list(destination.parent.glob("*.json"))) >= MAX_RECORDS:
+                raise RecoveryFailure("Rejected Study evidence storage is full; retain the request", 507)
+            if self._read(path) != self._record(kind, payload, identifier, envelope["context"]):
+                raise RecoveryFailure("Request identity already has different content", 409)
+            path.rename(destination)
+            fsync_directory(self.root)
+            fsync_directory(destination.parent)
+            return {"ok": True, "discarded_unsaved": True}
+
+    def study_source_journal(self):
+        from dlms.services import study_edit_recovery
+        root = Path(self.app._quiz_publication_staging_root())
+        return study_edit_recovery.pending(root) or study_edit_recovery.scratch_pending(root)
+
     def _source_journals(self):
         root = Path(self.app._quiz_publication_staging_root())
         if root.is_symlink() or (root.exists() and not root.is_dir()):
             return True
-        return bool(list(root.glob("publication_*.json*"))) if root.exists() else False
+        return self.study_source_journal() or (bool(list(root.glob("publication_*.json*"))) if root.exists() else False)
 
     def status(self, envelope):
         kind, payload, identifier = self._parts(envelope)
         conn = self.app.get_db()
         try:
+            if kind == "study_question_edit":
+                from .study_edit_status import study_edit_status
+                # Native status is also bound to the exact retained transport
+                # payload, not merely the immutable server correction hash.
+                if self._rejected_edit(envelope, identifier):
+                    return {"state": "rejected", "request_id": identifier}
+                path = self._path(kind, identifier)
+                assert_safe_leaf(path)
+                if path.exists() and self._read(path) != self._record(kind, payload, identifier, envelope["context"]):
+                    raise RecoveryFailure("Request identity already has different content", 409)
+                if len(canonical(self._record(kind, payload, identifier, envelope["context"])).encode()) > MAX_BODY:
+                    raise RecoveryFailure("This correction exceeds the Local recovery limit; no edit was retained", 413)
+                return study_edit_status(self.app, conn, payload, publication_pending=self._source_journals)
             if kind == "study_mistakes":
                 from dlms.services import study_mistakes as mistakes
                 expected = mistakes.digest(payload)
@@ -190,6 +268,9 @@ class PendingRequests:
             else:
                 if self.count() >= MAX_RECORDS:
                     raise RecoveryFailure("Desktop request recovery storage is full", 507)
+                if kind == "study_question_edit":
+                    if self.count() or self.status(envelope)["state"] != "absent":
+                        raise RecoveryFailure("Study correction is not a verified new request; no edit was retained", 409)
                 atomic_json(path, record)
             return KINDS[kind], record
 
@@ -199,6 +280,8 @@ class PendingRequests:
             path = self._path(kind, identifier)
             assert_safe_leaf(path)
             if not path.exists():
+                if kind == "study_question_edit" and self.status(envelope)["state"] != "committed":
+                    raise RecoveryFailure("Study correction result is not verified", 409)
                 return {"ok": True, "already_cleared": True}
             record = self._read(path)
             if record["payload"] != payload or record["context"] != envelope["context"]:

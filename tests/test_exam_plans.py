@@ -76,6 +76,129 @@ class ExamPlanTests(unittest.TestCase):
                     self.assertEqual('exam_plan' in dashboard, config['visible'])
                     self.assertEqual(list(conn.iterdump()), before)
 
+    def test_dashboard_reconciles_once_and_keeps_active_plan_fresh(self):
+        """Actual API parity through ordered Study, stale Exam and reset."""
+        from dlms.services import learning, study_sessions as study
+
+        pid = self.create(visible=True, weekdays=list(range(7)))
+        now = datetime(2026, 10, 16, 18, tzinfo=timezone.utc)
+        dashboard = dlms._daily_review_plan
+
+        def read_dashboard():
+            # Compare to the original independent-provider composition and
+            # the standalone plan; do not compare two copies of the new path.
+            with closing(dlms.get_db()) as conn:
+                cur = conn.cursor()
+                registry = dlms.load_registry()
+                ordinary = learning._daily_review_plan(
+                    cur, registry=registry, installed_content_packs=dlms.content_pack_summary(),
+                    now=now, review_schedule_payload=dlms._review_schedule_payload,
+                    learning_intelligence_payload=dlms._learning_intelligence_payload,
+                    adaptive_study_candidates=dlms._adaptive_study_candidates,
+                    scope=dlms._current_learning_scope(cur, registry=registry))
+                expected_plan = plans.summary(cur, plans.get(cur, pid),
+                                              **dlms._exam_plan_options(cur), now=now)
+                before = list(conn.iterdump())
+            with mock.patch.object(dlms, '_daily_review_plan', lambda cur: dashboard(cur, now=now)), \
+                    mock.patch.object(learning, '_deduplicated_learning_answer_events',
+                                      wraps=learning._deduplicated_learning_answer_events) as observed:
+                response = self.client.get('/api/daily-review-plan')
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertEqual(observed.call_count, 2)  # Dashboard + independent Plan
+            result = response.json
+            for field in ('items', 'summary', 'model'):
+                self.assertEqual(result[field], dlms.app.json.loads(dlms.app.json.dumps(ordinary[field])))
+            for field in ('stats', 'fingerprint', 'generation', 'breakdown', 'work_state', 'changes'):
+                self.assertEqual(result['exam_plan'][field],
+                                 dlms.app.json.loads(dlms.app.json.dumps(expected_plan[field])))
+            self.assertEqual(result['exam_plan']['selected_count'], len(expected_plan['selected']))
+            with closing(dlms.get_db()) as conn:
+                self.assertEqual(before, list(conn.iterdump()))
+            return result
+
+        # The first saved response arrives out of order. It is not evidence
+        # until the missing sequence arrives, even after a resumed request.
+        self.assertEqual(self.save(self.payload(2)).status_code, 200)
+        partial = read_dashboard()
+        self.assertEqual(self.client.get(f'/api/study/quiz/{self.quiz_id}').status_code, 200)
+        self.assertEqual(self.save(self.payload(1, correct=False)).status_code, 200)
+        self.assertEqual(self.finish(2).status_code, 200)
+        complete = read_dashboard()
+        self.assertNotEqual(partial['exam_plan']['stats'], complete['exam_plan']['stats'])
+
+        with closing(dlms.get_db()) as conn, conn:
+            cur = conn.cursor()
+            qid = cur.execute('SELECT id FROM questions WHERE quiz_id=? ORDER BY id', (self.quiz_id,)).fetchone()[0]
+            dlms._record_learning_event(cur, event_type='study_answer', quiz_id=self.quiz_id,
+                                        question_id=qid, session_id='legacy', mode='Study', was_correct=False)
+            dlms._record_learning_event(cur, event_type='exam_answer', quiz_id=self.quiz_id,
+                                        question_id=qid, attempt_id='perf-exam', mode='Exam', was_correct=True,
+                                        response={'question_revision': study.question_revision(cur, qid)})
+        read_dashboard()
+        config = dlms.load_portal_config()
+        with mock.patch.object(dlms, 'load_portal_config', return_value={
+                **config, 'excluded_learning_folders': ['Uncategorized']}):
+            excluded = read_dashboard()
+            self.assertEqual(excluded['exam_plan']['stats']['eligible'], 0)
+        # Removing exclusion restores original scope; it never deletes evidence.
+        read_dashboard()
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("UPDATE choices SET text=text || ' corrected' WHERE question_id=? AND label='A'", (qid,))
+            self.assertFalse(any(e['event_type']=='exam_answer' for e in
+                                 learning._deduplicated_learning_answer_events(conn.cursor())))
+        read_dashboard()
+        # A request-local snapshot must not revive any discarded evidence.
+        restore.reset_learning_intelligence_core(dlms.DB_PATH)
+        with closing(dlms.get_db()) as conn:
+            self.assertEqual(learning._deduplicated_learning_answer_events(conn.cursor()), [])
+            self.assertGreater(conn.execute('SELECT COUNT(*) FROM study_responses').fetchone()[0], 0)
+        read_dashboard()
+        config = dlms.load_portal_config()
+        with mock.patch.object(dlms, 'load_portal_config', return_value={
+                **config, 'excluded_learning_folders': ['Uncategorized']}):
+            excluded = read_dashboard()
+            self.assertEqual(excluded['exam_plan']['stats']['eligible'], 0)
+
+    def test_dashboard_snapshot_does_not_cross_requests_or_plan_reads(self):
+        """A reset between the two reads never reuses pre-reset Plan evidence."""
+        from dlms.services import learning
+
+        self.assertEqual(self.save(self.payload(1, correct=False)).status_code, 200)
+        self.assertEqual(self.finish(1).status_code, 200)
+        reconcile = learning._deduplicated_learning_answer_events
+        with mock.patch.object(learning, '_deduplicated_learning_answer_events',
+                               wraps=reconcile) as observed:
+            without_plan = self.client.get('/api/daily-review-plan')
+            self.assertEqual(observed.call_count, 1)
+            self.assertNotIn('exam_plan', without_plan.json)
+        self.create(visible=True, weekdays=list(range(7)))
+        counts = []
+
+        def reset_between_reads(cur):
+            events = reconcile(cur)
+            counts.append(len(events))
+            if len(counts) == 1:
+                # Separate connection commits after the first read. The
+                # advisory Dashboard snapshot stays local to that request;
+                # the Plan and next request must see the new evidence.
+                restore.reset_learning_intelligence_core(dlms.DB_PATH)
+            return events
+
+        with mock.patch.object(learning, '_deduplicated_learning_answer_events',
+                               side_effect=reset_between_reads):
+            result = self.client.get('/api/daily-review-plan')
+        self.assertEqual(result.status_code, 200, result.json)
+        self.assertEqual(counts, [1, 0])
+        with mock.patch.object(learning, '_deduplicated_learning_answer_events',
+                               wraps=reconcile) as observed:
+            fresh = self.client.get('/api/daily-review-plan')
+            self.assertEqual(observed.call_count, 2)
+        self.assertEqual(fresh.status_code, 200)
+        with closing(dlms.get_db()) as conn:
+            self.assertEqual(reconcile(conn.cursor()), [])
+            self.assertGreater(conn.execute('SELECT COUNT(*) FROM study_responses').fetchone()[0], 0)
+        self.assertEqual(result.json['exam_plan']['stats'], fresh.json['exam_plan']['stats'])
+
     def test_calendar_dst_travel_and_zero_capacity(self):
         config = self.config()
         now = datetime(2026, 10, 16, 18, tzinfo=timezone.utc)

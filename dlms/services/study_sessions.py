@@ -236,6 +236,22 @@ def inline_question_edit_allowed():
     return not os.environ.get("DLMS_DESKTOP_PROFILE")
 
 
+# Only the protected native backend sets this process capability. Ordinary
+# Local route calls cannot opt into managed editing with request fields.
+_desktop_local_edit_enabled = False
+
+
+def enable_desktop_local_edit_recovery():
+    global _desktop_local_edit_enabled
+    if not os.environ.get("DLMS_DESKTOP_PROFILE"):
+        raise RuntimeError("Local Study editing requires a protected Desktop profile")
+    _desktop_local_edit_enabled = True
+
+
+def study_edit_continuation_allowed():
+    return inline_question_edit_allowed() or _desktop_local_edit_enabled
+
+
 def continuation_descriptor(row):
     """Separate live edit fencing from the original, immutable evidence identity."""
     manifest = json.loads(row["manifest_json"])
@@ -260,7 +276,7 @@ def public_session(cur, row):
         result["edited_question_snapshots"] = snapshots
         result["edited_study_carrier_fingerprint"] = private_manifest[0]["study_continuation"]["carrier_fingerprint"]
     editable_positions = [i for i,item in enumerate(private_manifest) if item.get("study_editable_source") and "study_edit" not in item]
-    if editable_positions and inline_question_edit_allowed():
+    if editable_positions and study_edit_continuation_allowed():
         result["editable_question_positions"] = editable_positions
     result["manifest"] = [
         {key: value for key, value in item.items()
@@ -348,11 +364,11 @@ def recovery_choice(cur, quiz_id, *, registry, data_folder, quiz_folder, artifac
               AND (SELECT count(*) FROM study_responses WHERE session_id=s.id) =
                   (SELECT coalesce(max(sequence),0) FROM study_responses WHERE session_id=s.id)
             ORDER BY s.last_activity_at DESC,s.rowid DESC LIMIT 1
-        """, (quiz_id, revision, fingerprint, inline_question_edit_allowed(), revision, fingerprint)).fetchone()
+        """, (quiz_id, revision, fingerprint, study_edit_continuation_allowed(), revision, fingerprint)).fetchone()
         if eligible is not None:
             return eligible, None, html
 
-    descriptor = (continuation_descriptor(relevant) if inline_question_edit_allowed()
+    descriptor = (continuation_descriptor(relevant) if study_edit_continuation_allowed()
                   else (relevant["assessment_revision"], relevant["fingerprint"]))
     if descriptor != (revision, fingerprint):
         return None, "older_revision", html
@@ -381,7 +397,7 @@ def claim(conn, data, *, registry, data_folder, artifact_names):
     revision = assessment_revision(cur, quiz_id)
     row = cur.execute("SELECT * FROM study_sessions WHERE id = ?", (session_id,)).fetchone()
     if row:
-        descriptor = (continuation_descriptor(row) if inline_question_edit_allowed()
+        descriptor = (continuation_descriptor(row) if study_edit_continuation_allowed()
                       else (row["assessment_revision"], row["fingerprint"]))
         if row["quiz_id"] != quiz_id or descriptor != (revision, data.get("fingerprint")):
             raise StudyConflict("This session uses an older assessment. Start a new review; its history is retained.")
@@ -419,7 +435,7 @@ def owned(cur, data):
         raise StudyConflict("Data was reset or restored. Reload; this queued save is no longer valid.")
     if row["owner"] != data.get("owner"):
         raise StudyConflict("This session was taken over by another tab. Reload and explicitly resume to take it back.")
-    current_revision = (continuation_descriptor(row)[0] if inline_question_edit_allowed()
+    current_revision = (continuation_descriptor(row)[0] if study_edit_continuation_allowed()
                         else row["assessment_revision"])
     if row["assessment_revision"] != data.get("assessmentRevision") or current_revision != assessment_revision(cur, row["quiz_id"]):
         raise StudyConflict("The questions changed. Reload and start a new review; saved history is retained.")
@@ -541,7 +557,7 @@ def regular_continuity(cur, registry, *, data_folder, quiz_folder, artifact_name
     # An active corrected review may resume its historical cards. Finished
     # history remains older than the newly corrected source.
     revision, fingerprint = ((row["assessment_revision"], row["fingerprint"])
-                             if row["completed_at"] or not inline_question_edit_allowed() else continuation_descriptor(row))
+                             if row["completed_at"] or not study_edit_continuation_allowed() else continuation_descriptor(row))
     unchanged = revision == assessment_revision(cur, row["quiz_id"])
     if available and unchanged:
         try:

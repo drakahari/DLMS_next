@@ -94,6 +94,130 @@ async function persistDesktopOrWebAction(kind, payload, webUrl, webFetch) {
         body: JSON.stringify({kind, payload, fingerprint: quizContentFingerprint})
     });
 }
+// Native Local accepts a correction into a durable request file before
+// changing its source. Web and Desktop Server still use the ordinary route.
+let desktopStudyEditContext = null;
+let desktopStudyEditBlocked = false;
+let desktopStudyEditInFlight = null;
+let desktopStudyEditSubmitted = false;
+
+async function desktopStudyEditCall(path, envelope) {
+    const response = await studyFetch("/_desktop/request/" + path, {
+        method: "POST", cache: "no-store",
+        // The normal same-origin fetch wrapper attaches the *current* CSRF
+        // token, including after studyFetch renews it for an exact retry.
+        headers: {"Content-Type": "application/json", "X-DLMS-Recovery-Client": "1"},
+        body: JSON.stringify(envelope),
+    });
+    const value = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const error = new Error(value.error || "Desktop correction could not be verified.");
+        error.status = response.status;
+        throw error;
+    }
+    return value;
+}
+
+function localStudyEditEnvelope(kind, payload) {
+    return {kind, payload, context: desktopStudyEditContext};
+}
+
+async function settleDesktopStudyEdit(envelope, alreadyRetained = false) {
+    // The native record has a 128 KiB bound; reserve room for its envelope
+    // and hashes. Match the conservative ASCII JSON encoding used on disk.
+    if (!alreadyRetained && JSON.stringify(envelope).replace(/[^\x00-\x7f]/g, "XXXXXX").length > 120 * 1024) {
+        const error = new Error("This correction is too large for Local recovery (120 KiB). Shorten it or edit in the Quiz Library.");
+        error.status = 413;
+        throw error;
+    }
+    let status = await desktopStudyEditCall("status", envelope);
+    if (status.state === "absent") {
+        // A reply can be lost after the native journal fsync. From now on
+        // preserve the exact payload and never offer a new edit ID or Cancel.
+        desktopStudyEditSubmitted = true;
+        await desktopStudyEditCall("action", envelope);
+        status = await desktopStudyEditCall("status", envelope);
+    }
+    if (status.state !== "committed" || status.result?.saved !== true ||
+            status.result?.position !== envelope.payload.position ||
+            status.assessment_revision !== envelope.payload.assessmentRevision) {
+        const error = new Error("Original correction is " + (status.state || "unverified") + "; keep its recovery evidence.");
+        // Before any action was sent, nothing was retained by this dialog.
+        // Let the user correct or cancel the proposal rather than trapping it.
+        if (!desktopStudyEditSubmitted && !alreadyRetained) error.status = 409;
+        throw error;
+    }
+    desktopStudyEditSubmitted = true;
+    await desktopStudyEditCall("ack", envelope);
+    desktopStudyEditSubmitted = false;
+    // A committed receipt is readable after takeover, but it does not give
+    // the previous owner permission to resume or write another answer.
+    return {...status.result, owner_current: status.owner_current, review_completed: status.review_completed};
+}
+
+async function initializeDesktopStudyEditRecovery() {
+    const response = await fetch("/_desktop/request/context", {
+        headers: {"X-DLMS-Recovery-Client": "1"}, cache: "no-store"
+    });
+    if (response.status === 404) return true; // browser / Desktop Server
+    if (!response.ok) throw new Error("Desktop recovery could not be checked. Reopen before studying.");
+    const capability = await response.json();
+    if (capability.study_question_edit !== true) return true; // older protected native backend
+    desktopStudyEditContext = capability.context;
+    const listed = await fetch("/_desktop/request/list", {
+        headers: {"X-DLMS-Recovery-Client": "1"}, cache: "no-store"
+    });
+    if (!listed.ok) throw new Error("Desktop correction records could not be checked. Reopen before studying.");
+    const records = (await listed.json()).records.filter(record => record.kind === "study_question_edit");
+    if (!records.length) return true;
+    desktopStudyEditBlocked = true;
+    setQuizModeButtonsEnabled(false);
+    const panel = document.createElement("section");
+    panel.id = "desktopStudyEditRecovery";
+    panel.className = "study-learning-save-status";
+    const message = document.createElement("p");
+    message.setAttribute("role", "status");
+    message.textContent = "An earlier Local Study correction needs confirmation before starting or resuming a review. Its original request is retained.";
+    panel.append(message);
+    if (records.length === 1) {
+        const envelope = {kind: records[0].kind, payload: records[0].payload, context: records[0].context};
+        const retry = document.createElement("button");
+        retry.type = "button"; retry.textContent = "Check and retry saved correction";
+        retry.addEventListener("click", async () => {
+            retry.disabled = discard.disabled = true;
+            try {
+                desktopStudyEditInFlight = settleDesktopStudyEdit(envelope, true);
+                await desktopStudyEditInFlight;
+                location.reload();
+            } catch (error) {
+                message.textContent = error.message + " No recovery evidence was discarded.";
+            } finally {
+                desktopStudyEditInFlight = null;
+                retry.disabled = discard.disabled = false;
+            }
+        });
+        const discard = document.createElement("button");
+        discard.type = "button"; discard.textContent = "Discard only if correction was not saved";
+        discard.addEventListener("click", async () => {
+            retry.disabled = discard.disabled = true;
+            try {
+                await desktopStudyEditCall("discard-study-edit", envelope);
+                location.reload();
+            } catch (error) {
+                message.textContent = error.message + " No recovery evidence was discarded.";
+            } finally {
+                retry.disabled = discard.disabled = false;
+            }
+        });
+        // Both controls resolve the same exact record, never in parallel.
+        panel.append(retry, discard);
+    } else {
+        message.textContent = "Multiple Local correction records need inspection. Reopen the profile or inspect recovery evidence; no request was replayed.";
+    }
+    document.getElementById("modeSelect")?.append(panel);
+    return false;
+}
+
 function choiceIndexesForLabels(question, labels) {
     return labels.map(label => question.choices.findIndex(choice => choice.label === label)).sort((a,b) => a-b);
 }
@@ -680,6 +804,7 @@ async function loadQuiz() {
     let freshStartVerified = false;
     setQuizModeButtonsEnabled(false);
     try {
+        if (!(await initializeDesktopStudyEditRecovery())) return;
         const file = (typeof QUIZ_FILE !== "undefined") ? QUIZ_FILE : "quiz.json";
         console.log("Loading quiz:", file);
         const res = await fetch(file, {cache: "no-store"});
@@ -1015,7 +1140,9 @@ async function openStudyQuestionEditor() {
         carrierFingerprint: quizContentFingerprint};
     try {
         await durableStudyPositionSave;
-        const {question} = await studyRequest("/api/study/question-edit", identity);
+        const {question} = desktopStudyEditContext
+            ? await desktopStudyEditCall("study-edit-open", localStudyEditEnvelope("study_question_edit_open", identity))
+            : await studyRequest("/api/study/question-edit", identity);
         if (examMode || index !== position || learningSessionId !== identity.sessionId
                 || studyLearningEventSaves.size || studyLearningEventSequence !== identity.sequence) return;
         const dialog = document.createElement("dialog");
@@ -1026,7 +1153,8 @@ async function openStudyQuestionEditor() {
         dialog.setAttribute("aria-labelledby", heading.id);
         const form = document.createElement("form");
         const intro = document.createElement("p");
-        intro.textContent = "The source quiz updates immediately. This answered card keeps its original wording and grade.";
+        intro.textContent = "The source quiz updates immediately. This answered card keeps its original wording and grade."
+            + (desktopStudyEditContext ? " Local corrections use a protected recovery record (120 KiB limit)." : "");
         form.append(heading, intro);
         function input(labelText, value, limit, required) {
             const label = document.createElement("label");
@@ -1061,13 +1189,33 @@ async function openStudyQuestionEditor() {
         const save = document.createElement("button");
         save.type = "submit";
         save.textContent = "Save & keep studying";
-        form.append(error, cancel, save);
+        const discard = document.createElement("button");
+        discard.type = "button";
+        discard.textContent = "Discard only if correction was not saved";
+        discard.hidden = true;
+        form.append(error, cancel, save, discard);
         dialog.append(form);
         document.body.append(dialog);
         let payload = null;
         let saving = false;
         const fields = [prompt, explanation, ...rows.flatMap(row => [row.text, row.check])];
         cancel.addEventListener("click", () => { if (!saving && !payload) dialog.close(); });
+        discard.addEventListener("click", async () => {
+            if (!desktopStudyEditContext || !payload || saving) return;
+            saving = true;
+            discard.disabled = save.disabled = true;
+            try {
+                await desktopStudyEditCall("discard-study-edit", localStudyEditEnvelope("study_question_edit", payload));
+                desktopStudyEditSubmitted = false;
+                payload = null;
+                dialog.close();
+            } catch (problem) {
+                error.textContent = problem.message;
+            } finally {
+                saving = false;
+                discard.disabled = save.disabled = false;
+            }
+        });
         dialog.addEventListener("cancel", event => { if (saving || payload) event.preventDefault(); });
         dialog.addEventListener("close", () => {
             dialog.remove();
@@ -1085,6 +1233,10 @@ async function openStudyQuestionEditor() {
                 error.textContent = "The current Study answer or position changed. Cancel and reopen the editor.";
                 return;
             }
+            if (!payload && desktopStudyEditContext && !rows.some(row => row.check.checked)) {
+                error.textContent = "Select at least one existing correct answer.";
+                return;
+            }
             if (!payload) {
                 payload = {...identity, editId: createLearningSessionId(), questionUid: question.uid,
                     expectedRevision: question.revision, correction: {
@@ -1095,12 +1247,21 @@ async function openStudyQuestionEditor() {
                 }};
             }
             saving = true;
-            cancel.disabled = save.disabled = true;
+            cancel.disabled = save.disabled = discard.disabled = true;
             fields.forEach(field => field.disabled = true);
             error.textContent = "";
             try {
-                const res = await studyRequest("/api/study/question-edit", payload);
+                let res;
+                if (desktopStudyEditContext) {
+                    desktopStudyEditInFlight = settleDesktopStudyEdit(localStudyEditEnvelope("study_question_edit", payload));
+                    res = await desktopStudyEditInFlight;
+                } else res = await studyRequest("/api/study/question-edit", payload);
                 if (!res.saved || res.position !== position) throw new Error("Correction acknowledgement was not verified.");
+                if (desktopStudyEditContext && (!res.owner_current || res.review_completed)) {
+                    desktopStudyEditBlocked = true;
+                    location.reload(); // resume explicitly under current ownership
+                    return;
+                }
                 durableStudySession.edited_question_snapshots ||= {};
                 // The currently rendered question is still the exact old card.
                 durableStudySession.edited_question_snapshots[String(position)] = {...quiz[position]};
@@ -1110,7 +1271,8 @@ async function openStudyQuestionEditor() {
                 renderQuestion();
                 checkpointQuizRecovery();
             } catch (problem) {
-                if (problem.status === 400 || problem.status === 409) {
+                if ((!desktopStudyEditContext || !desktopStudyEditSubmitted)
+                        && [400, 409, 413].includes(problem.status)) {
                     payload = null;
                     fields.forEach(field => field.disabled = false);
                     cancel.disabled = false;
@@ -1120,10 +1282,12 @@ async function openStudyQuestionEditor() {
                     // available for retry. It must not mint another correction.
                     error.textContent = "Save not confirmed. Select Retry to check this same correction.";
                     save.textContent = "Retry save";
+                    discard.hidden = !desktopStudyEditContext || !desktopStudyEditSubmitted;
                 }
             } finally {
+                desktopStudyEditInFlight = null;
                 saving = false;
-                save.disabled = false;
+                save.disabled = discard.disabled = false;
             }
         });
         dialog.showModal();
@@ -2457,6 +2621,7 @@ async function restoreQuizRecoveryState(record) {
    START QUIZ (Study or Exam)
 ===================================================== */
 async function startQuiz(isExam) {
+    if (desktopStudyEditBlocked || desktopStudyEditSubmitted) return;
     missedPracticeCredentials = null;
     if (studyQuestionEditedOnPage) {
         showQuizRecoveryNotice("Reload the quiz to start another Study or Exam with the corrected questions.");
@@ -2744,6 +2909,7 @@ async function dlmsDesktopBeforeClose() {
     stopExamTimer();
     const inFlight = [...studyLearningEventSaves.values()].map(record => record.savePromise).filter(Boolean);
     if (examAttemptSettlePromise) inFlight.push(examAttemptSettlePromise);
+    if (desktopStudyEditInFlight) inFlight.push(desktopStudyEditInFlight);
     await Promise.allSettled(inFlight);
     checkpointQuizRecovery();
     return {settled: true, pendingStudy: studyLearningEventSaves.size, pendingExam: !!pendingExamAttempt};
