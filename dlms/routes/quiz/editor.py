@@ -498,40 +498,35 @@ def save_edited_quiz(dependencies, quiz_id):
     return redirect(f"/edit_quiz/{quiz_id}")
 
 def delete_question_from_quiz(dependencies, quiz_id, question_id):
-    get_db = dependencies.get_db
-    _finish_quiz_mutation = dependencies.finish_quiz_mutation
-
-    conn = get_db()
-    conn.execute("PRAGMA foreign_keys = ON")
-    cur = conn.cursor()
-
-    # Delete the question
-    cur.execute(
-        "DELETE FROM questions WHERE id = ? AND quiz_id = ?",
-        (question_id, quiz_id)
-    )
-
-    # 🔑 Resequence question numbers
-    questions = cur.execute(
-        "SELECT id FROM questions WHERE quiz_id = ? ORDER BY question_number, id",
-        (quiz_id,)
-    ).fetchall()
-
-    for idx, q in enumerate(questions, start=1):
-        cur.execute(
-            "UPDATE questions SET question_number = ? WHERE id = ?",
-            (idx, q["id"])
-        )
-
+    conn = dependencies.get_db()
     try:
-        _finish_quiz_mutation(conn, quiz_id)
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.cursor()
+        # The history check and delete share one write transaction. A
+        # concurrent saved answer cannot create a gap between them.
+        if not cur.execute("SELECT 1 FROM questions WHERE id=? AND quiz_id=?", (question_id, quiz_id)).fetchone():
+            flash("The selected question does not belong to this quiz.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        if cur.execute("SELECT 1 FROM study_responses WHERE question_id=? LIMIT 1", (question_id,)).fetchone():
+            flash("This question has saved Study history. Edit its wording or answers instead; deleting it would remove saved review evidence.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        if cur.execute("SELECT count(*) FROM questions WHERE quiz_id=?", (quiz_id,)).fetchone()[0] <= 1:
+            flash("A playable quiz needs at least one question. Delete the entire quiz if it is no longer needed.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        cur.execute("DELETE FROM questions WHERE id=? AND quiz_id=?", (question_id, quiz_id))
+        questions = cur.execute("SELECT id FROM questions WHERE quiz_id=? ORDER BY question_number,id", (quiz_id,)).fetchall()
+        for idx, question in enumerate(questions, start=1):
+            cur.execute("UPDATE questions SET question_number=? WHERE id=?", (idx, question["id"]))
+        dependencies.finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
+        conn.rollback()
         print(f"[EDIT ERROR] Could not delete question atomically: {exc}")
         flash(_mutation_failure(exc, "The question could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
-
     return redirect(f"/edit_quiz/{quiz_id}")
+
 
 def _add_available_choices(cur, question_id, count):
     # Both editor entry points share the same finite A–Z allocation.
@@ -584,67 +579,34 @@ def add_choices_to_question(dependencies, quiz_id, question_id):
     return redirect(f"/edit_quiz/{quiz_id}")
 
 def delete_choice_from_question(dependencies, quiz_id, choice_id):
-    get_db = dependencies.get_db
-    _finish_quiz_mutation = dependencies.finish_quiz_mutation
-    _quiz_owns_choice = dependencies.quiz_owns_choice
-
-    conn = get_db()
-    cur = conn.cursor()
-
-    if not _quiz_owns_choice(cur, quiz_id, choice_id):
-        conn.close()
-        flash("The selected answer choice does not belong to this quiz.", "error")
-        return redirect(f"/edit_quiz/{quiz_id}")
-
-    # Find the question this choice belongs to
-    row = cur.execute(
-        """
-        SELECT question_id
-        FROM choices
-        WHERE id = ?
-        """,
-        (choice_id,)
-    ).fetchone()
-
-    if not row:
-        conn.close()
-        return redirect(f"/edit_quiz/{quiz_id}")
-
-    question_id = row[0]
-
-    # Do not allow deleting the last remaining choice
-    choice_count = cur.execute(
-        """
-        SELECT COUNT(*)
-        FROM choices
-        WHERE question_id = ?
-        """,
-        (question_id,)
-    ).fetchone()[0]
-
-    if choice_count <= 1:
-        conn.close()
-        flash("A question must have at least one answer choice.", "error")
-        return redirect(f"/edit_quiz/{quiz_id}")
-
-    # Delete the selected choice
-    cur.execute(
-        """
-        DELETE FROM choices
-        WHERE id = ?
-        """,
-        (choice_id,)
-    )
-
+    conn = dependencies.get_db()
     try:
-        _finish_quiz_mutation(conn, quiz_id)
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.cursor()
+        if not dependencies.quiz_owns_choice(cur, quiz_id, choice_id):
+            flash("The selected answer choice does not belong to this quiz.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        row = cur.execute("SELECT question_id,is_correct FROM choices WHERE id=?", (choice_id,)).fetchone()
+        question_id = row["question_id"]
+        if cur.execute("SELECT count(*) FROM choices WHERE question_id=?", (question_id,)).fetchone()[0] <= 1:
+            flash("A question must have at least one answer choice.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        # First save a different correct option if the current sole correct
+        # option must be removed. The check and deletion share the write lock.
+        if row["is_correct"] and cur.execute(
+            "SELECT count(*) FROM choices WHERE question_id=? AND is_correct=1", (question_id,)).fetchone()[0] <= 1:
+            flash("Select and save another correct answer before deleting this choice.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        cur.execute("DELETE FROM choices WHERE id=?", (choice_id,))
+        dependencies.finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
+        conn.rollback()
         print(f"[EDIT ERROR] Could not delete choice atomically: {exc}")
         flash(_mutation_failure(exc, "The choice could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
-
     return redirect(f"/edit_quiz/{quiz_id}")
+
 
 def delete_match_pair_from_question(dependencies, quiz_id, pair_id):
     get_db = dependencies.get_db

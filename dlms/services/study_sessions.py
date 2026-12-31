@@ -62,6 +62,60 @@ def question_revision(cur, question_id, *, ignore_copy_provenance=False):
     return hashlib.sha256(encode(content).encode()).hexdigest()
 
 
+def verified_copy_revision(cur, question_id, source_id, *, cache=None, allow_media=False):
+    """Return the normalized revision only for a unique explicit original/copy pair.
+
+    Provenance fields are not grading or displayed media. All other question
+    content, answer choices, matching pairs and media metadata remain exact.
+    """
+    key = (question_id, source_id, allow_media)
+    if cache is not None and key in cache:
+        return cache[key]
+    result = None
+    if type(question_id) is int and type(source_id) is int and question_id != source_id:
+        def row(qid):
+            return cur.execute("""SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title
+                FROM questions q JOIN quizzes z ON z.id=q.quiz_id WHERE q.id=?""", (qid,)).fetchone()
+        copied, source = row(question_id), row(source_id)
+        if (copied and source and copied["is_generated_copy"] and not is_generated_question(source)
+                and valid_question_uid(source["question_uid"])
+                and copied["source_question_uid"] == copied["canonical_question_uid"] == source["question_uid"] == source["canonical_question_uid"]
+                and valid_question_uid(copied["question_uid"])
+                and copied["question_uid"] != source["question_uid"]
+                and not source["source_question_uid"]
+                and cur.execute("SELECT count(*) FROM questions WHERE question_uid=?", (source["question_uid"],)).fetchone()[0] == 1
+                and cur.execute("SELECT count(*) FROM questions WHERE question_uid=?", (copied["question_uid"],)).fetchone()[0] == 1):
+            def text_only(item):
+                try:
+                    media = json.loads(item["media_json"] or "{}")
+                    return (isinstance(media, dict) and not set(media) - {"source_number", "composition_sources"}
+                            and not str(item["question_text"]).endswith("[Image hotspot]"))
+                except (ValueError, TypeError):
+                    return False
+            if allow_media or (text_only(copied) and text_only(source)):
+                copy_revision = question_revision(cur, question_id, ignore_copy_provenance=True)
+                source_revision = question_revision(cur, source_id, ignore_copy_provenance=True)
+                if copy_revision is not None and copy_revision == source_revision:
+                    result = copy_revision
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+def verified_recorded_source_revision(cur, question_id, source_id, recorded, *, cache=None):
+    # Existing fallback receipts recorded the copy's raw revision. Accept
+    # those only when the current copy still has that exact revision and the
+    # normalized copy/source proof independently agrees. Never infer by text.
+    normalized = verified_copy_revision(cur, question_id, source_id, cache=cache)
+    if normalized is not None:
+        return recorded in (normalized, question_revision(cur, question_id))
+    # Media-backed facts lack an asset-byte snapshot. Preserve the prior strict
+    # raw source/copy fallback, never broaden it just because paths match.
+    return (verified_copy_revision(cur, question_id, source_id, cache=cache, allow_media=True) is not None
+            and recorded is not None
+            and recorded == question_revision(cur, question_id) == question_revision(cur, source_id))
+
+
 def _study_question_evidence(cur, question_id, *, runtime=None):
     """Snapshot supported grading content without changing the resume contract."""
     row = cur.execute("""SELECT q.quiz_id,q.question_uid,q.canonical_question_uid,q.source_question_uid,
@@ -189,6 +243,9 @@ def manifest(cur, quiz_id, questions, variants):
             source = cur.execute("SELECT id FROM questions WHERE question_uid = ? AND is_generated_copy = 0", (row["source_question_uid"],)).fetchone()
             if source:
                 item["source_id"] = source["id"]
+                # Preserve the exact legacy receipt shape. Fallback verification
+                # can additionally prove provenance-only differences without
+                # rewriting historical response payloads.
                 item["source_revision"] = question_revision(cur, row["id"])
         question = questions[index]
         if (editable_quiz and question.get("type", "choice") == "choice"

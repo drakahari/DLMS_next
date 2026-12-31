@@ -6763,7 +6763,8 @@ app.register_blueprint(create_certification_blueprint(CertificationDependencies(
 
 from dlms.routes.review_marks import ReviewMarkDependencies, create_review_mark_blueprint
 app.register_blueprint(create_review_mark_blueprint(ReviewMarkDependencies(
-    get_db=lambda: get_db(), options=_exam_plan_options,
+    # Give only mark auto-repair the authoritative profile boundary.
+    get_db=lambda: get_db(), options=lambda cur: {**_exam_plan_options(cur), "data_root": APP_DATA_DIR},
     publish=lambda *args, **kwargs: _publish_quiz(*args, **kwargs), registry_lock=registry_lock,
     export=lambda *args: export_quiz_to_apkg(*args), send_package=lambda *args: _send_temp_anki_package(*args),
 )))

@@ -2485,7 +2485,8 @@ async function finishGeneratedPracticeReview() {
         await durableStudyReady;
         const completion = await studyRequest("/api/study/finish", {...studyCredentials(), sequence: studyLearningEventSequence});
         durableStudySession = completion.session;
-        if (generatedPracticeStatus?.is_transient === true) await requestGeneratedPracticeCompletion("Study", sessionId);
+        // If the status read failed, let the server verify whether this is generated practice.
+        if (generatedPracticeStatus?.is_transient !== false) await requestGeneratedPracticeCompletion("Study", sessionId);
         if (
             revision !== studyCompletionRevision
             || studyLearningEventSaves.size !== 0

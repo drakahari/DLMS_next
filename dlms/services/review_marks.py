@@ -55,7 +55,9 @@ def source(cur, row, *, allow_origin=False):
     if not rows and valid_question_uid(row['canonical_question_uid']):
         rows = cur.execute('''SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title FROM questions q
             JOIN quizzes z ON z.id=q.quiz_id WHERE q.question_uid=? AND q.is_generated_copy=0''',(row['canonical_question_uid'],)).fetchall()
-    if len(rows) != 1 or study.question_revision(cur, rows[0]['id']) != study.question_revision(cur,row['id']):
+    if len(rows) != 1 or not (
+            study.question_revision(cur, rows[0]['id']) == study.question_revision(cur,row['id'])
+            or study.verified_copy_revision(cur, row['id'], rows[0]['id']) is not None):
         if allow_origin:
             return row
         raise Conflict('This generated question no longer matches a verified source. Open the current source to mark it; this copy was not substituted.')
@@ -187,9 +189,25 @@ def mark(conn, data, opts):
         for row in selection:
             uid=row['question_uid']
             if not valid_question_uid(uid):
-                uid=uuid.uuid4().hex
-                # Identity only; do not rewrite legacy canonical learning evidence.
-                cur.execute('UPDATE questions SET question_uid=? WHERE id=?',(uid,row['id']))
+                # For the exact ordinary source that qualifies for the legacy
+                # repair, assign both identifiers together. Never promote an
+                # ambiguous partial or generated identity merely by marking.
+                from .legacy_identity_repair import plan_repair, apply_plan, RepairPlan
+                plan = None
+                if row['question_uid'] is None and row['canonical_question_uid'] is None and not is_generated_question(row):
+                    plan = plan_repair(conn, registry=opts['registry'], quiz_folder=opts['quiz_folder'],
+                        data_folder=opts['data_folder'], data_root=opts['data_root'],
+                        profile_key='review-mark', generation=study.generation(cur),
+                        only_quiz_id=row['quiz_id'])
+                pair = (row['quiz_id'], row['id'])
+                if plan is not None and pair in plan.rows:
+                    apply_plan(conn, RepairPlan([pair], {}, plan.digest))
+                    uid = cur.execute('SELECT question_uid FROM questions WHERE id=?',(row['id'],)).fetchone()[0]
+                else:
+                    uid=uuid.uuid4().hex
+                    # Keep the prior direct mark behavior for unsupported or
+                    # unverified sources; never invent a canonical identity.
+                    cur.execute('UPDATE questions SET question_uid=? WHERE id=?',(uid,row['id']))
             mark_revision=revision(cur,row)
             cur.execute('''INSERT INTO review_marks(id,question_uid,question_revision,quiz_id,question_number,title,question_text,created_at,marked)
                 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(question_uid,question_revision) DO UPDATE SET marked=excluded.marked''',
@@ -199,6 +217,14 @@ def mark(conn, data, opts):
             cur.execute('UPDATE review_marks SET marked=0 WHERE id=?',(mid,))
     cur.execute('UPDATE review_mark_state SET revision=revision+1 WHERE id=1')
     return acknowledge(conn,data,dict(ok=True,**state(cur)))
+
+
+def _has_media(metadata):
+    try:
+        value = json.loads(metadata or '{}')
+        return not isinstance(value, dict) or bool(set(value) - {'source_number', 'composition_sources'})
+    except (TypeError, ValueError):
+        return True
 
 
 def catalog(cur, opts, quiz_id=None):
@@ -257,13 +283,13 @@ def catalog(cur, opts, quiz_id=None):
             kind=row['question_type'] or 'choice'
             if is_generated_question(row):
                 m['practice_reason']='This marked copy has no verified matching source revision. Its mark is retained for direct quiz review; it cannot provide source-focused practice.'
-            elif row.get('_direct_only') or kind not in {'choice','matching'} or json.loads(row['media_json'] or '{}'):
+            elif row.get('_direct_only') or kind not in {'choice','matching'} or _has_media(row['media_json']):
                 m['practice_reason']='Marked practice currently supports text choice and matching questions. Use the source quiz for image or hotspot review; this mark is retained.'
             elif not opts['media_available'](row['media_json']):
                 m['practice_reason']='Required images or content pack are unavailable.'
             elif scope and not scope.allows_source(row):
                 m['practice_reason']='Excluded by Learning Scope. The mark and direct source access are retained.'
-            if row.get('_direct_only') or kind!='choice' or json.loads(row['media_json'] or '{}'):
+            if row.get('_direct_only') or kind!='choice' or _has_media(row['media_json']):
                 m['anki_reason']='Anki export supports text choice questions only; matching and image cards are not converted.'
         result.append(m)
     return result

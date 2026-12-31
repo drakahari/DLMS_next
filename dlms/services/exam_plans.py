@@ -311,7 +311,7 @@ def coverage(cur, members, revisions, now):
     """One factual scan; revisions cached by quiz. Facts never become learning events."""
     history, reviewed, before, full, focused, partial, assisted = set(), set(), set(), set(), set(), set(), set()
     first_mistake, corrected = set(), set()
-    quiz_revisions, contiguous = {}, {}
+    quiz_revisions, contiguous, evidence_cache, source_cache = {}, {}, {}, {}
     sessions = {row['id']: row for row in cur.execute('SELECT * FROM study_sessions')}
     responses = {}
     for row in cur.execute('SELECT * FROM study_responses ORDER BY session_id,sequence'):
@@ -335,6 +335,22 @@ def coverage(cur, members, revisions, now):
         if qz not in quiz_revisions:
             quiz_revisions[qz] = study.assessment_revision(cur, qz)
         unchanged = quiz_revisions[qz] == session['assessment_revision']
+        def current(record, item):
+            ordinal = record['ordinal']
+            if (not item or type(ordinal) is not int or not 1 <= ordinal <= len(manifest)
+                    or manifest[ordinal - 1] != item or item.get('id') != record['question_id']):
+                return False
+            proof = study.study_question_evidence_matches(
+                cur, item, question_id=record['question_id'], quiz_id=qz, cache=evidence_cache)
+            if proof is not None:
+                return proof
+            # Missing per-item evidence cannot rescue an older quiz revision.
+            if not unchanged:
+                return False
+            if item.get('source_id'):
+                return study.verified_recorded_source_revision(
+                    cur, record['question_id'], item['source_id'], item.get('source_revision'), cache=source_cache)
+            return True
         latest, first, corrections, actions = {}, {}, set(), set()
         complete_ids = {record['question_id'] for record in records if record['kind'] == 'response' and record['was_correct'] is not None}
         finished = bool(session['completed_at']) and {item['id'] for item in manifest} <= complete_ids
@@ -355,7 +371,7 @@ def coverage(cur, members, revisions, now):
                     corrections.add(source)
                 history.add(source)
                 stamp = learning._parse_learning_datetime(record['saved_at'])
-                if unchanged and stamp and stamp < now and (not item.get('source_id') or item.get('source_revision') == revisions.get(source)):
+                if stamp and stamp < now and current(record, item):
                     before.add(source)
             else:
                 actions.add(source)
@@ -363,7 +379,7 @@ def coverage(cur, members, revisions, now):
             if record['was_correct'] is None:
                 continue
             item = mapping[record['question_id']]
-            if not unchanged or (item.get('source_id') and item.get('source_revision') != revisions.get(source)):
+            if not current(record, item):
                 continue
             reviewed.add(source)
             if first.get(source) == 0:
@@ -375,7 +391,7 @@ def coverage(cur, members, revisions, now):
                 before.add(source)
             if source in actions:
                 assisted.add(source)
-            if finished:
+            if finished and unchanged:
                 (full if session['purpose'] == 'regular' else focused).add((qz, session['assessment_revision']) if session['purpose'] == 'regular' else sid)
             else:
                 partial.add(sid)

@@ -15,7 +15,7 @@
         unsupported_question_type: "Unsupported question types",
         media_or_metadata: "Media or protected metadata",
         malformed_metadata: "Unreadable metadata",
-        incomplete_identity: "Incomplete or inconsistent identifiers",
+        incomplete_identity: "Incomplete or inconsistent identifiers (not verified by an exact retained mark)",
         unverified_artifact: "Playable page could not be verified",
         unverified_source: "Original question could not be verified",
     };

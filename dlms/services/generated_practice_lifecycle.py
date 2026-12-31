@@ -114,12 +114,17 @@ def _verify_study(cur, quiz_id, reference, questions, answers):
 
 
 def _verify_exam(cur, quiz_id, reference, questions):
-    attempt = cur.execute(
-        """SELECT mode, total, completed_at FROM attempts
-           WHERE id = ? AND quiz_id = ?""",
-        (reference, quiz_id),
-    ).fetchone()
-    if not attempt or attempt["mode"] != "Exam" or not attempt["completed_at"] or attempt["total"] != len(questions):
+    # The persisted public attempt identity is schema-dependent, as in
+    # server grading. Do not accept ambiguous duplicate legacy receipt IDs.
+    columns = {row[1] for row in cur.execute("PRAGMA table_info(attempts)")}
+    identity = "attempt_id" if "attempt_id" in columns else "id"
+    attempts = cur.execute(
+        f"""SELECT quiz_id, mode, total, completed_at FROM attempts
+           WHERE CAST({identity} AS TEXT) = ?""",
+        (reference,),
+    ).fetchall()
+    attempt = attempts[0] if len(attempts) == 1 else None
+    if not attempt or attempt["quiz_id"] != quiz_id or attempt["mode"] != "Exam" or not attempt["completed_at"] or attempt["total"] != len(questions):
         raise ValueError("A completed, saved Exam attempt is required.")
     responses = cur.execute(
         """SELECT question_id, was_correct FROM learning_events

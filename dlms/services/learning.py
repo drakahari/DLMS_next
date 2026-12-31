@@ -208,9 +208,10 @@ def _deduplicated_learning_answer_events(cur, *, excluded_exam_answers=None):
                 continue
             source_id = payload.get("source_id")
             if source_id:
-                if source_id not in source_revisions:
-                    source_revisions[source_id] = question_revision(cur, source_id)
-                if payload.get("source_revision") != source_revisions[source_id]:
+                from .study_sessions import verified_recorded_source_revision
+                if not verified_recorded_source_revision(
+                    cur, row["question_id"], source_id, payload.get("source_revision"), cache=source_revisions
+                ):
                     continue
         # Prior observable feedback/actions can survive an LI reset as facts,
         # but cannot restore the old answer's difficulty or count as new evidence.

@@ -84,12 +84,36 @@ def _read_artifact(folder, name, *, data_root):
     return raw
 
 
-def _classify(row, *, original):
+def _marked_partial_proof(conn, row):
+    """A unique existing UID plus an exact saved mark on this physical source.
+
+    Do not infer which process assigned the UID. No canonical/source references
+    may already exist, and a changed or relocated mark cannot supply authority.
+    """
+    uid = row["question_uid"]
+    if (not valid_question_uid(uid) or row["canonical_question_uid"] is not None
+            or row["source_question_uid"] is not None or row["is_generated_copy"] != 0
+            or conn.execute("SELECT count(*) FROM questions WHERE question_uid=?", (uid,)).fetchone()[0] != 1
+            or conn.execute("SELECT 1 FROM questions WHERE canonical_question_uid=? OR source_question_uid=?", (uid,uid)).fetchone()):
+        return None
+    from .study_sessions import question_revision
+    revision = question_revision(conn.cursor(), row["id"])
+    matches = conn.execute("""SELECT * FROM review_marks
+        WHERE question_uid=? AND question_revision=? AND quiz_id=?
+        AND question_number=? AND question_text=?""",
+        (uid,revision,row["quiz_id"],row["question_number"],row["question_text"])).fetchall()
+    return dict(matches[0]) if len(matches) == 1 else None
+
+
+def _classify(row, *, original, marked_partial=False):
     if not original or row["is_generated_copy"] != 0 or row["source_question_uid"] is not None:
         return "generated_or_linked"
     uid, canonical = row["question_uid"], row["canonical_question_uid"]
     if uid is not None or canonical is not None:
-        return "already_identified" if valid_question_uid(uid) and uid == canonical else "incomplete_identity"
+        if valid_question_uid(uid) and uid == canonical:
+            return "already_identified"
+        if not marked_partial:
+            return "incomplete_identity"
     if row["question_type"] != "choice":
         return "unsupported_question_type"
     try:
@@ -144,7 +168,7 @@ def _source_choices_agree(row, card, choices):
     return not row["correct_text"] or row["correct_text"] in selected_text
 
 
-def plan_repair(conn, *, registry, quiz_folder, data_folder, data_root, profile_key, generation):
+def plan_repair(conn, *, registry, quiz_folder, data_folder, data_root, profile_key, generation, only_quiz_id=None):
     """Return a deterministic private plan; expose only counts and its signed digest."""
     if not isinstance(registry, list) or any(not isinstance(row, dict) for row in registry):
         raise RepairConflict("The quiz registry could not be verified. No repair was started.")
@@ -163,7 +187,8 @@ def plan_repair(conn, *, registry, quiz_folder, data_folder, data_root, profile_
 
     add(["legacy-question-identities-v1", profile_key, generation])
     ready = []
-    quizzes = conn.execute("SELECT * FROM quizzes ORDER BY id").fetchall()
+    quizzes = (conn.execute("SELECT * FROM quizzes ORDER BY id").fetchall() if only_quiz_id is None
+               else conn.execute("SELECT * FROM quizzes WHERE id=?", (only_quiz_id,)).fetchall())
     for quiz in quizzes:
         quiz_id = quiz["id"]
         kind = quiz["generation_kind"]
@@ -175,8 +200,9 @@ def plan_repair(conn, *, registry, quiz_folder, data_folder, data_root, profile_
         ).fetchall()
         candidates = []
         for position, row in enumerate(rows, 1):
-            reason = _classify(row, original=original)
-            add(["row", quiz_id, position, row["id"], reason])
+            mark = _marked_partial_proof(conn, row) if original and row["canonical_question_uid"] is None and row["question_uid"] is not None else None
+            reason = _classify(row, original=original, marked_partial=mark is not None)
+            add(["row", quiz_id, position, row["id"], reason, mark])
             if reason is None:
                 candidates.append((position, row))
             else:
@@ -236,8 +262,26 @@ def plan_repair(conn, *, registry, quiz_folder, data_folder, data_root, profile_
 
 
 def apply_plan(conn, plan):
-    """Update just the two proven-null fields in the caller's exclusive transaction."""
+    """Set missing identities only; retain a proven marked source UID exactly."""
     for quiz_id, question_id in plan.rows:
+        original = conn.execute("SELECT * FROM questions WHERE id=? AND quiz_id=?", (question_id,quiz_id)).fetchone()
+        if original is None:
+            raise RepairConflict("The reviewed source is unavailable. No identities were written.")
+        if original["question_uid"] is not None:
+            proof = _marked_partial_proof(conn, original)
+            if proof is None:
+                raise RepairConflict("The exact saved mark no longer verifies this partial identity.")
+            uid = original["question_uid"]
+            changes = conn.total_changes
+            result = conn.execute("""UPDATE questions SET canonical_question_uid=?
+                WHERE id=? AND quiz_id=? AND question_uid=? AND canonical_question_uid IS NULL
+                AND source_question_uid IS NULL AND is_generated_copy=0""", (uid,question_id,quiz_id,uid))
+            if result.rowcount != 1 or conn.total_changes - changes != 1:
+                raise RepairConflict("The reviewed update changed unexpected data. No identities were written.")
+            stored = conn.execute("SELECT question_uid,canonical_question_uid FROM questions WHERE id=?", (question_id,)).fetchone()
+            if stored is None or tuple(stored) != (uid,uid):
+                raise RepairConflict("The saved question identity did not match the repair.")
+            continue
         for _ in range(16):
             uid = uuid4().hex
             if not conn.execute("""

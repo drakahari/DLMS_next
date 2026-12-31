@@ -181,7 +181,9 @@ def prepare(conn, credentials, opts):
         if old["state"] != "retryable":
             if old["state"] == "published":
                 destination = cur.execute("SELECT generation_kind FROM quizzes WHERE id=?", (old["quiz_id"],)).fetchone()
-                if not destination or destination["generation_kind"] != "smart_review":
+                if not destination:
+                    raise mistakes.Conflict("The practice quiz previously created from this Study session is no longer in the library (it may have been deleted). No replacement quiz was created.")
+                if destination["generation_kind"] != "smart_review":
                     raise mistakes.Conflict("The saved publication is not the expected focused Study practice. No replacement quiz was created.")
                 # The receipt is immutable. Recheck grading and source proof,
                 # not full revision hashes: explanation-only changes need not

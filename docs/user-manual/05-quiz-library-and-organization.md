@@ -415,3 +415,7 @@ Generated Practice labels and their Smart View keep machine-created review
 sessions recognizable without treating them as source quizzes. Mixed Quiz
 labels identify curated combinations worth keeping. If a dynamic view is empty,
 return to the full Library rather than creating a folder to imitate it.
+
+### Preserve saved Study history when editing questions
+
+The Quiz Editor will not delete an individual question that has saved Study responses, because doing so would remove evidence from earlier reviews. Edit the question or its answer key instead. Unstudied questions can still be removed as long as at least one question remains. Save a different correct answer before deleting the sole correct choice. Deleting an entire quiz is a separate action.
