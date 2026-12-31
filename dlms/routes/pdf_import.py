@@ -377,6 +377,13 @@ def _pdf_terms_matching_questions(bank, selected, direction="random"):
     ]
     if len(pairs) < 2:
         raise ValueError("Matching practice requires at least two complete terms.")
+    # Use the same ambiguity rules as the matching builder and playability.
+    from dlms.services.content_packs import _matching_record_validation_errors
+    errors = _matching_record_validation_errors(
+        pairs, context="Selected terminology", left_key="left", right_key="right", record_name="term"
+    )
+    if errors:
+        raise ValueError(" ".join(errors[:3]) + " Review the bank or select distinct terms before generating.")
     question = {
         "number": 1,
         "type": "matching",
@@ -399,19 +406,36 @@ def _pdf_terms_mc_questions(bank, selected, direction="definition_to_term"):
             "Multiple-choice terminology practice requires at least four active terms."
         )
 
+    from dlms.services.content_packs import _matching_comparison_key
+    prompt_field, answer_field = (("term", "definition") if direction == "term_to_definition"
+                                  else ("definition", "term"))
+    key = _matching_comparison_key
     runtime, db_questions = [], []
+    seen_prompts = set()
     for number, target in enumerate(selected, 1):
         target_term = str(target.get("term") or "").strip()
         target_def = str(target.get("definition") or "").strip()
         if not target_term or not target_def:
             continue
 
-        distractor_pool = [
-            term
+        prompt_key, answer_key = key(target.get(prompt_field)), key(target.get(answer_field))
+        if prompt_key in seen_prompts or any(
+            key(term.get(prompt_field)) == prompt_key and key(term.get(answer_field)) != answer_key
             for term in pool
-            if int(term.get("number") or 0) != int(target.get("number") or 0)
-        ]
-        distractors = random.sample(distractor_pool, 3)
+        ):
+            raise ValueError("The selected terminology has duplicate or ambiguous prompts. Review the bank or select distinct terms.")
+        seen_prompts.add(prompt_key)
+        # Distinct answer text, not different bank row IDs, makes a valid
+        # distractor. Never display the correct text as an incorrect option.
+        distinct = {}
+        for term in pool:
+            candidate = key(term.get(answer_field))
+            if (candidate and candidate != answer_key
+                    and int(term.get("number") or 0) != int(target.get("number") or 0)):
+                distinct.setdefault(candidate, term)
+        if len(distinct) < 3:
+            raise ValueError("Multiple-choice terminology practice requires four distinct answer texts. Review the bank or use matching practice.")
+        distractors = random.sample(list(distinct.values()), 3)
         option_terms = [target] + distractors
         random.shuffle(option_terms)
 
@@ -2676,6 +2700,9 @@ def pdf_terminology_bank_generate(dependencies, bank_id):
             "success",
         )
         return redirect(f"/edit_quiz/{quiz_id}")
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(f"/pdf-import/terms/{bank_id}")
     except Exception as exc:
         print(f"[PDF TERMINOLOGY GENERATION ERROR] {type(exc).__name__}: {exc}")
         flash(

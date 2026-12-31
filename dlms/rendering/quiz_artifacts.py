@@ -98,6 +98,29 @@ def _fill_study_defaults(question):
                 pair.setdefault("verification", {})
 
 
+def _remove_verified_answer_mode(question):
+    """Drop only redundant, exact External AI choice mode for comparison."""
+    if "answer_mode" not in question:
+        return True
+    if question.get("type", "choice") != "choice":
+        return False
+    correct, choices = question.get("correct"), question.get("choices")
+    if (not isinstance(correct, list) or not correct or
+            not all(isinstance(label, str) for label in correct)
+            or len(set(correct)) != len(correct) or not isinstance(choices, list)
+            or not all(isinstance(choice, dict) and type(choice.get("is_correct")) is bool
+                       and isinstance(choice.get("label"), str) for choice in choices)):
+        return False
+    labels = [choice["label"] for choice in choices]
+    flags = [choice["label"] for choice in choices if choice["is_correct"]]
+    if len(set(labels)) != len(labels) or set(flags) != set(correct):
+        return False
+    if question["answer_mode"] != ("single" if len(correct) == 1 else "multiple"):
+        return False
+    question.pop("answer_mode")
+    return True
+
+
 def same_playable_quiz_json(current_path, staged_path):
     """Compare ordered JSON including value types, allowing omitted Study defaults."""
     def unique_object(pairs):
@@ -117,6 +140,8 @@ def same_playable_quiz_json(current_path, staged_path):
         ):
             return None
         for question in payload:
+            if not _remove_verified_answer_mode(question):
+                return None
             _fill_study_defaults(question)
         # Sorting object keys leaves question/answer order alone and, unlike
         # Python equality, distinguishes JSON true, 1, and 1.0.
@@ -177,6 +202,9 @@ def equivalent_quiz_json_bytes(path, canonical):
     for original in payload:
         if not isinstance(original, dict):
             return None
+        original = dict(original)
+        if not _remove_verified_answer_mode(original):
+            raise UnreconstructibleQuizContent('Playable answer mode conflicts with its explicit answer key')
         kind = original.get('type', 'choice')
         allowed = question_keys | ({'pairs', 'round_size', 'direction'} if kind == 'matching' else {'choices', 'correct'})
         if set(original) - allowed:

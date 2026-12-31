@@ -79,11 +79,22 @@ def _linked(info):
 
 def safe_path(root, path, *, directory=False, missing=False):
     """Only private regular files below the configured, owned data root."""
-    root, path = Path(root).resolve(), Path(os.path.abspath(path))
-    if not path.is_relative_to(root) or path == root:
+    # Permit an OS-managed ancestor alias (e.g. /var -> /private/var).
+    # The configured data-root leaf and all owned descendants must be real
+    # directories/files; do not resolve away a link inside the profile.
+    configured, supplied = Path(os.path.abspath(root)), Path(os.path.abspath(path))
+    info = configured.lstat()
+    if _linked(info) or not stat.S_ISDIR(info.st_mode):
         raise RecoveryRequired(MESSAGE)
+    root = configured.resolve(strict=True)
+    # Internal callers may pass a path already validated by this helper.
+    base = configured if supplied.is_relative_to(configured) else root
+    if not supplied.is_relative_to(base) or supplied == base:
+        raise RecoveryRequired(MESSAGE)
+    relative = supplied.relative_to(base)
+    path = root / relative
     parent = root
-    for part in path.relative_to(root).parts[:-1]:
+    for part in relative.parts[:-1]:
         parent /= part
         parent_info = parent.lstat()
         if not stat.S_ISDIR(parent_info.st_mode) or _linked(parent_info):

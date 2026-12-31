@@ -20,6 +20,14 @@ from flask import (
 )
 
 from .dependencies import QuizEditorDependencies
+from dlms.services.hotspot_artifacts import HotspotArtifactUnavailable
+
+
+def _mutation_failure(exc, fallback):
+    if isinstance(exc, HotspotArtifactUnavailable):
+        return ("This image-hotspot quiz's spatial questions cannot be changed in the regular Quiz Editor. "
+                "Only verified metadata changes can be saved here. The original quiz was preserved.")
+    return fallback
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -402,7 +410,7 @@ def save_edited_quiz(dependencies, quiz_id):
             )
         except Exception as exc:
             print(f"[EDIT ERROR] Could not add question atomically: {exc}")
-            flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+            flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
         finally:
             conn.close()
 
@@ -427,7 +435,7 @@ def save_edited_quiz(dependencies, quiz_id):
             )
         except Exception as exc:
             print(f"[EDIT ERROR] Could not add matching pair atomically: {exc}")
-            flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+            flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
         finally:
             conn.close()
         return redirect(f"/edit_quiz/{quiz_id}")
@@ -458,7 +466,7 @@ def save_edited_quiz(dependencies, quiz_id):
             )
         except Exception as exc:
             print(f"[EDIT ERROR] Could not add choices atomically: {exc}")
-            flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+            flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
         finally:
             conn.close()
 
@@ -483,7 +491,7 @@ def save_edited_quiz(dependencies, quiz_id):
         )
     except Exception as exc:
         print(f"[EDIT ERROR] Could not save quiz atomically: {exc}")
-        flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
     finally:
         conn.close()
 
@@ -519,7 +527,7 @@ def delete_question_from_quiz(dependencies, quiz_id, question_id):
         _finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
         print(f"[EDIT ERROR] Could not delete question atomically: {exc}")
-        flash("The question could not be deleted. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "The question could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
 
@@ -632,7 +640,7 @@ def delete_choice_from_question(dependencies, quiz_id, choice_id):
         _finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
         print(f"[EDIT ERROR] Could not delete choice atomically: {exc}")
-        flash("The choice could not be deleted. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "The choice could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
 
@@ -667,7 +675,7 @@ def delete_match_pair_from_question(dependencies, quiz_id, pair_id):
         _finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
         print(f"[EDIT ERROR] Could not delete matching pair atomically: {exc}")
-        flash("The matching pair could not be deleted. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "The matching pair could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
     return redirect(f"/edit_quiz/{quiz_id}")

@@ -6,6 +6,7 @@ import io
 from io import BytesIO
 import os
 import re
+import secrets
 import string
 import time
 
@@ -821,14 +822,12 @@ def process_paste(dependencies):
 
 def process_file(dependencies):
     DATA_FOLDER = dependencies.data_folder()
-    PARSE_LOG = dependencies.parse_log_path()
     QUIZ_TEXT_UPLOAD_MAX_BYTES = dependencies.quiz_text_upload_max_bytes()
     UploadTooLargeError = dependencies.upload_too_large_error()
     _publish_quiz = dependencies.publish_quiz
     _read_bounded_upload = dependencies.read_bounded_upload
     normalize_exam_minutes = dependencies.normalize_exam_minutes
     finalize_logo_from_request = dependencies.finalize_logo_from_request
-    parse_questions = dependencies.parse_questions
 
     #cleanup_temp_logos()  # 🧹 clean abandoned logos
     file = request.files.get("file")
@@ -876,14 +875,18 @@ def process_file(dependencies):
     # =========================
     # PARSE QUIZ (SAME AS PASTE MODE)
     # =========================
-    parse_issues = []
-    quiz_data = parse_questions(clean_text, issues=parse_issues)
+    parse_issues, parse_log = [], []
+    # Uploaded bytes are text, never a server file reference. The diagnostics
+    # belong only to this request, even when several uploads run concurrently.
+    quiz_data = parse_quiz_text(clean_text, issues=parse_issues, allow_file=False,
+                                 parse_log=parse_log,
+                                 debug_log=lambda *items: parse_log.append(" ".join(map(str, items))))
 
-    # Always save a parse log (success or failure)
+    # Keep a separate diagnostic file per upload; never overwrite another log.
     ts = int(time.time())
-    log_filename = f"parse_log_{ts}.txt"
-    with open(os.path.join(DATA_FOLDER, log_filename), "w", encoding="utf-8") as f:
-        f.write("\n".join(PARSE_LOG))
+    log_filename = f"parse_log_{ts}_{secrets.token_hex(8)}.txt"
+    with open(os.path.join(DATA_FOLDER, log_filename), "x", encoding="utf-8") as f:
+        f.write("\n".join(parse_log))
 
     if not quiz_data or parse_issues:
         return render_template(

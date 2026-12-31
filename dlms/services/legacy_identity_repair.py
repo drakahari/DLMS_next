@@ -62,12 +62,13 @@ def _decode(raw):
     return json.loads(raw, object_pairs_hook=fields, parse_constant=invalid_constant)
 
 
-def _read_artifact(folder, name):
-    # A registry entry may name only an ordinary file in its own data folder.
-    base = Path(os.path.abspath(folder))
-    if base.resolve(strict=True) != base:
-        raise ValueError("Quiz folder resolves outside its stored path")
-    path = base / name
+def _read_artifact(folder, name, *, data_root):
+    # Permit OS ancestor aliases, never links within the owned profile.
+    from .study_edit_recovery import safe_path, RecoveryRequired
+    try:
+        path = safe_path(data_root, Path(os.path.abspath(folder)) / name)
+    except RecoveryRequired as exc:
+        raise ValueError("Quiz artifact is outside its verified data root") from exc
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > MAX_ARTIFACT_BYTES:
         raise ValueError("Unsupported quiz artifact")
@@ -143,7 +144,7 @@ def _source_choices_agree(row, card, choices):
     return not row["correct_text"] or row["correct_text"] in selected_text
 
 
-def plan_repair(conn, *, registry, quiz_folder, data_folder, profile_key, generation):
+def plan_repair(conn, *, registry, quiz_folder, data_folder, data_root, profile_key, generation):
     """Return a deterministic private plan; expose only counts and its signed digest."""
     if not isinstance(registry, list) or any(not isinstance(row, dict) for row in registry):
         raise RepairConflict("The quiz registry could not be verified. No repair was started.")
@@ -190,8 +191,8 @@ def plan_repair(conn, *, registry, quiz_folder, data_folder, profile_key, genera
             html_name, json_name = _quiz_artifact_names(entry)
             if registry_html[html_name.casefold()] != 1:
                 raise ValueError("Quiz artifact may be shared")
-            html = _read_artifact(quiz_folder, html_name)
-            raw = _read_artifact(data_folder, json_name)
+            html = _read_artifact(quiz_folder, html_name, data_root=data_root)
+            raw = _read_artifact(data_folder, json_name, data_root=data_root)
             artifact = _decode(raw)
             html_text = html.decode("utf-8")
             page_ids = re.findall(r"(?m)^\s*window\.QUIZ_ID\s*=\s*([0-9]+)\s*;", html_text)

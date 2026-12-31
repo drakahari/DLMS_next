@@ -552,6 +552,18 @@ def reject_declared_oversized_workflow_upload():
 csrf.init_app(app)
 
 
+def _study_edit_recovery_response():
+    # Document navigation gets an isolated recovery notice; APIs and fetches
+    # keep their existing JSON contract. Do not invoke normal context processors
+    # (which may inspect or initialize the unresolved profile).
+    accepts_html = "text/html" in request.headers.get("Accept", "").lower()
+    document = request.headers.get("Sec-Fetch-Dest") == "document" or accepts_html
+    if document and not request.path.startswith(("/api/", "/_desktop/", "/data/")):
+        html = app.jinja_env.get_template("errors/study-edit-recovery.html").render(message=_study_edit_recovery.MESSAGE)
+        return html, 503, {"Cache-Control": "no-store"}
+    return jsonify(error=_study_edit_recovery.MESSAGE), 503
+
+
 # Most requests share the profile lock. Operations that replace the live snapshot need the exclusive permit before touching it.
 @app.before_request
 def coordinate_profile_snapshot():
@@ -563,7 +575,7 @@ def coordinate_profile_snapshot():
         # The backup service separately checks under its exclusive snapshot
         # permit; this early gate avoids processing known-unresolved requests.
         if _study_edit_recovery.pending(_quiz_publication_staging_root()):
-            return jsonify(error=_study_edit_recovery.MESSAGE), 503
+            return _study_edit_recovery_response()
         return None
     exclusive = request.endpoint in {
         "maintenance.settings_confirm_restore", "maintenance.settings_cancel_restore",
@@ -585,7 +597,7 @@ def coordinate_profile_snapshot():
     # A retained inline-edit journal fences every dynamic reader/writer. The
     # exclusive edit permit also prevents new requests from seeing promotion.
     if _study_edit_recovery.pending(_quiz_publication_staging_root()):
-        return jsonify(error=_study_edit_recovery.MESSAGE), 503
+        return _study_edit_recovery_response()
 
 
 @app.teardown_request
@@ -3825,7 +3837,8 @@ def _commit_quiz_mutation(conn):
     return _quiz_mutation_service.commit_quiz_mutation(conn)
 
 
-def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspots=False, staging_root=None):
+def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspots=False, staging_root=None,
+                                   validate_ordinary_rebuild=True):
     rebuild_json = rebuild_quiz_json_from_db
     if preserve_hotspots:
         from dlms.services.hotspot_artifacts import preserved_hotspot_bytes, write_preserved_hotspot_json
@@ -3836,7 +3849,18 @@ def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspo
             resolve_image=_portable_quiz_media_source,
             validate_image=_decode_raster_image,
         )
-        if raw is None:
+        if raw is not None and not validate_ordinary_rebuild:
+            # The DB's hotspot surrogate cannot encode geometry. Permit only
+            # edits that retain the verified assessment, including concepts.
+            from dlms.services.hotspot_artifacts import HotspotArtifactUnavailable
+            canonical = _quiz_json_payload_from_db(conn.cursor(), quiz_id)
+            displayed = json.loads(raw)
+            if len(canonical) != len(displayed) or any(
+                (old.get("concepts") or []) != (new.get("concepts") or [])
+                for old, new in zip(displayed, canonical)
+            ):
+                raise HotspotArtifactUnavailable("Question metadata changed")
+        if raw is None and validate_ordinary_rebuild:
             _quiz_artifact_renderer.validate_rebuild_metadata(conn.cursor(), quiz_id)
             payload = _quiz_json_payload_from_db(conn.cursor(), quiz_id)
             _quiz_artifact_renderer.validate_rebuild_images(
@@ -3932,7 +3956,10 @@ def _finish_quiz_mutation(
         load_registry=load_registry,
         save_registry=save_registry,
         quiz_registry_entry=_quiz_registry_entry,
-        stage_artifacts=_stage_quiz_mutation_artifacts,
+        # Ordinary edits may rebuild ordinary records, but must never replace
+        # verified hotspot runtime geometry with grading-only surrogates.
+        stage_artifacts=lambda conn, qid, entry: _stage_quiz_mutation_artifacts(
+            conn, qid, entry, preserve_hotspots=True, validate_ordinary_rebuild=False),
         promote_artifacts=_promote_quiz_mutation_artifacts,
         commit_mutation=_commit_quiz_mutation,
         restore_artifacts=_restore_quiz_mutation_artifacts,
@@ -6457,7 +6484,7 @@ def _legacy_question_identity_repair_root():
 def _legacy_question_identity_plan(conn, root):
     return _legacy_identity_repair_service.plan_repair(
         conn, registry=load_registry(), quiz_folder=QUIZ_FOLDER, data_folder=DATA_FOLDER,
-        profile_key=os.path.normcase(os.path.realpath(root)), generation=_study_service.generation(conn.cursor()),
+        data_root=APP_DATA_DIR, profile_key=os.path.normcase(os.path.realpath(root)), generation=_study_service.generation(conn.cursor()),
     )
 
 

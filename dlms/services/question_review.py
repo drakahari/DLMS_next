@@ -548,7 +548,6 @@ def validate_quiz_review_submission(draft, submitted_items, *, title, source):
                 "number": len(publish_questions) + 1,
                 "type": "choice",
                 "question": question,
-                "answer_mode": answer_mode,
                 "choices": [
                     {
                         "label": choice["label"],
