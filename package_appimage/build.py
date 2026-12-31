@@ -45,6 +45,11 @@ def main():
     # existing runtime evidence, but standalone AppRun only accepts --profile.
     installer=target/'Install-DLMS-Desktop'
     if installer.exists():installer.unlink()
+    # A standalone AppImage cannot participate in managed replacement. Do not
+    # advertise the managed install contract or its schema on these bytes.
+    assets=target/'_internal/desktop_assets'
+    for name in ('install-compatibility.json','install-format.json'):
+        (assets/name).unlink(missing_ok=True)
     root=Path(__file__).resolve().parent
     shutil.copyfile(root/'AppRun',a.appdir/'AppRun');(a.appdir/'AppRun').chmod(0o755)
     if a.instrumented:
