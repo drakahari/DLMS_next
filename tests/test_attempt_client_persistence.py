@@ -32,7 +32,8 @@ def test_exam_attempt_is_awaited_and_requires_server_success_acknowledgement():
     )
 
     assert 'persistDesktopOrWebAction("exam", pending.payload,' in save
-    assert '"/record_attempt", fetch)' in save
+    # The web path renews only an explicit pre-handler CSRF rejection.
+    assert '"/record_attempt", studyFetch)' in save
     helper = _function_block(SCRIPT.read_text(encoding="utf-8"), "persistDesktopOrWebAction")
     assert 'return webFetch(webUrl' in helper
     assert 'return fetch("/_desktop/recovery/action"' in helper
