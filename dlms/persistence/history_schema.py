@@ -69,7 +69,9 @@ _REQUIRED_NOT_NULL = {
     "study_responses": {"event_id", "session_id", "sequence", "question_id", "ordinal", "kind", "payload_json", "saved_at"},
     "study_legacy_responses": set(),
     "attempt_answers": {"attempt_id", "owner_attempt_id", "question_id", "was_correct"},
-    "missed_questions": {"attempt_id", "owner_attempt_id"},
+    # Some old no-FK snapshots outlived their deleted attempts. Their
+    # original reference remains evidence, but their owner stays NULL.
+    "missed_questions": {"attempt_id"},
 }
 # Canonical declared affinities matter: a TEXT grade converts an integer
 # false to the truthy string "0". Do not accept a restored table with merely
@@ -131,7 +133,10 @@ def _validate_constraints(conn, table, info):
     if ("autoincrement" in tokens) != (table in EXAM_TABLES):
         raise RuntimeError(f"DLMS history table {table} has invalid row identity allocation.")
     checks = list(_check_expressions(tokens))
-    if checks != ([["sequence", ">", "0"]] if table == "study_responses" else []):
+    expected_checks = ([["sequence", ">", "0"]] if table == "study_responses" else
+                       [["owner_attempt_id", "is", "not", "null", "or", "live_question_id", "is", "null"]]
+                       if table == "missed_questions" else [])
+    if checks != expected_checks:
         raise RuntimeError(f"DLMS history table {table} has invalid required CHECK constraint.")
 
     indexes = {r[1]: r for r in conn.execute(f'PRAGMA index_list("{table}")')}
@@ -188,8 +193,11 @@ def validate(conn):
         if info["live_question_id"][3] or info["question_id"][3] != int(table in {"study_responses", "attempt_answers"}):
             raise RuntimeError(f"DLMS history table {table} has invalid question nullability.")
         if table in EXAM_TABLES:
-            if not info["owner_attempt_id"][3]:
+            if table == "attempt_answers" and not info["owner_attempt_id"][3]:
                 raise RuntimeError(f"DLMS history table {table} is missing its verified attempt owner.")
+            if table == "missed_questions" and conn.execute(
+                    "SELECT 1 FROM missed_questions WHERE owner_attempt_id IS NULL AND live_question_id IS NOT NULL LIMIT 1").fetchone():
+                raise RuntimeError("Detached historical miss cannot have a live question reference.")
             # An FK proves only that some attempt exists. Even a detached
             # or historically-null question must still belong to the exact
             # original attempt reference saved with the historical fact.
@@ -201,7 +209,8 @@ def validate(conn):
                          WHERE CAST(candidate.id AS TEXT)=CAST(t.attempt_id AS TEXT)
                             OR CAST(candidate.attempt_id AS TEXT)=CAST(t.attempt_id AS TEXT))=1
                 )"""
-            invalid_owner = conn.execute(f'''SELECT 1 FROM "{table}" t WHERE NOT EXISTS (
+            linked_only = "t.owner_attempt_id IS NOT NULL AND " if table == "missed_questions" else ""
+            invalid_owner = conn.execute(f'''SELECT 1 FROM "{table}" t WHERE {linked_only}NOT EXISTS (
                 SELECT 1 FROM attempts a WHERE a.id=t.owner_attempt_id AND
                     (CAST(a.id AS TEXT)=CAST(t.attempt_id AS TEXT) {public_match})
                 ) LIMIT 1''').fetchone()
@@ -241,8 +250,13 @@ def _attempt_owner_expression(conn, table):
             condition += " OR CAST(a.attempt_id AS TEXT) = CAST(t.attempt_id AS TEXT)"
     else:
         raise RuntimeError(f"Historical attempt ownership in {table} is unsupported.")
+    # The historic v2 missed-question rebuild intentionally had no parent
+    # FK. Deleting its quiz/attempt could therefore leave a valid snapshot
+    # with no owner. Retain that row detached, never guess or erase it.
+    allow_detached = table == "missed_questions" and not original_fk
+    invalid_count = "> 1" if allow_detached else "!= 1"
     if conn.execute(f"""SELECT 1 FROM "{table}" t WHERE
-        (SELECT count(*) FROM attempts a WHERE {condition}) != 1 LIMIT 1""").fetchone():
+        (SELECT count(*) FROM attempts a WHERE {condition}) {invalid_count} LIMIT 1""").fetchone():
         raise RuntimeError(f"Historical attempt owner in {table} is missing or ambiguous; original history retained.")
     return f"(SELECT a.id FROM attempts a WHERE {condition})"
 
@@ -281,9 +295,11 @@ def migrate(conn):
         seq = (conn.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone()
                if conn.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'").fetchone() else None)
         owner_reference = _attempt_owner_expression(conn, table) if table in EXAM_TABLES else None
-        owner_column = "owner_attempt_id TEXT NOT NULL," if owner_reference else ""
+        owner_column = ("owner_attempt_id TEXT," if table == "missed_questions" else
+                        "owner_attempt_id TEXT NOT NULL," if owner_reference else "")
+        detached_check = "CHECK(owner_attempt_id IS NOT NULL OR live_question_id IS NULL)," if table == "missed_questions" else ""
         conn.execute(f'''CREATE TABLE "{new}" ({definition},
-            live_question_id INTEGER, {owner_column} {unique.lstrip(', ') + ',' if unique else ''}
+            live_question_id INTEGER, {owner_column} {unique.lstrip(', ') + ',' if unique else ''} {detached_check}
             FOREIGN KEY({owner}) REFERENCES {parent}({parent_id}) ON DELETE CASCADE,
             FOREIGN KEY(live_question_id) REFERENCES questions(id) ON DELETE SET NULL)''')
         names = ", ".join(f'"{name}"' for name in old_columns)

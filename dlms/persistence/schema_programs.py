@@ -70,8 +70,10 @@ def validate_schema_programs(conn):
             if name not in set(DLMS_SCHEMA_COLUMNS) | {'sqlite_sequence', 'sqlite_stat1', 'sqlite_stat4'} or 'virtual' in sql_tokens(sql)[:3]:
                 raise ValueError('Backup contains an unexpected SQLite table')
             tokens = sql_tokens(sql)
-            expected = ['sequence', '>', '0'] if name == 'study_responses' else ['id', '=', '1']
-            allowed_checks = {'schema_meta', 'study_state', 'exam_plan_state', 'review_mark_state', 'certification_state', 'study_mistake_state', 'exam_workspace', 'study_responses'}
+            expected = (['sequence', '>', '0'] if name == 'study_responses' else
+                        ['owner_attempt_id', 'is', 'not', 'null', 'or', 'live_question_id', 'is', 'null']
+                        if name == 'missed_questions' else ['id', '=', '1'])
+            allowed_checks = {'schema_meta', 'study_state', 'exam_plan_state', 'review_mark_state', 'certification_state', 'study_mistake_state', 'exam_workspace', 'study_responses', 'missed_questions'}
             for expression in _check_expressions(tokens):
                 if name not in allowed_checks or expression != expected:
                     raise ValueError('Backup contains an unexpected SQLite CHECK expression')

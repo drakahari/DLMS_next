@@ -163,7 +163,9 @@ CREATE TABLE IF NOT EXISTS missed_questions (
 
     live_question_id INTEGER,
 
-    owner_attempt_id TEXT NOT NULL,
+    -- Orphaned legacy snapshots remain historical, with no live owner.
+    owner_attempt_id TEXT,
+    CHECK(owner_attempt_id IS NOT NULL OR live_question_id IS NULL),
 
     FOREIGN KEY (owner_attempt_id)
         REFERENCES attempts(id)

@@ -95,6 +95,36 @@ migrate(c); os._exit(73)
         with closing(sqlite3.connect(self.path)) as conn:
             self.assertEqual(list(conn.iterdump()),before)
 
+    def test_actual_legacy_rebuild_orphans_are_retained_detached_and_never_relinked(self):
+        with closing(sqlite3.connect(self.path)) as conn,conn:
+            # Use the actual shipped v2 rebuild; it intentionally creates a
+            # snapshot table with no foreign keys, even at v13 afterwards.
+            database._rebuild_legacy_missed_questions(conn,schema._columns(conn,"missed_questions"))
+            self.assertEqual(conn.execute("PRAGMA foreign_key_list(missed_questions)").fetchall(),[])
+            conn.execute("PRAGMA foreign_keys=ON")
+            # A real parent deletion of the v2 table leaves its old snapshots.
+            conn.execute("INSERT INTO attempts(id,quiz_id,score,total,percent,mode) VALUES('deleted',2,0,1,0,'Exam')")
+            conn.execute("INSERT INTO missed_questions(id,attempt_id,question_id,question_text) VALUES(11,'deleted',3,'Detached old fact')")
+            conn.execute("INSERT INTO missed_questions(id,attempt_id,question_id,question_text) VALUES(12,'deleted',NULL,'Detached snapshot')")
+            conn.execute("DELETE FROM attempts WHERE id='deleted'")
+            raw=project(conn)
+        app.bootstrap_database(str(self.path),require_owned_root=False)
+        with closing(database.get_db(self.path)) as conn,conn:
+            self.assertEqual({k:[tuple(r) for r in v] for k,v in project(conn).items()},raw)
+            self.assertEqual([tuple(r) for r in conn.execute("SELECT id,owner_attempt_id,live_question_id FROM missed_questions ORDER BY id")],
+                [(3,'exam',1),(4,'exam',None),(11,None,None),(12,None,None)])
+            conn.execute("INSERT INTO attempts(id,quiz_id,score,total,percent,mode) VALUES('deleted',2,0,1,0,'Exam')")
+            # Reuse the original attempt and question identities: old orphans
+            # remain detached from every current consumer and new results.
+            self.assertFalse(conn.execute("SELECT 1 FROM missed_questions WHERE owner_attempt_id='deleted'").fetchone())
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE missed_questions SET live_question_id=3 WHERE id=11")
+            schema.validate(conn)
+            conn.execute("DELETE FROM attempts WHERE id='exam'")
+            self.assertEqual([tuple(r) for r in conn.execute("SELECT id,owner_attempt_id,live_question_id FROM missed_questions ORDER BY id")],[(11,None,None),(12,None,None)])
+            self.assertFalse(conn.execute("PRAGMA foreign_key_check").fetchall())
+        self.assertEqual(app.bootstrap_database(str(self.path),require_owned_root=False)["status"],"current")
+
     def _make_legacy_public_reference(self):
         # Historical profile with separate public identifier and no old
         # parent FK: history previously used the alternate public reference.
@@ -223,6 +253,55 @@ migrate(c); os._exit(73)
 
 
 class PortableBackupTests(unittest.TestCase):
+    def test_legacy_orphan_preupgrade_backup_and_real_restore_keep_detached_facts(self):
+        from tests.test_history_upgrade_startup import fixture, cli, free_port
+        from dlms.persistence import history_upgrade
+        temporary=tempfile.TemporaryDirectory(prefix="dlms-orphan-portable-")
+        self.addCleanup(temporary.cleanup)
+        root=fixture(Path(temporary.name)/"old")
+        with closing(sqlite3.connect(root/"results.db")) as db,db:
+            database._rebuild_legacy_missed_questions(db,schema._columns(db,"missed_questions"))
+            db.execute("CREATE INDEX idx_missed_questions_attempt_number ON missed_questions(attempt_id,attempt_question_number)")
+            qid=db.execute("SELECT id FROM questions ORDER BY id LIMIT 1").fetchone()[0]
+            db.execute("INSERT INTO missed_questions(attempt_id,question_id,question_text,attempt_question_number) VALUES('legacy-deleted',?,'Unowned preserved snapshot',1)",(qid,))
+            db.execute("INSERT INTO missed_questions(attempt_id,question_id,question_text,attempt_question_number) VALUES('legacy-deleted',NULL,'Unowned preserved snapshot 2',2)")
+            raw=project(db)
+        result=cli(root,["--upgrade-history-offline"],port=free_port())
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(history_upgrade.inspect(root),14)
+        archive,=list((root/"backups").glob("*.zip"))
+        original_hash=hashlib.sha256(archive.read_bytes()).hexdigest()
+        with history_upgrade._archive_database(archive) as old, closing(sqlite3.connect(old)) as db:
+            self.assertEqual(project(db),raw)
+        with closing(database.get_db(root/"results.db")) as current:
+            self.assertEqual({k:[tuple(r) for r in v] for k,v in project(current).items()},raw)
+            self.assertEqual([tuple(r) for r in current.execute("SELECT owner_attempt_id,live_question_id FROM missed_questions WHERE attempt_id='legacy-deleted'")],[(None,None),(None,None)])
+
+        t=foundation.StudySessionTests();t.setUp();self.addCleanup(t.doCleanups)
+        stage=Path(app.APP_DATA_DIR)/"backup_restore_staging";stage.mkdir(exist_ok=True)
+        with mock.patch.object(app,"BACKUP_RESTORE_STAGING_FOLDER",str(stage)):
+            with archive.open("rb") as file:
+                response=t.client.post("/settings/backup/restore/stage",data={"backup_file":(file,"legacy-orphan-v13.zip")},headers=t.headers)
+            self.assertEqual(response.status_code,200,response.data[:700])
+            token,=[p.name for p in stage.iterdir() if p.is_dir()]
+            response=t.client.post("/settings/backup/restore/confirm/"+token,headers=t.headers)
+            self.assertEqual(response.status_code,200,response.data[:700])
+        with closing(app.get_db()) as db,db:
+            self.assertEqual({k:[tuple(r) for r in v] for k,v in project(db).items()},raw)
+            quiz_id=db.execute("SELECT id FROM quizzes ORDER BY id LIMIT 1").fetchone()[0]
+            db.execute("INSERT INTO attempts(id,quiz_id,score,total,percent,mode) VALUES('legacy-deleted',?,0,1,0,'Exam')",(quiz_id,))
+        # Actual public history and Anki must not reattach NULL-owned rows
+        # when the same old recorded attempt identity is reused later.
+        response=t.client.get("/api/missed_questions?attempt=legacy-deleted")
+        self.assertEqual(response.status_code,200,response.data)
+        self.assertNotIn(b"Unowned preserved snapshot",response.data)
+        self.assertEqual(app._load_anki_attempt_missed_rows("legacy-deleted"),[])
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),original_hash)
+        recovered,_=app._create_dlms_backup("detached-history-v14")
+        with history_upgrade._archive_database(recovered) as restored, closing(database.get_db(restored)) as db:
+            schema.validate(db)
+            self.assertEqual([tuple(r) for r in db.execute("SELECT owner_attempt_id,live_question_id FROM missed_questions WHERE attempt_id='legacy-deleted'")],[(None,None),(None,None)])
+
     def test_authentic_v13_portable_archive_through_actual_restore_routes(self):
         root=Path(__file__).parent/"fixtures/history_v13"
         archive=root/"portable.zip"
