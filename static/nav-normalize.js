@@ -86,6 +86,36 @@
   const portalConfigPromise = fetch('/config/portal.json', {cache:'no-store'})
     .then(response => response.ok ? response.json() : null)
     .catch(() => null);
+
+  // A held Local correction fences writes even before opening its quiz.
+  // The protected backend supplies the exact retained quiz link; never build
+  // a destination out of browser storage, an unverified ID, or source content.
+  portalConfigPromise.then(config => {
+    if (config?.desktop_local_managed !== true || (location.pathname !== '/' && location.pathname !== '/library')) return;
+    fetch('/_desktop/request/context', {headers:{'X-DLMS-Recovery-Client':'1'},cache:'no-store'})
+      .then(response => response.ok ? response.json() : null).then(capability => {
+        if (capability?.study_question_edit !== true || !capability.pending_study_edit?.count) return;
+        const notice=document.createElement('section');
+        notice.id='desktopPendingStudyEditNotice'; notice.className='study-learning-save-status';
+        notice.setAttribute('role','status');
+        const text=document.createElement('p');
+        text.textContent='A Local Study correction needs confirmation before other changes can be saved. Its original request is retained.';
+        notice.append(text);
+        const path=capability.pending_study_edit.url;
+        if (typeof path==='string' && /^\/quizzes\/[A-Za-z0-9_.-]+\.html$/.test(path)) {
+          const link=document.createElement('a');link.href=path;link.textContent='Open saved quiz to resolve the correction';
+          notice.append(link);
+        } else {
+          text.textContent+=' Open any current quiz to check the retained correction, or inspect profile recovery evidence if no quiz is available.';
+          if (location.pathname !== '/library') {
+            const link=document.createElement('a');link.href='/library';link.textContent='Open Quiz Library';notice.append(link);
+          }
+        }
+        (document.querySelector('main') || document.body).prepend(notice);
+      }).catch(()=>{/* Fail closed at the native request fence; do not invent a destination. */});
+  });
+
+
   const makePresenceToken = () => {
     if (window.crypto?.randomUUID) return `page_${window.crypto.randomUUID().replaceAll('-', '_')}`;
     const random = Math.random().toString(36).slice(2);
@@ -122,7 +152,7 @@
   window.addEventListener('pagehide', stopBrowserPresence);
   window.addEventListener('pageshow', () => startBrowserPresence());
   portalConfigPromise.then(config => {
-    browserPresenceEnabled = config?.automatic_browser_shutdown_enabled === true;
+    browserPresenceEnabled = config?.automatic_browser_shutdown_enabled === true && config?.desktop_local_managed !== true;
     if (browserPresenceEnabled) startBrowserPresence();
   });
 

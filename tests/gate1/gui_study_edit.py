@@ -190,7 +190,7 @@ def main():
                 q.js("document.querySelectorAll('#desktopStudyEditRecovery button')[1].click();true")
                 q.wait("quizRecoveryReady && !document.getElementById('desktopStudyEditRecovery')", 25)
                 assert facts(q) == before and not pending(q)
-                archived = list((q.paths["root"] / "rejected-study-edits").glob("*.json"))
+                archived = list((q.paths["root"] / "rejected-study-edits").rglob("*.json"))
                 assert len(archived) == 1 and archived[0].read_bytes() == original
                 q.window._local_switch_preflight()  # no real server contacted
                 receipt["unsaved_archived_and_switch_preflight_clear"] = True

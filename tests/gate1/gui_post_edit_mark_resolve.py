@@ -40,7 +40,7 @@ def main():
             envelope=data["envelope"];identifier=envelope["payload"]["request_id"]
             reader=object.__new__(PendingRequests);reader.root=q.paths["root"]/"pending-requests"
             active=reader._path("review_save",identifier)
-            archived=q.paths["root"]/"rejected-review-marks"/active.name
+            archived=q.paths["root"]/"rejected-review-marks"/__import__("desktop.recovery",fromlist=["digest"]).digest(envelope["context"])/active.name
             original=(archived if args.phase=="reopen-after-lost" else active).read_bytes()
             q.go(data["link"]);q.wait("quizRecoveryReady && !!(document.querySelector('#durableStudyResume button') || document.querySelector('.quiz-recovery-resume'))",20)
             q.js("(document.querySelector('#durableStudyResume button') || document.querySelector('.quiz-recovery-resume')).click();true")

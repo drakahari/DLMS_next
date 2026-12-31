@@ -748,6 +748,70 @@
       }
     }
 
+    function pendingEditedStudyCheckpoint(server) {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw || storageBytes(raw) > MAX_RECORD_BYTES || !server || server.completed_at) return null;
+        const record = JSON.parse(raw);
+        if (!isOlderQuizRecord(record) || record.session.mode !== "Study" || record.session.phase !== "active"
+            || record.learningSessionId !== server.id || record.quiz.fingerprint !== server.edited_study_carrier_fingerprint
+            || !record.unacknowledgedStudyEvents.length || record.view.answerEncoding !== "choice-labels-v1"
+            || !Array.isArray(server.manifest) || server.manifest.length !== context.descriptors.length) return null;
+        // Only the server's same owned continuation may migrate this carrier.
+        // Never replay an event for a frozen corrected card or another revision.
+        const frozen = new Set(Object.keys(server.edited_question_snapshots || {}).map(Number));
+        if (!frozen.size) return null;
+        const sequences = new Set();
+        for (const event of record.unacknowledgedStudyEvents) {
+          const payload=event.payload;
+          if (payload.contract!==2 || payload.answerEncoding!=="choice-labels-v1"
+              || payload.assessmentRevision!==server.assessment_revision || payload.generation!==server.generation
+              || frozen.has(payload.questionOrdinal-1) || sequences.has(payload.sequence)) return null;
+          sequences.add(payload.sequence);
+        }
+        // Matching variants are part of the original saved response identity.
+        // Never reinterpret a pending pair selection using a different variant.
+        for (const [index,item] of server.manifest.entries()) {
+          const variant=record.matchingVariants[String(index)];
+          if (Boolean(variant)!==Boolean(item.variant)) return null;
+          if (variant && (variant.direction!==item.variant.direction
+              || JSON.stringify(variant.sourcePairIndexes)!==JSON.stringify(item.variant.sourcePairIndexes)
+              || JSON.stringify(variant.optionOrder)!==JSON.stringify(item.variant.optionOrder))) return null;
+        }
+        const candidate={...record,quiz:{...record.quiz,fingerprint:context.fingerprint}};
+        if (!validateRecord(candidate,context,Date.now())) return null;
+        return raw;
+      } catch (_error) { return null; }
+    }
+
+    // Call only after the explicit server claim verified the current source
+    // and owner. Preserve every pending immutable event; the ordinary resume
+    // path will change only its owner transport credential and retry it.
+    function migratePendingEditedCheckpoint(server, expected) {
+      if (!expected || pendingEditedStudyCheckpoint(server)!==expected) return null;
+      const previous=JSON.parse(expected), now=Date.now();
+      const record={...previous,quiz:{...previous.quiz,fingerprint:context.fingerprint},
+        session:{...previous.session,ownerToken,revision:previous.session.revision+1,
+          updatedAt:now,expiresAt:now+EXPIRY_MS}};
+      if (!validateRecord(record,context,now)) return null;
+      const raw=JSON.stringify(record);
+      if (storageBytes(raw)>MAX_RECORD_BYTES) return null;
+      try {
+        if (localStorage.getItem(storageKey)!==expected) return null;
+        localStorage.setItem(storageKey,raw);
+      } catch (_error) { storageWarning(); return null; }
+      owned=true; revision=record.session.revision; createdAt=record.session.createdAt; savedRecord=record;
+      return record;
+    }
+
+    function refreshRecoveryPanel() {
+      const record=readStored({discardInvalid:false,includeOlder:true});
+      if (!record) return;
+      recoveryPanel?.remove();
+      renderPanel(record);
+      options.recoveryChanged?.();
+    }
+
     function replaceEditedStudyCheckpoint(learningSessionId, fingerprint, expected) {
       if (!expected || editedStudyCheckpoint(learningSessionId, fingerprint) !== expected) return null;
       const previous = JSON.parse(expected);
@@ -1002,6 +1066,9 @@
       initialize,
       claimNew,
       editedStudyCheckpoint,
+      pendingEditedStudyCheckpoint,
+      migratePendingEditedCheckpoint,
+      refreshRecoveryPanel,
       replaceEditedStudyCheckpoint,
       showModeStartConflict,
       checkpoint: writeSnapshot,

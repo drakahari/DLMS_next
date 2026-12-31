@@ -148,6 +148,9 @@ def create_core_blueprint(dependencies: CoreRouteDependencies) -> Blueprint:
         cfg["runtime_mode"] = (
             "local" if cfg["manual_shutdown_available"] else "lan_server"
         )
+        if os.environ.get("DLMS_DESKTOP_PROFILE"):
+            cfg["desktop_local_managed"] = True
+            cfg["runtime_mode"] = "desktop_local"
 
         return jsonify(cfg)
 

@@ -141,10 +141,12 @@ async function settleDesktopStudyEdit(envelope, alreadyRetained = false) {
     if (status.state !== "committed" || status.result?.saved !== true ||
             status.result?.position !== envelope.payload.position ||
             status.assessment_revision !== envelope.payload.assessmentRevision) {
-        const error = new Error("Original correction is " + (status.state || "unverified") + "; keep its recovery evidence.");
+        const error = new Error(status.state === "invalid" && !desktopStudyEditSubmitted && !alreadyRetained
+            ? status.detail || "Correct the question before saving."
+            : "Original correction is " + (status.state || "unverified") + "; keep its recovery evidence.");
         // Before any action was sent, nothing was retained by this dialog.
         // Let the user correct or cancel the proposal rather than trapping it.
-        if (!desktopStudyEditSubmitted && !alreadyRetained) error.status = 409;
+        if (!desktopStudyEditSubmitted && !alreadyRetained) error.status = status.state === "invalid" ? 400 : 409;
         throw error;
     }
     desktopStudyEditSubmitted = true;
@@ -357,7 +359,9 @@ function renderDurableStudyResume(recoveryStatus) {
         const recovery = quizRecoveryController?.savedSessionSummary;
         const cleanEditedCheckpoint = recovery?.stale && Object.keys(saved.edited_question_snapshots || {}).length
             ? quizRecoveryController?.editedStudyCheckpoint?.(saved.id, saved.edited_study_carrier_fingerprint) : null;
-        if (recovery && !cleanEditedCheckpoint) {
+        const pendingEditedCheckpoint = recovery?.stale
+            ? quizRecoveryController?.pendingEditedStudyCheckpoint?.(saved) : null;
+        if (recovery && !cleanEditedCheckpoint && !pendingEditedCheckpoint) {
             if (recovery.stale) {
                 quizRecoveryController.showModeStartConflict();
             } else if (recovery.mode === "Study" && recovery.learningSessionId === saved.id) {
@@ -370,6 +374,10 @@ function renderDurableStudyResume(recoveryStatus) {
         button.disabled = true;
         studyModeStartPending = true;
         try {
+            if (pendingEditedCheckpoint && await desktopRecoveryEnabled()
+                    && (desktopRecoveryPending || desktopRecoveryWarnings.length)) {
+                throw new Error("An accepted native save still needs inspection. Reopen this profile before migrating the retained browser response.");
+            }
             examMode = false;
             learningSessionId = saved.id;
             recoverySessionId = createLearningSessionId();
@@ -386,6 +394,16 @@ function renderDurableStudyResume(recoveryStatus) {
             studyLearningEventSequence = saved.sequence;
             durableStudyReady = claimDurableStudy(true, {serverRecovery: true});
             const current = await durableStudyReady;
+            if (pendingEditedCheckpoint) {
+                const migrated=quizRecoveryController.migratePendingEditedCheckpoint(current,pendingEditedCheckpoint);
+                if (!migrated) throw new Error("The retained responses could not be verified or migrated. The earlier checkpoint is unchanged; do not discard it to resume.");
+                if (!(await restoreQuizRecoveryState(migrated))) {
+                    quizRecoveryController.refreshRecoveryPanel();
+                    return;
+                }
+                checkpointQuizRecovery();
+                return;
+            }
             applyStudyEditSnapshots(current);
             userAnswers = {};
             Object.entries(current.answers).forEach(([i, answer]) => {
@@ -418,9 +436,24 @@ function renderDurableStudyResume(recoveryStatus) {
     });
     if (local) {
         const alternative = document.createElement("p");
-        alternative.textContent = local.stale
-            ? "This browser still has work for an older quiz revision. Use its Start Over confirmation before taking over a current review."
-            : "This is a different review from the saved session in this browser. Resume that session first, or choose Start Over to discard only its browser recovery before taking over this review.";
+        const clean=local.stale && quizRecoveryController?.editedStudyCheckpoint?.(saved.id,saved.edited_study_carrier_fingerprint);
+        const pending=local.stale && quizRecoveryController?.pendingEditedStudyCheckpoint?.(saved);
+        if (clean || pending) {
+            alternative.textContent= pending
+                ? "This is the earlier carrier of the same Study review. Resume and take over will verify and retry the original pending responses. Do not Start Over."
+                : "This is the earlier carrier of the same Study review. Resume and take over will preserve its saved answers and view settings. No Start Over is needed.";
+            const browserPanel=document.querySelector(".quiz-recovery-panel");
+            const explanation=browserPanel?.querySelectorAll("p")[1];
+            if(explanation) explanation.textContent=alternative.textContent;
+            const title=browserPanel?.querySelector("#quizRecoveryTitle");
+            if(title) title.textContent="Continue this edited Study review";
+        } else {
+            alternative.textContent = local.stale
+                ? (local.pendingStudySaves
+                    ? "The pending responses remain in browser recovery, but this review cannot verify them against the current source. Do not Start Over unless you choose to discard these unsaved responses."
+                    : "This browser has an older quiz revision that cannot be verified for this review. Start Over explicitly discards its browser checkpoint only.")
+                : "This is a different review from the saved session in this browser. Resume that session first, or choose Start Over to discard only its browser recovery before taking over this review.";
+        }
         panel.append(alternative);
     }
     panel.append(description, button);
@@ -1155,7 +1188,8 @@ async function openStudyQuestionEditor() {
         const form = document.createElement("form");
         const intro = document.createElement("p");
         intro.textContent = "The source quiz updates immediately. This answered card keeps its original wording and grade."
-            + (desktopStudyEditContext ? " Local corrections use a protected recovery record (120 KiB limit)." : "");
+            + (desktopStudyEditContext ? " Local corrections use a protected recovery record (120 KiB limit)."
+                + (question.correct.length > 1 ? " Keep multiple correct choices." : " Keep exactly one correct choice.") : "");
         form.append(heading, intro);
         function input(labelText, value, limit, required) {
             const label = document.createElement("label");

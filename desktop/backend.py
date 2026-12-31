@@ -279,7 +279,8 @@ def main() -> int:
             try:
                 with actions.lock:
                     if path == "/_desktop/request/context" and method == "GET":
-                        value, code = {"enabled": True, "context": pending_requests.context(), "study_question_edit": True}, 200
+                        value, code = {"enabled": True, "context": pending_requests.context(), "study_question_edit": True,
+                                       "pending_study_edit": pending_requests.study_edit_recovery_notice()}, 200
                     elif path == "/_desktop/request/list" and method == "GET":
                         value, code = {"records": pending_requests.list_records()}, 200
                     elif path in {"/_desktop/request/status", "/_desktop/request/action", "/_desktop/request/ack", "/_desktop/request/study-edit-open", "/_desktop/request/discard-study-edit", "/_desktop/request/resolve-stale-review-mark"} and method == "POST":

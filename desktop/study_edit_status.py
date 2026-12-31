@@ -128,11 +128,18 @@ def study_edit_status(app, conn, payload, *, publication_pending):
         if (choices != [{"label": c["label"], "text": c["text"]} for c in stored]
                 or correct != [c["label"] for c in stored if c["is_correct"]]):
             return state("stale")
-        fixed = validate(payload.get("correction"), choices)
+        # The exact active source/owner has been checked. These are ordinary
+        # proposal mistakes, not stale or uncertain recovery outcomes.
+        try:
+            fixed = validate(payload.get("correction"), choices)
+        except ValueError as exc:
+            return state("invalid", detail=str(exc))
         original = {"question": live["question"], "choices": choices,
                     "correct": correct, "explanation": live.get("explanation") or ""}
-        if fixed == original or (len(fixed["correct"]) > 1) != (len(original["correct"]) > 1):
-            return state("stale")
+        if fixed == original:
+            return state("invalid", detail="Change the question, choices, answer key, or explanation before saving.")
+        if (len(fixed["correct"]) > 1) != (len(original["correct"]) > 1):
+            return state("invalid", detail="Keep the current single-answer or multi-answer question type.")
         return state("unknown" if publication_pending() else "absent")
     except (study.LearningPayloadError, ValueError, TypeError, KeyError, IndexError):
         return state("unknown")

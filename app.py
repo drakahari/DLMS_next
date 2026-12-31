@@ -3025,7 +3025,9 @@ def load_portal_config():
 
 browser_presence_manager = BrowserPresenceManager(
     _schedule_automatic_browser_shutdown,
-    runtime_eligible=_dlms_is_loopback_host(DLMS_SERVER_HOST),
+    # A native Local process is owned by the Desktop shell, not browser
+    # presence. Do not offer its users a nonfunctional shutdown preference.
+    runtime_eligible=_dlms_is_loopback_host(DLMS_SERVER_HOST) and not os.environ.get("DLMS_DESKTOP_PROFILE"),
 )
 
 
@@ -3043,7 +3045,7 @@ def _update_browser_presence(token, closed=False):
 
 def _configure_browser_presence_runtime(host):
     """Allow automatic shutdown only for an unambiguous loopback bind."""
-    eligible = _dlms_is_loopback_host(host)
+    eligible = _dlms_is_loopback_host(host) and not bool(os.environ.get("DLMS_DESKTOP_PROFILE"))
     browser_presence_manager.set_runtime_eligible(eligible)
     return eligible
 
