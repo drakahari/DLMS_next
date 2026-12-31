@@ -596,7 +596,23 @@ def delete_choice_from_question(dependencies, quiz_id, choice_id):
             "SELECT count(*) FROM choices WHERE question_id=? AND is_correct=1", (question_id,)).fetchone()[0] <= 1:
             flash("Select and save another correct answer before deleting this choice.", "error")
             return redirect(f"/edit_quiz/{quiz_id}")
+        # A correct choice deletion changes the key just like a full editor
+        # save. Retain contradictory old metadata, but clear redundancy that
+        # agreed with the original key inside this same publication transaction.
+        from dlms.services.legacy_choice_metadata import clear_edited_legacy_metadata
+        legacy = cur.execute("""SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title
+                                FROM questions q JOIN quizzes z ON z.id=q.quiz_id
+                                WHERE q.id=? AND q.quiz_id=?
+                                  AND (q.correct_letters IS NOT NULL OR q.correct_text IS NOT NULL)""",
+                             (question_id, quiz_id)).fetchone()
+        if legacy is not None and row["is_correct"]:
+            before = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?",
+                                 (question_id,)).fetchall()
         cur.execute("DELETE FROM choices WHERE id=?", (choice_id,))
+        if legacy is not None and row["is_correct"]:
+            after = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?",
+                                (question_id,)).fetchall()
+            clear_edited_legacy_metadata(cur, question_id, dict(legacy), before, after)
         dependencies.finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
         conn.rollback()

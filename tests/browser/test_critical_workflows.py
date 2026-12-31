@@ -19688,7 +19688,14 @@ def test_session_misses_keep_automatic_groups_across_smart_views(browser_stack):
             assert b.evaluate('document.querySelector("#libraryThisViewStat strong").textContent')=='2'
             assert b.evaluate('document.querySelector("#libraryFolderStat strong").textContent')=='0'
         completed=f'document.querySelector(`[data-quiz-id="{first_id}"]`).closest(".library-folder")'
-        assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='false'
+        if view=='unfinished':
+            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='true'
+            assert b.evaluate(f'!!document.querySelector(`[data-quiz-id="{first_id}"]`).getClientRects().length')
+            # Users can still collapse and reopen this section in the view.
+            b.click('.library-folder-completed-practice .library-folder-toggle-button')
+            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='false'
+        else:
+            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='false'
         b.click('.library-folder-completed-practice .library-folder-toggle-button')
         assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='true'
         assert b.evaluate('[...document.querySelectorAll(".library-folder-system")].every(f=>f.dataset.folderDraggable==="false"&&!f.querySelector(".library-reorder-controls"))')
@@ -19698,12 +19705,46 @@ def test_session_misses_keep_automatic_groups_across_smart_views(browser_stack):
     # A filtered view with no generated cards must preserve the browser's
     # earlier collapsed active group state, not prune its virtual identity.
     b.navigate(base+'/library?view=visible&smart=generated-practice')
+    b.wait_for('document.querySelector(".library-folder-completed-practice").classList.contains("collapsed")')
     b.click('[data-generated-practice-group=true] .library-folder-toggle-button')
     assert b.evaluate('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
+    collapsed_before=b.evaluate('getCollapsedLibraryFolders()')
+    b.navigate(base+'/library?view=visible&smart=unfinished')
+    b.wait_for('document.body.classList.contains("library-smart-view-ready")')
+    assert b.evaluate('getCollapsedLibraryFolders()')==collapsed_before
+    assert b.evaluate('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
+    assert b.evaluate(f'!!document.querySelector(`[data-quiz-id="{first_id}"]`).getClientRects().length')
+    b.evaluate("(()=>{const s=document.getElementById('librarySearch');s.value='no matching card';s.dispatchEvent(new Event('input'));return true})()")
+    b.wait_for('[...document.querySelectorAll(".library-quiz-card")].every(c=>!c.getClientRects().length)')
+    b.evaluate("(()=>{const s=document.getElementById('librarySearch');s.value='';s.dispatchEvent(new Event('input'));return true})()")
+    b.wait_for(f'!!document.querySelector(`[data-quiz-id="{first_id}"]`).getClientRects().length')
+    assert b.evaluate('getCollapsedLibraryFolders()')==collapsed_before
     b.navigate(base+'/library?view=visible&smart=ocr-imported')
     b.navigate(base+'/library?view=visible&smart=recently-added')
     b.wait_for('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
     assert registry_path.read_bytes()==registry_before
+
+
+def test_unfinished_smart_view_labels_real_saved_exam_and_study(browser_stack):
+    b=browser_stack.browser
+    exam_id,_=_new_regular_study_quiz(browser_stack,2)
+    b.click(".exam-mode-btn")
+    b.wait_for("examMode && examTimer !== null")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for(f'DLMSQuizRecovery.listStoredRecords().records.some(r=>r.quizId==="{exam_id}" && r.mode==="Exam")')
+    study_id,_=_new_regular_study_quiz(browser_stack,2)
+    b.click(".study-mode-btn")
+    b.wait_for("!!durableStudySession")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    b.navigate(browser_stack.base_url+"/library?smart=unfinished")
+    b.wait_for('document.body.classList.contains("library-smart-view-ready")')
+    assert b.evaluate('document.querySelector("#libraryThisViewStat strong").textContent')=="2"
+    for quiz_id,mode in ((exam_id,"Exam"),(study_id,"Study")):
+        card=f'document.querySelector(`[data-quiz-id="{quiz_id}"]`)'
+        assert b.evaluate(f'DLMSQuizRecovery.listStoredRecords().records.find(r=>r.quizId==="{quiz_id}").mode')==mode
+        assert b.evaluate(card+'.querySelector(".library-smart-match-reason").textContent')==f"{mode} session saved in this browser · ready to resume"
+        assert b.evaluate(card+'.getClientRects().length')>0
 
 
 def _mistake_browser_capture(b, name):

@@ -124,22 +124,42 @@
   const browserPresenceToken = makePresenceToken();
   let browserPresenceEnabled = false;
   let browserPresenceTimer = null;
-  const reportBrowserPresence = (eventName = 'present') => {
-    if (!browserPresenceEnabled) return Promise.resolve(false);
-    return fetch('/api/browser-presence', {
+  let browserPresencePageActive = true;
+  let browserPresenceEpoch = 0;
+  const reportBrowserPresence = async (eventName = 'present') => {
+    const epoch = browserPresenceEpoch;
+    const active = () => browserPresenceEnabled && browserPresencePageActive && epoch === browserPresenceEpoch;
+    if (!browserPresenceEnabled || (eventName === 'present' && !active())) return false;
+    const options = {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({token: browserPresenceToken, event: eventName}),
       keepalive: eventName === 'closed'
-    }).then(response => response.ok).catch(() => false);
+    };
+    try {
+      const response = await fetch('/api/browser-presence', options);
+      // A pagehide is best-effort only; never renew for a close or retry an
+      // earlier heartbeat after the page has closed or entered a new lifetime.
+      if (eventName !== 'present' || response.status !== 400 || !active()) return response.ok;
+      const rejection = await response.clone().json().catch(() => ({}));
+      if (rejection.code !== 'csrf_failed' || !active()) return false;
+      await window.dlmsRefreshCsrfToken();
+      if (!active()) return false;
+      // CSRFProtect rejected before the handler; send the exact heartbeat
+      // once, with the current cookie supplied by the same-origin fetch wrapper.
+      return (await fetch('/api/browser-presence', options)).ok;
+    } catch (_error) { return false; }
   };
   const startBrowserPresence = () => {
-    if (!browserPresenceEnabled) return;
+    if (!browserPresenceEnabled || !browserPresencePageActive) return;
+    browserPresenceEpoch += 1;
     if (browserPresenceTimer !== null) clearInterval(browserPresenceTimer);
     reportBrowserPresence();
     browserPresenceTimer = window.setInterval(reportBrowserPresence, 30000);
   };
   const stopBrowserPresence = () => {
+    browserPresencePageActive = false;
+    browserPresenceEpoch += 1;
     if (browserPresenceTimer !== null) clearInterval(browserPresenceTimer);
     browserPresenceTimer = null;
     reportBrowserPresence('closed');
@@ -150,7 +170,7 @@
     heartbeat: () => reportBrowserPresence()
   };
   window.addEventListener('pagehide', stopBrowserPresence);
-  window.addEventListener('pageshow', () => startBrowserPresence());
+  window.addEventListener('pageshow', () => { browserPresencePageActive = true; startBrowserPresence(); });
   portalConfigPromise.then(config => {
     browserPresenceEnabled = config?.automatic_browser_shutdown_enabled === true && config?.desktop_local_managed !== true;
     if (browserPresenceEnabled) startBrowserPresence();

@@ -714,7 +714,7 @@ function applyUnfinishedLibraryView() {
         );
         const reason = document.createElement("p");
         reason.className = "library-smart-match-reason";
-        const mode = record?.mode === "exam" ? "Exam" : "Study";
+        const mode = record?.mode === "Exam" ? "Exam" : "Study";
         reason.textContent = `${mode} session saved in this browser · ready to resume`;
         heading?.appendChild(reason);
     });
@@ -740,6 +740,13 @@ function applyUnfinishedLibraryView() {
         }
         empty.hidden = count !== 0;
     }
+    // Completed practice stays collapsed in normal browsing. In this view,
+    // reveal a matching unfinished retake without changing saved folder state.
+    document.querySelectorAll(".library-folder-completed-practice").forEach(folder => {
+        if (result.available && folder.querySelector(".library-quiz-card:not(.library-smart-view-excluded)")) {
+            setLibraryFolderCollapsed(folder, false);
+        }
+    });
     document.body.classList.add("library-smart-view-ready");
     updateLibraryFilters();
 }

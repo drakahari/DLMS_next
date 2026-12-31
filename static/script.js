@@ -2455,7 +2455,9 @@ function generatedPracticeStudyAnswers() {
 }
 
 async function requestGeneratedPracticeCompletion(mode, reference) {
-    const response = await fetch("/api/generated-practice/complete", {
+    // This follow-up is an ordinary Flask write even for a protected Local
+    // save. Only an explicit pre-handler CSRF rejection permits one exact retry.
+    const response = await studyFetch("/api/generated-practice/complete", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
@@ -2963,7 +2965,7 @@ async function savePendingExamAttempt() {
     renderExamResult(pending, "saving");
     try {
         const response = await persistDesktopOrWebAction("exam", pending.payload,
-            "/record_attempt", fetch);
+            "/record_attempt", studyFetch); // Native Local still uses its own managed action journal.
         const data = await response.json().catch(() => ({}));
         pending.retained = data.retained === true;
         pending.sourceChanged = data.code === "exam_source_changed";

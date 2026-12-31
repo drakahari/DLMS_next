@@ -5,8 +5,10 @@ Choose your edition first: **browser-based DLMS** opens your preferred browser;
 Both can be used locally. See [Choose your DLMS](../choose-your-dlms.md) for
 published downloads and platform-specific instructions.
 
-The 3.3.7 candidate is still in review. Use the filenames below only for the
-published 3.3.3 packages.
+The 3.3.12 source candidate is still in review. The filenames below are
+historical examples for published 3.3.3 packages only; use the package README
+and checksums from the release you actually install. For a schema 14 upgrade,
+follow the [offline upgrade and rollback guidance](17-maintenance-backup-and-data-management.md).
 
 For **Desktop 3.3.3**, follow the edition guide’s
 [Windows installer](../choose-your-dlms.md#install-and-open-desktop-on-windows),

@@ -212,7 +212,7 @@ questions with a qualifying incorrect Study answer. This is historical-mistake
 practice, not a list that automatically removes mastered questions. Creating a
 mix does not award learning credit or finish a source review.
 
-In the 3.3.7 candidate, you can also choose **Review missed Study
+You can also choose **Review missed Study
 questions** in Quiz Library or Study History. Using this action on an eligible
 quiz card preselects only that source quiz. Confirm the checked source scope
 and eligible count before creating a mix. After the save is confirmed, choose
@@ -321,7 +321,7 @@ Deleting Study history removes the corresponding mistake eligibility while
 leaving already-created quiz content intact. It can make unused pass members
 unavailable without making them completed.
 
-Schema 12 cannot be reversed by replacing the application binary. Before an
+The current schema 14 upgrade cannot be reversed by replacing the application binary. Before an
 upgrade, keep a verified full backup outside the data directory. Rollback needs a
 compatible older application and a pre-upgrade backup, with the upgraded profile
 preserved separately. Restoring the older backup loses later changes, including
