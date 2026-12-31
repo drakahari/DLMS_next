@@ -10191,7 +10191,9 @@ def test_external_ai_shared_review_editor_and_publication(browser_stack):
         )
     )
     assert len(published) == 2
-    assert published[0]["answer_mode"] == "multiple"
+    # New ordinary choice artifacts derive answer mode from the exact key;
+    # redundant review-only metadata is not persisted in the playable JSON.
+    assert "answer_mode" not in published[0]
     assert published[0]["correct"] == ["A", "B"]
     assert published[0]["explanation"] == "Reviewed neutral explanation."
     assert published[0]["concepts"] == ["browser-review", "neutral-concept"]
@@ -10206,6 +10208,24 @@ def test_external_ai_shared_review_editor_and_publication(browser_stack):
     assert browser.evaluate(
         "document.getElementById('qText').textContent.includes('neutral browser option')"
     ) is True
+    # Exercise real multi-select Study controls and verify the server's
+    # durable partial/complete grades, rather than the old redundant field.
+    browser.wait_for("durableStudySession !== null")
+    for label in ("A", "B"):
+        choice_index = browser.evaluate(f"quiz[index].choices.findIndex(choice=>choice.label==={json.dumps(label)})")
+        assert choice_index >= 0
+        browser.click(f"#choices .choice[data-index='{choice_index}']")
+        browser.wait_for("studyLearningEventSaves.size === 0")
+    assert browser.evaluate("document.querySelectorAll('#choices .correct-choice').length") == 2
+    session_id = browser.evaluate("learningSessionId")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as connection:
+        rows = connection.execute(
+            "SELECT payload_json,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+            (session_id,),
+        ).fetchall()
+    assert [(json.loads(payload)["selected"], grade) for payload, grade in rows] == [
+        (["A"], None), (["A", "B"], 1),
+    ]
 
 
 def test_external_ai_matching_review_and_publication(browser_stack):
