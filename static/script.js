@@ -614,6 +614,7 @@ async function practiceCompletedStudyMisses() {
         if (target.origin !== location.origin || !/^\/quizzes\/[A-Za-z0-9_.-]+\.html$/.test(target.pathname))
             throw new Error("The saved practice link is unavailable.");
         const notice = (result.replayed ? "Already created practice: " : "") + result.included + " verified missed question(s) from your completed review."
+            + (result.corrected ? " " + result.corrected + " corrected version(s) included as fresh practice; your original grades are unchanged." : "")
             + (result.skipped ? " " + result.skipped + " skipped (grading content changed, source unavailable/unverifiable, or unsupported)." : "");
         // The same quick-start mechanism used by the Library honors any
         // existing resume state, instead of replacing it with a new Study run.

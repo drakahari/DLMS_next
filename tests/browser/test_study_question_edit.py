@@ -258,3 +258,45 @@ def test_study_editor_focus_ring_clears_field_labels(browser_stack, width, scale
     browser.press_key("\ue00c")
     browser.wait_for("!document.querySelector('#studyQuestionEditDialog') && document.activeElement === document.querySelector('#studyQuestionEditControl button')")
     assert browser.evaluate("document.querySelector('#qText').textContent.includes('Completion question 1')")
+
+
+def test_corrected_missed_questions_open_as_fresh_practice(browser_stack):
+    browser=browser_stack.browser
+    browser_stack.base_url=browser_stack.base_url.replace('127.0.0.1','dlms-http.test')
+    quiz_id,html=_new_regular_study_quiz(browser_stack,3)
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession && document.querySelector('#choices .choice')")
+    session=browser.evaluate("learningSessionId")
+    for position,key in ((0,2),(1,1)):
+        browser.click("#choices .choice[data-index='1']")
+        browser.wait_for("studyLearningEventSaves.size===0")
+        browser.click("#choices .choice[data-index='0']")
+        browser.wait_for("studyLearningEventSaves.size===0 && !document.querySelector('#studyQuestionEditControl button').hidden")
+        browser.click("#studyQuestionEditControl button")
+        browser.wait_for("document.querySelector('#studyQuestionEditDialog[open]')")
+        browser.evaluate(f"""(() => {{
+            const form=document.querySelector('#studyQuestionEditDialog form');
+            form.querySelector('textarea').value='Corrected missed source {position+1}?';
+            [...form.querySelectorAll('input[type=checkbox]')].forEach((n,i)=>n.checked=i==={key});
+            return true;
+        }})()""")
+        browser.click("#studyQuestionEditDialog button[type=submit]")
+        browser.wait_for("!document.querySelector('#studyQuestionEditDialog') && document.querySelector('#choices .choice').disabled")
+        assert browser.evaluate(f"document.querySelector('#qText').textContent==='Completion question {position+1}?'")
+        browser.click("#nextBtn")
+    browser.click("#choices .choice[data-index='0']")
+    browser.wait_for("studyLearningEventSaves.size===0")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("studyCompletionMessage.includes('Review completed')")
+    with sqlite3.connect(browser_stack.data_root/'results.db') as db:
+        before=list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence',(session,)))
+        assert [r[0] for r in db.execute('SELECT was_correct FROM study_responses WHERE session_id=? ORDER BY sequence',(session,))]==[0,1,0,1,1]
+    browser.click("#practiceMissedQuestionsBtn")
+    browser.wait_for('location.pathname.startsWith("/quizzes/smart_review_") && quizRecoveryReady && !!durableStudySession && !examMode')
+    browser.wait_for('document.querySelector("#missedPracticeSummary")?.textContent.includes("2 corrected version(s) included as fresh practice")')
+    assert browser.evaluate('quiz.length')==2
+    assert browser.evaluate('learningSessionId')!=session
+    assert dict(browser.evaluate('rawQuiz.map(q=>[q.question,q.correct])'))=={"Corrected missed source 1?":["C"],"Corrected missed source 2?":["B"]}
+    with sqlite3.connect(browser_stack.data_root/'results.db') as db:
+        assert list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence',(session,)))==before
+        assert db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0]==1

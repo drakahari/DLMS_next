@@ -96,8 +96,10 @@ def create_study_mistake_blueprint(*, get_db, options, publish, registry_lock, a
         try:
             with registry_lock:
                 opts = options()
-                previous, payload, recorded, included, request_id = session_misses.prepare(conn, credentials, opts)
+                previous, payload, recorded, included, request_id, corrected = session_misses.prepare(conn, credentials, opts)
                 counts = dict(recorded=recorded, included=included, skipped=recorded-included)
+                if corrected:
+                    counts["corrected"] = corrected
                 if previous:
                     url = mistakes.destination(previous, opts)
                     if previous['state'] == 'published' and url:

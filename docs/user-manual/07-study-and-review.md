@@ -33,7 +33,11 @@ In browser or Desktop Server mode, select **Finish Review** and wait until the
 saved completion is acknowledged. Select **Practice missed questions** to open
 a focused Study review of verified, completely answered questions you got wrong
 in that session, including questions you later corrected. Each source appears
-once; questions with changed grading content or unavailable, unverifiable, or unsupported sources are reported as skipped.
+once. If you edited a missed original question during that review, DLMS includes
+its corrected version when the saved edit and current source can be verified.
+That is fresh practice; the original response and grade remain unchanged.
+Other changed grading content or unavailable, unverifiable, or unsupported
+sources are reported as skipped.
 No prior session, incomplete response, or assistance-only action is counted.
 If over 100 are eligible, DLMS refuses rather than silently truncating the set;
 use the broader Study mistakes composer for smaller selections. The saved

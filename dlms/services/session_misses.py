@@ -72,23 +72,105 @@ def _artifact_source(cur, qid, opts, cache):
     return cache[quiz_id].get(qid)
 
 
+def _edited_continuation(cur, session, opts):
+    # The inline editor atomically records the latest exact DB revision and
+    # artifact fingerprint after each accepted edit. No other edit is admitted
+    # into that session. A later external change must not be treated as one of
+    # the learner's accepted corrections.
+    manifest = json.loads(session["manifest_json"])
+    if session["purpose"] != "regular" or not manifest or not manifest[0].get("study_continuation"):
+        return None
+    revision, fingerprint = study.continuation_descriptor(session)
+    if revision != study.assessment_revision(cur, session["quiz_id"]):
+        return None
+    try:
+        questions = study.artifact(cur, session["quiz_id"], fingerprint,
+            registry=opts["registry"], data_folder=opts["data_folder"], artifact_names=opts["artifact_names"])
+    except study.StudyConflict:
+        return None
+    return (manifest, questions) if len(questions) == len(manifest) else None
+
+
+def _corrected_source(cur, session, item, saved, continuation):
+    """Verify an original miss against the OLD key, and the NEW source independently."""
+    if not continuation or not item.get("study_editable_source") or item.get("source_id"):
+        return None
+    manifest, questions = continuation
+    receipt = item["study_edit"]
+    proof = item.get("question_evidence_v1")
+    position = receipt["response"]["position"]
+    request = receipt.get("request")
+    if (type(position) is not int or not 0 <= position < len(manifest) or manifest[position] != item
+            or receipt["response"] != {"ok": True, "saved": True, "position": position}
+            or not isinstance(receipt.get("id"), str) or not receipt["id"]
+            or not isinstance(request, str) or len(request) != 64 or any(ch not in "0123456789abcdef" for ch in request)
+            or not isinstance(proof, dict) or proof.get("generated") is not False
+            or proof.get("quiz_id") != session["quiz_id"] or not valid_question_uid(proof.get("uid"))
+            or proof.get("canonical_uid") != proof["uid"] or proof.get("source_uid")
+            or not isinstance(proof.get("grading"), str) or len(proof["grading"]) != 64
+            or any(ch not in "0123456789abcdef" for ch in proof["grading"])):
+        return None
+    old = receipt["question"]
+    runtime = questions[position]
+    if (old.get("type", "choice") != "choice" or runtime.get("type", "choice") != "choice"
+            or any(question.get("image_url") or question.get("target") for question in (old, runtime))):
+        return None
+    from .study_question_edit import correct_labels
+    old_key = correct_labels(old)
+    labels = [choice["label"] for choice in old["choices"]]
+    if (not 2 <= len(labels) <= 26 or len(set(labels)) != len(labels) or not old_key
+            or len(set(old_key)) != len(old_key) or not set(old_key) <= set(labels)
+            or labels != [choice["label"] for choice in runtime["choices"]]):
+        return None
+    # A wrong complete answer is factual evidence about the original card,
+    # not an attempt at its corrected version. In particular a multi-answer
+    # correction can change the number of correct choices.
+    if not any(entry.get("questionType") == "choice" and entry.get("wasCorrect") is False
+            and entry.get("sessionId") == session["id"] and entry.get("quizId") == session["quiz_id"]
+            and entry.get("assessmentRevision") == session["assessment_revision"]
+            and entry.get("questionOrdinal") == position + 1 and isinstance(entry.get("selected"), list)
+            and len(entry["selected"]) == len(old_key) and len(set(entry["selected"])) == len(old_key)
+            and set(entry["selected"]) <= set(labels) and set(entry["selected"]) != set(old_key) for entry in saved):
+        return None
+    qid = item["id"]
+    row = cur.execute("SELECT id,media_json FROM questions WHERE quiz_id=? ORDER BY question_number,id LIMIT 1 OFFSET ?",
+                      (session["quiz_id"], position)).fetchone()
+    if not row or row["id"] != qid or json.loads(row["media_json"] or "{}") != {}:
+        return None
+    current = study._study_question_evidence(cur, qid, runtime=runtime)
+    if not current or {k:v for k,v in current.items() if k != "grading"} != {k:v for k,v in proof.items() if k != "grading"}:
+        return None
+    return current
+
+
 def selection(cur, session, groups, opts):
     """Prove each missed source against its saved grading snapshot; never guess."""
     eligible, evidence_cache, artifacts = {}, {}, {}
+    continuation = None
+    continuation_checked = False
     for qid, observations in groups.items():
         try:
             for item, saved_records in observations:
                 saved = [payload for payload, live_id in saved_records if live_id == item["id"]]
-                if not saved or "study_edit" in item:
+                if not saved:
                     continue
-                proof = item.get("question_evidence_v1")
-                if not isinstance(proof, dict) or not valid_question_uid(proof.get("uid")):
-                    continue
-                if study.study_question_evidence_matches(
-                    cur, item, question_id=item["id"], quiz_id=session["quiz_id"], cache=evidence_cache
-                ) is not True:
-                    continue
-                source = item.get("source_evidence_v1") if item.get("source_id") else proof
+                corrected = "study_edit" in item
+                if corrected:
+                    if not continuation_checked:
+                        continuation_checked = True
+                        continuation = _edited_continuation(cur, session, opts)
+                    if qid != item["id"]:
+                        continue
+                    source = _corrected_source(cur, session, item, saved, continuation)
+                else:
+                    proof = item.get("question_evidence_v1")
+                    if not isinstance(proof, dict) or not valid_question_uid(proof.get("uid")):
+                        continue
+                    if study.study_question_evidence_matches(
+                        cur, item, question_id=item["id"], quiz_id=session["quiz_id"], cache=evidence_cache
+                    ) is not True:
+                        continue
+                    source = item.get("source_evidence_v1") if item.get("source_id") else proof
                 if (not source or source["generated"] or not valid_question_uid(source["uid"])
                         or cur.execute("SELECT count(*) FROM questions WHERE question_uid=?", (source["uid"],)).fetchone()[0] != 1):
                     continue
@@ -97,7 +179,11 @@ def selection(cur, session, groups, opts):
                     continue
                 # Reconfirm saved answers were complete and the source artifact
                 # agrees with the live question. Do not repair malformed content.
-                if payload["type"] == "choice":
+                if corrected:
+                    # Completeness was already proved against the original
+                    # saved key in _corrected_source, not the newly fixed key.
+                    complete = payload["type"] == "choice"
+                elif payload["type"] == "choice":
                     labels = set(c["label"] for c in payload["choices"])
                     count = len(payload["correct"])
                     complete = any(s.get("questionType") == "choice" and isinstance(s["selected"], list)
@@ -115,7 +201,7 @@ def selection(cur, session, groups, opts):
                     continue
                 revision = mistakes.digest({"question_revision": study.question_revision(cur, qid),
                                              "grading_content": mistakes.grading_content(payload, opts)})
-                eligible[str(qid)] = (revision, source["quiz_id"], payload)
+                eligible[str(qid)] = (revision, source["quiz_id"], payload, corrected)
                 break
         except (ValueError, KeyError, TypeError, OSError, IndexError):
             continue
@@ -180,6 +266,7 @@ def prepare(conn, credentials, opts):
     if old:
         stored = _receipt_selection(old, session, groups, generation, request_id)
         if old["state"] != "retryable":
+            corrected = 0
             if old["state"] == "published":
                 destination = cur.execute("SELECT generation_kind FROM quizzes WHERE id=?", (old["quiz_id"],)).fetchone()
                 if not destination:
@@ -192,10 +279,11 @@ def prepare(conn, credentials, opts):
                 current = selection(cur, session, groups, opts)
                 if not set(stored) <= set(current):
                     raise mistakes.Conflict("Practice was already created, but grading content changed or a source is no longer verifiable. The saved practice is retained; no replacement was created.")
+                corrected = sum(current[qid][3] for qid in stored)
                 if not _destination_matches(cur, old["quiz_id"], stored, opts):
                     raise mistakes.Conflict("Practice was already created, but its saved questions or source lineage changed. The saved practice is retained; no replacement was created.")
             conn.commit()
-            return dict(old), [], len(groups), len(stored), request_id
+            return dict(old), [], len(groups), len(stored), request_id, corrected
     eligible = selection(cur, session, groups, opts)
     if len(eligible) > mistakes.MAX_BATCH:
         raise ValueError(f"{len(eligible)} verified missed questions exceed the supported single-practice limit of {mistakes.MAX_BATCH}. No questions were truncated or quiz created.")
@@ -221,7 +309,7 @@ def prepare(conn, credentials, opts):
     payload = [record[2] for record in eligible.values()]
     for number, question in enumerate(payload, 1):
         question["number"] = number
-    return None, payload, len(groups), len(selected), request_id
+    return None, payload, len(groups), len(selected), request_id, sum(record[3] for record in eligible.values())
 
 
 def publication_callback(credentials, request_id, options):
