@@ -13,7 +13,7 @@ from dlms.runtime import (
 )
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.3.12"
+APP_VERSION = "3.3.13"
 
 # Handle the Original command line before importing Flask or touching a
 # profile. Desktop and WSGI import this module and keep normal initialization.

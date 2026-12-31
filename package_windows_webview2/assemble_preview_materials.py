@@ -49,7 +49,7 @@ def main():
     args = parser.parse_args()
     from .build import source_backend_version
     version = source_backend_version()
-    if version not in ('3.3.2', '3.3.3', '3.3.4', '3.3.5', '3.3.6', '3.3.7', '3.3.8', '3.3.9', '3.3.10', '3.3.11', '3.3.12'):
+    if version not in ('3.3.2', '3.3.3', '3.3.4', '3.3.5', '3.3.6', '3.3.7', '3.3.8', '3.3.9', '3.3.10', '3.3.11', '3.3.12', '3.3.13'):
         raise ValueError('No Windows recipient-material recipe for this release')
     args.output.mkdir(parents=True, exist_ok=False)
     args.delivery.mkdir(parents=True, exist_ok=False)
