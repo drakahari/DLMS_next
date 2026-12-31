@@ -27,6 +27,19 @@ other options remain useful when you already know the kind of review you want.
 These options reuse the same local quizzes and saved learning evidence. They do
 not alter the source questions, and none of them requires an AI service.
 
+## Practice misses from the review you just finished
+
+In browser or Desktop Server mode, select **Finish Review** and wait until the
+saved completion is acknowledged. Select **Practice missed questions** to open
+a focused Study review of verified, completely answered questions you got wrong
+in that session, including questions you later corrected. Each source appears
+once; questions with changed grading content or unavailable, unverifiable, or unsupported sources are reported as skipped.
+No prior session, incomplete response, or assistance-only action is counted.
+If over 100 are eligible, DLMS refuses rather than silently truncating the set;
+use the broader Study mistakes composer for smaller selections. The saved
+original review, Learning Scope preferences and existing composition passes
+remain unchanged. Desktop Local does not offer this action.
+
 ## Start with Study next
 
 Use the main Dashboard suggestion, or open **More review options** when other

@@ -538,6 +538,43 @@ class ContentPackValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ZIP expands beyond the permitted size limit"):
                 dlms._inspect_content_pack_zip(str(path))
 
+    def test_zip_special_modes_and_mismatched_directory_types_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for index, (name, mode) in enumerate((
+                ("pack/item", stat.S_IFIFO), ("pack/item", stat.S_IFCHR),
+                ("pack/item", stat.S_IFSOCK), ("pack/item/", stat.S_IFREG),
+                ("pack/item", stat.S_IFDIR),
+            )):
+                with self.subTest(name=name, mode=mode):
+                    path = Path(directory, f"mode-{index}.zip")
+                    member = zipfile.ZipInfo(name)
+                    member.create_system = 3
+                    member.external_attr = (mode | 0o644) << 16
+                    with zipfile.ZipFile(path, "w") as archive:
+                        archive.writestr(member, b"")
+                    with self.assertRaisesRegex(ValueError, "unsupported member type"):
+                        dlms._inspect_content_pack_zip(str(path))
+
+    def test_zip_stream_limits_and_highly_compressible_valid_member(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "compressed.zip"
+            data = b"x" * 65537
+            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("pack/one.json", data)
+                archive.writestr("pack/two.json", data)
+            dlms._inspect_content_pack_zip(str(path))
+            with mock.patch.object(dlms, "CONTENT_PACK_IMPORT_MAX_SINGLE_FILE", len(data)-1):
+                with self.assertRaisesRegex(ValueError, "ZIP member is too large"):
+                    dlms._extract_content_pack_zip(str(path), str(root / "member-limited"))
+            with mock.patch.object(dlms, "CONTENT_PACK_IMPORT_MAX_UNCOMPRESSED", len(data)+10):
+                with self.assertRaisesRegex(ValueError, "ZIP expands beyond the permitted size limit"):
+                    dlms._extract_content_pack_zip(str(path), str(root / "total-limited"))
+            # Legitimate highly compressible data remains accepted.
+            dlms._extract_content_pack_zip(str(path), str(root / "valid"))
+            for name in ("one.json", "two.json"):
+                self.assertEqual(data, (root / "valid" / "pack" / name).read_bytes())
+
     def test_catalog_order_and_summary_use_live_app_discovery(self):
         with tempfile.TemporaryDirectory(prefix="dlms-pack-catalog-") as directory:
             root = Path(directory)

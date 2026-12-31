@@ -249,6 +249,16 @@ def save_edited_quiz(dependencies, quiz_id):
     ts = int(time.time())
     quiz_logo = request.files.get("quiz_logo")
 
+    from dlms.services.legacy_choice_metadata import clear_edited_legacy_metadata
+    # Capture only legacy rows carrying redundant keys, before the form updates them.
+    legacy = []
+    for row in cur.execute("""SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title
+                              FROM questions q JOIN quizzes z ON z.id=q.quiz_id
+                              WHERE q.quiz_id=? AND (q.correct_letters IS NOT NULL OR q.correct_text IS NOT NULL)""",
+                           (quiz_id,)).fetchall():
+        before = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?", (row["id"],)).fetchall()
+        legacy.append((dict(row), before))
+
     # =========================
     # SAVE CURRENT FORM VALUES FIRST
     # =========================
@@ -318,6 +328,11 @@ def save_edited_quiz(dependencies, quiz_id):
             """,
             (new_choice_text, is_correct, new_label, choice_id)
         )
+
+    # Update only keys actually changed by this form, within its transaction.
+    for row, before in legacy:
+        after = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?", (row["id"],)).fetchall()
+        clear_edited_legacy_metadata(cur, row["id"], row, before, after)
 
     matching_pairs = cur.execute(
         """
@@ -433,37 +448,8 @@ def save_edited_quiz(dependencies, quiz_id):
         if count > 10:
             count = 10
 
-        existing = cur.execute(
-            """
-            SELECT label
-            FROM choices
-            WHERE question_id = ?
-            ORDER BY choice_order, label, id
-            """,
-            (question_id,)
-        ).fetchall()
-
-        used_labels = {row[0] for row in existing}
-
-        added = 0
-        label_index = 0
-
-        while added < count and label_index < 26:
-            label = chr(ord("A") + label_index)
-
-            if label not in used_labels:
-                cur.execute(
-                    """
-                    INSERT INTO choices (question_id, label, text, is_correct, choice_order)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (question_id, label, f"Option {label}", 0, cur.execute("SELECT COALESCE(MAX(choice_order), -1)+1 FROM choices WHERE question_id=?", (question_id,)).fetchone()[0])
-                )
-
-                used_labels.add(label)
-                added += 1
-
-            label_index += 1
+        if _add_available_choices(cur, question_id, count) < count:
+            flash("Only 26 single-letter answer choices are supported.", "warning")
 
         try:
             _publish_quiz_edit_request(
@@ -539,6 +525,19 @@ def delete_question_from_quiz(dependencies, quiz_id, question_id):
 
     return redirect(f"/edit_quiz/{quiz_id}")
 
+def _add_available_choices(cur, question_id, count):
+    # Both editor entry points share the same finite A–Z allocation.
+    existing = cur.execute("SELECT label FROM choices WHERE question_id=?", (question_id,)).fetchall()
+    used = {row[0] for row in existing}
+    available = [chr(code) for code in range(ord("A"), ord("Z") + 1) if chr(code) not in used]
+    added = available[:min(count, max(0, 26 - len(existing)))]
+    order = cur.execute("SELECT COALESCE(MAX(choice_order), -1)+1 FROM choices WHERE question_id=?", (question_id,)).fetchone()[0]
+    cur.executemany(
+        "INSERT INTO choices (question_id,label,text,is_correct,choice_order) VALUES (?,?,?,?,?)",
+        [(question_id,label,f"Option {label}",0,order+i) for i,label in enumerate(added)],
+    )
+    return len(added)
+
 def add_choices_to_question(dependencies, quiz_id, question_id):
     get_db = dependencies.get_db
     _finish_quiz_mutation = dependencies.finish_quiz_mutation
@@ -563,37 +562,8 @@ def add_choices_to_question(dependencies, quiz_id, question_id):
     if count > 10:
         count = 10
 
-    existing = cur.execute(
-        """
-        SELECT label
-        FROM choices
-        WHERE question_id = ?
-        ORDER BY choice_order, label, id
-        """,
-        (question_id,)
-    ).fetchall()
-
-    used_labels = {row[0] for row in existing}
-
-    added = 0
-    label_index = 0
-
-    while added < count:
-        label = chr(ord("A") + label_index)
-
-        if label not in used_labels:
-            cur.execute(
-                """
-                INSERT INTO choices (question_id, label, text, is_correct, choice_order)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (question_id, label, f"Option {label}", 0, cur.execute("SELECT COALESCE(MAX(choice_order), -1)+1 FROM choices WHERE question_id=?", (question_id,)).fetchone()[0])
-            )
-
-            used_labels.add(label)
-            added += 1
-
-        label_index += 1
+    if _add_available_choices(cur, question_id, count) < count:
+        flash("Only 26 single-letter answer choices are supported.", "warning")
 
     try:
         _finish_quiz_mutation(conn, quiz_id)

@@ -920,6 +920,67 @@ class ExamPlanTests(unittest.TestCase):
             independent=conn.execute('SELECT id FROM questions WHERE quiz_id=?',(other,)).fetchone()[0]
         self.assertIn(source,recorded);self.assertNotIn(independent,recorded)
 
+    def test_exam_only_breakdown_uses_verified_current_revision_and_reset(self):
+        pid = self.create()
+        now = datetime(2026, 10, 19, 18, tzinfo=timezone.utc)
+        before = self.report(pid, now)
+        self.assertEqual([item['key'] for item in before['breakdown']], ['new'])
+        exam = self.client.post('/record_attempt', headers=self.headers, json={
+            'quizId': self.quiz_id, 'attemptId': 'exam-only-label',
+            'mode': 'Exam', 'score': 1, 'total': 1, 'percent': 100,
+            'fingerprint': self.fingerprint(self.quiz_id), 'answerEncoding': 'choice-labels-v1',
+            'responseDetails': [{'attemptQuestionNumber': 1, 'questionType': 'choice',
+                                 'wasCorrect': True, 'selected': ['A']}],
+            'missedDetails': [],
+        })
+        self.assertEqual(exam.status_code, 200, exam.json)
+        report = self.report(pid, now)
+        self.assertEqual([item['key'] for item in report['breakdown']], ['refresh'])
+        with closing(dlms.get_db()) as conn, conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM attempt_answers').fetchone()[0], 0)
+            qid, uid = conn.execute('SELECT id,question_uid FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()
+            self.assertEqual(plans.recorded_answer_sources(conn.cursor(), report['snapshot']), {qid})
+            conn.execute('UPDATE questions SET question_uid=? WHERE id=?', ('f'*32, qid))
+            self.assertEqual(plans.recorded_answer_sources(conn.cursor(), report['snapshot']), set())
+            conn.execute('UPDATE questions SET question_uid=? WHERE id=?', (uid, qid))
+            conn.execute("UPDATE questions SET question_text='Changed after Exam' WHERE id=?", (qid,))
+            self.assertEqual(plans.recorded_answer_sources(conn.cursor(), report['snapshot']), set())
+            conn.rollback()
+        restore.reset_learning_intelligence_core(dlms.DB_PATH)
+        after = self.report(pid, now)
+        self.assertEqual([item['key'] for item in after['breakdown']], ['new'])
+        with closing(dlms.get_db()) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM attempts').fetchone()[0], 1)
+            self.assertEqual(conn.execute('SELECT count(*) FROM learning_events').fetchone()[0], 0)
+
+    def test_generated_exam_breakdown_keeps_exact_source_lineage(self):
+        pid = self.create()
+        generated = self.client.post(f'/api/exam-plans/{pid}/generate',
+                                     json=self.request_data(pid), headers=self.headers)
+        self.assertEqual(generated.status_code, 200, generated.json)
+        with closing(dlms.get_db()) as conn:
+            generated_id = conn.execute("SELECT id FROM quizzes WHERE generation_kind='adaptive_study'").fetchone()[0]
+        exam = self.client.post('/record_attempt', headers=self.headers, json={
+            'quizId': generated_id, 'attemptId': 'exam-generated-label',
+            'mode': 'Exam', 'score': 1, 'total': 1, 'percent': 100,
+            'fingerprint': self.fingerprint(generated_id), 'answerEncoding': 'choice-labels-v1',
+            'responseDetails': [{'attemptQuestionNumber': 1, 'questionType': 'choice',
+                                 'wasCorrect': True, 'selected': ['A']}],
+            'missedDetails': [],
+        })
+        self.assertEqual(exam.status_code, 200, exam.json)
+        other, _ = self.publish(title='Identical independent wording', kind=None)
+        report = self.report(pid)
+        with closing(dlms.get_db()) as conn, conn:
+            source = conn.execute('SELECT id FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()[0]
+            independent = conn.execute('SELECT id FROM questions WHERE quiz_id=?', (other,)).fetchone()[0]
+            recorded = plans.recorded_answer_sources(conn.cursor(), report['snapshot'])
+            self.assertIn(source, recorded)
+            self.assertNotIn(independent, recorded)
+            conn.execute("UPDATE questions SET question_text='Changed source' WHERE id=?", (source,))
+            self.assertEqual(plans.recorded_answer_sources(conn.cursor(), report['snapshot']), set())
+            conn.rollback()
+
     def test_change_groups_bound_pages_same_titles_and_snapshot_ack(self):
         pid=self.create()
         for n in range(12):

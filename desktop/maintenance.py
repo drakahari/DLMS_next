@@ -41,7 +41,7 @@ SCOPE_EFFECTS = {
     "exam": "Removes saved Exam attempts and missed-question results. Study history, quizzes and settings remain.",
     "study": "Removes Study sessions, responses and Study learning evidence. Exam attempts, quizzes and settings remain.",
     "learning": "Resets learning estimates and schedules while keeping factual Study and Exam history.",
-    "quiz": "Removes quiz records, generated quiz pages and results. Study Packs, certifications and settings remain.",
+    "quiz": "Removes quiz records, generated quiz pages and results. Study Packs, certifications and settings remain; saved marks are retained as unavailable records.",
     "source": "Removes removable source packs, imports and their staging. External AI and OCR Matching reviews and published quiz dependencies are retained.",
     "settings": "Restores appearance, navigation and other application defaults. Quizzes and saved history remain.",
     "fresh": "Creates an empty active dataset while retaining existing backup ZIPs. Browser recovery evidence is quarantined.",

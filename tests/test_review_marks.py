@@ -81,6 +81,36 @@ class ReviewMarkTests(unittest.TestCase):
         saved=self.client.post('/api/study/session',json=claim,headers=self.headers)
         self.assertEqual(saved.json['session']['purpose'],'focused')
 
+    def test_marked_practice_library_presentation_completion_and_reset(self):
+        self.mark()
+        data = self.action_data()
+        generated = self.client.post('/api/review-marks/generate', json=data, headers=self.headers)
+        self.assertEqual(generated.status_code, 200, generated.json)
+        with closing(dlms.get_db()) as conn:
+            quiz_id = conn.execute("SELECT id FROM quizzes WHERE generation_kind='marked_practice'").fetchone()[0]
+        library = self.client.get('/library').get_data(as_text=True)
+        self.assertIn('data-generation-kind="marked_practice"', library)
+        self.assertIn('Marked Questions practice', library)
+        self.assertIn('data-generated-practice-group="true"', library)
+        self.assertIn('Source: <strong>Due review</strong>', library)
+        smart = self.client.get('/library?smart=generated-practice').get_data(as_text=True)
+        self.assertIn('data-generation-kind="marked_practice"', smart)
+        fixture = foundation.lifecycle.GeneratedPracticeLifecycleTests
+        saved = fixture.save_study(self, quiz_id, selected=['A'], was_correct=True)
+        self.assertEqual(saved.status_code, 200, saved.json)
+        completion = self.client.post('/api/generated-practice/complete',
+            json=fixture.completion_payload(self, quiz_id), headers=self.headers)
+        self.assertEqual(completion.status_code, 200, completion.json)
+        library = self.client.get('/library').get_data(as_text=True)
+        self.assertIn('Completed Generated Practice', library)
+        self.assertIn('Completed <time', library)
+        reset = self.client.post('/api/reset_quiz_library', headers=self.headers)
+        self.assertEqual(reset.status_code, 200, reset.json)
+        self.assertIn('Source deleted or unavailable', self.rows()[0]['practice_reason'])
+        self.assertEqual(self.client.post('/api/review-marks/generate', json=data, headers=self.headers).status_code, 409)
+        self.publish('Replacement identical wording', kind=None)
+        self.assertIn('Source deleted or unavailable', self.rows()[0]['practice_reason'])
+
     def test_excluded_unsupported_changed_deleted_and_renamed(self):
         self.mark(); registry=dlms.load_registry();registry[0]['title']='Renamed';registry[0]['folder']='Later';dlms.save_registry(registry)
         with closing(dlms.get_db()) as conn, conn:conn.execute("UPDATE quizzes SET title='Renamed' WHERE id=?",(self.quiz_id,))

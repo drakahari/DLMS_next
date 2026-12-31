@@ -19608,6 +19608,30 @@ def _study_mistakes_browser_source(stack):
     return qid, html, sid
 
 
+def test_practice_misses_after_completed_study(browser_stack):
+    b, root = browser_stack.browser, browser_stack.data_root
+    qid, source_html, sid = _study_mistakes_browser_source(browser_stack)
+    with sqlite3.connect(root/'results.db') as db:
+        before = list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,)))
+    for width in (320, 1280):
+        b.set_viewport(width, 900)
+        assert b.evaluate("!document.querySelector('#practiceMissedQuestionsBtn').hidden")
+        assert b.evaluate("document.querySelector('#practiceMissedQuestionsBtn').getBoundingClientRect().right <= innerWidth")
+    b.evaluate("""window.realPracticeFetch=fetch;window.dropPracticeAck=true;
+      window.fetch=async(u,o)=>{const r=await realPracticeFetch(u,o);
+      if(String(u).includes('/api/study/practice-misses')&&dropPracticeAck&&r.ok){dropPracticeAck=false;throw new Error('Lost practice acknowledgement');}return r;};true""")
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message").textContent.includes("Lost practice acknowledgement")')
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('location.pathname.startsWith("/quizzes/smart_review_") && quizRecoveryReady && !!durableStudySession && !examMode')
+    b.wait_for('document.querySelector("#missedPracticeSummary")?.textContent.includes("2 verified missed")')
+    assert b.evaluate('quiz.length') == 2
+    assert b.evaluate('learningSessionId') != sid
+    with sqlite3.connect(root/'results.db') as db:
+        assert db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0] == 1
+        assert list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,))) == before
+
+
 def _mistake_browser_capture(b, name):
     output = os.environ.get('DLMS_PRESENTATION_CAPTURE_DIR')
     if output:

@@ -1,4 +1,5 @@
 """Marked-question pages and existing Anki/generated-practice integrations."""
+from contextlib import closing
 import json
 import sqlite3
 import uuid
@@ -118,7 +119,8 @@ def create_review_mark_blueprint(deps):
                     marks.selection(db.cursor(),d,deps.options(db.cursor()),'practice')
                     db.execute("UPDATE review_mark_actions SET state='published',quiz_id=?,html=? WHERE request_id=? AND generation=? AND state='pending'",(quiz_id,html,d['request_id'],d['generation']))
                 def rollback():
-                    with deps.get_db() as db:
+                    # The transaction context commits or rolls back; closing also releases the connection.
+                    with closing(deps.get_db()) as db, db:
                         db.execute("UPDATE review_mark_actions SET state='retryable' WHERE request_id=? AND generation=? AND quiz_id IS NULL",(d['request_id'],d['generation']))
                 title='Marked practice — '+(selected[0]['title'] if len({m['quiz_id'] for m in selected})==1 else 'Selected quizzes')
                 _,html=deps.publish(title,payload,filename_prefix='marked_practice',generation_kind='marked_practice',snapshot_existing_assets=True,

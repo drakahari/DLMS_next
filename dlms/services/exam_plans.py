@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import learning, study_sessions as study
 from .attempts import LEARNING_QUESTION_TYPES
 from .learning_scope import build_learning_scope
-from .question_identity import is_generated_question, canonical_learning_identity
+from .question_identity import is_generated_question, canonical_learning_identity, valid_question_uid
 from .quiz_mutations import quiz_folder_identity_key
 
 
@@ -382,7 +382,7 @@ def coverage(cur, members, revisions, now):
                 first_mistake=len(first_mistake), corrected=len(corrected)), reviewed, before, contiguous
 
 
-def recorded_answer_sources(cur, members):
+def recorded_answer_sources(cur, members, *, answer_events=None):
     """Historical answer presence for labels only; never feeds learning estimates.
 
     Exact rows or explicit generated lineage only. No identical-text inference,
@@ -400,6 +400,34 @@ def recorded_answer_sources(cur, members):
             result.add(row['id'])
         elif row['is_generated_copy'] and row['source_question_uid'] in by_uid:
             result.add(by_uid[row['source_question_uid']])
+    # Contemporary Exam receipts live in learning_events, not attempt_answers.
+    # Use the same revision-verified events as the planner; a learning reset
+    # deletes them, so this label never replays or reconstructs discarded facts.
+    if answer_events is None:
+        answer_events = learning._deduplicated_learning_answer_events(cur)
+    exam_proofs = {}
+    for event in answer_events:
+        if event['event_type'] != 'exam_answer' or event['mode'] != 'Exam' or event['was_correct'] is None:
+            continue
+        proof = json.loads(event['response_json'])
+        uid = proof.get('question_uid')
+        if uid is not None and not valid_question_uid(uid):
+            continue
+        exam_proofs.setdefault(event['question_id'], set()).add(uid)
+    if exam_proofs:
+        for row in cur.execute("""SELECT id,is_generated_copy,source_question_uid,question_uid
+            FROM questions WHERE id IN (
+                SELECT question_id FROM learning_events WHERE event_type='exam_answer'
+            )"""):
+            proofs = exam_proofs.get(row['id'], set())
+            # Older verified receipts may have revision proof alone. If a UID
+            # was captured, it must still describe this exact question.
+            if row['question_uid'] not in proofs and None not in proofs:
+                continue
+            if not row['is_generated_copy'] and str(row['id']) in members:
+                result.add(row['id'])
+            elif row['is_generated_copy'] and row['source_question_uid'] in by_uid:
+                result.add(by_uid[row['source_question_uid']])
     return result
 
 
@@ -543,7 +571,7 @@ def summary(cur, plan, *, registry, folders, excluded, data_folder, quiz_folder,
                 fit=fit, outstanding=len(outstanding), workload=round(workload,1), low=round(len(outstanding)*config['pace_low']*factor,1),
                 high=round(len(outstanding)*config['pace_high']*factor,1), capacity=round(capacity,1), shortfall=round(max(0,workload-capacity),1),
                 coverage_shortfall=max(0,len(needs)*config['pace']*factor-capacity), estimated_batch=round(len(selected)*config['pace']*factor,1))
-    result['breakdown'] = selected_breakdown(selected, needs=needs, recorded=recorded_answer_sources(cur, members) if selected else set(), missed=missed, due=due)
+    result['breakdown'] = selected_breakdown(selected, needs=needs, recorded=recorded_answer_sources(cur, members, answer_events=events) if selected else set(), missed=missed, due=due)
     result['shortfall_rounded'] = (max(5, round(result['shortfall']/5)*5) if result['shortfall'] >= 5 else math.ceil(result['shortfall']))
     result['estimate_available'] = bool(ids)
     if not ids:

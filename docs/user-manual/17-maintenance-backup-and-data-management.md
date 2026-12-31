@@ -367,7 +367,8 @@ tied to the questions, and Quiz Library organization records.
 It preserves reusable source areas and configuration, including installed
 Study Packs and Content Packs, PDF & Image Import banks and drafts, Law Study
 content, settings and backgrounds, and existing backup archives. DLMS creates
-a safety backup first.
+a safety backup first. Saved marks remain as unavailable records after their
+source quizzes are removed; they are never attached to replacement questions.
 
 Because saved source banks and packs remain, you may be able to generate new
 quizzes from them later. Those new quizzes are not restorations of the deleted

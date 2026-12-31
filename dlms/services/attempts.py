@@ -807,11 +807,19 @@ def _web_exam_receipt(cur, data, verify_exam_artifact):
         # Only an exact, previously validated request can be a stale retry.
         # Compare it to the durable answer and miss rows without grading against
         # today's key. A missing row or a reset must never turn into a new save.
+        # The current question order can change after the original save.
+        # Reconstruct slot identities from its durable Exam events, then require
+        # the existing exact matching checks on summary, responses and misses.
         ids = [row[0] for row in cur.execute(
-            "SELECT id FROM questions WHERE quiz_id=? ORDER BY question_number,id", (quiz_id,)
+            """SELECT question_id FROM learning_events
+               WHERE attempt_id=? AND quiz_id=? AND event_type='exam_answer' AND mode='Exam'
+               ORDER BY id""", (attempt_id, quiz_id)
         )]
         if len(ids) != data["total"]:
-            raise ExamSourceChanged() from exc
+            # The receipt exists, but its durable answer evidence is missing
+            # or inconsistent. Reject it like a conflicting saved attempt
+            # (400), not an unsaved attempt against a changed source (409).
+            raise LearningPayloadError("attemptId already identifies a different attempt") from exc
         responses = sorted(data["responseDetails"], key=lambda row: row["attemptQuestionNumber"])
         return receipt, dict(
             retry_only=True, quiz_id=quiz_id, attempt_id=attempt_id, mode="Exam",
@@ -1111,6 +1119,7 @@ def persist_attempt(
                 SELECT label, text
                 FROM choices
                 WHERE question_id = ? AND is_correct = 1
+                ORDER BY choice_order, label, id
                 """,
                 (question_id,),
             )
@@ -1125,6 +1134,7 @@ def persist_attempt(
                     FROM choices
                     WHERE question_id = ?
                     AND label IN ({','.join('?' * len(selected_letters))})
+                    ORDER BY choice_order, label, id
                     """,
                     (question_id, *selected_letters),
                 )

@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import unicodedata
 import zipfile
 from datetime import datetime
@@ -707,6 +708,17 @@ def _safe_zip_member_name(name):
     return "/".join(parts)
 
 
+def _validate_zip_member_kind(info, normalized):
+    """Only ordinary files and directory entries belong in a Study Pack."""
+    kind = stat.S_IFMT((info.external_attr >> 16) & 0xFFFF)
+    if kind == stat.S_IFLNK:
+        raise ValueError(f"ZIP contains a symbolic link: {normalized}")
+    expected = stat.S_IFDIR if info.is_dir() else stat.S_IFREG
+    # Some ZIP writers omit the Unix type bits entirely; allow that format.
+    if kind not in {0, expected}:
+        raise ValueError(f"ZIP contains an unsupported member type: {normalized}")
+
+
 def _inspect_content_pack_zip(
     zip_path,
     *,
@@ -735,9 +747,7 @@ def _inspect_content_pack_zip(
             if key in seen_names:
                 raise ValueError(f"ZIP contains duplicate path: {normalized}")
             seen_names.add(key)
-            unix_mode = (info.external_attr >> 16) & 0xFFFF
-            if (unix_mode & 0o170000) == 0o120000:
-                raise ValueError(f"ZIP contains a symbolic link: {normalized}")
+            _validate_zip_member_kind(info, normalized)
 
             if info.is_dir():
                 continue

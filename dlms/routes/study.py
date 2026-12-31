@@ -80,7 +80,11 @@ def create_study_blueprint(dependencies):
 
     @bp.post("/api/study/finish")
     def finish():
-        return write(lambda conn, data: study.finish(conn, data, **artifact_options()))
+        def complete(conn, data):
+            result = study.finish(conn, data, **artifact_options())
+            result["missed_practice_available"] = study.inline_question_edit_allowed()
+            return result
+        return write(complete)
 
     @bp.post("/api/study/position")
     def position():

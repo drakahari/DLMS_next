@@ -383,13 +383,19 @@ def _randomize_staged_ai_answer_positions(
     return corrections
 
 
-def _extract_content_pack_zip(zip_path, stage_root, *, safe_zip_member_name):
+def _extract_content_pack_zip(
+    zip_path, stage_root, *, safe_zip_member_name,
+    max_uncompressed_bytes, max_single_file_bytes,
+):
     """Safely extract a previously inspected Study Pack ZIP."""
     os.makedirs(stage_root, exist_ok=False)
     real_stage = os.path.realpath(stage_root)
+    from .content_packs import _validate_zip_member_kind
+    total_written = 0
     with zipfile.ZipFile(zip_path, "r") as archive:
         for info in archive.infolist():
             normalized = safe_zip_member_name(info.filename)
+            _validate_zip_member_kind(info, normalized)
             target = os.path.realpath(os.path.join(stage_root, normalized))
             if target != real_stage and not target.startswith(real_stage + os.sep):
                 raise ValueError("ZIP path escapes staging directory")
@@ -397,8 +403,25 @@ def _extract_content_pack_zip(zip_path, stage_root, *, safe_zip_member_name):
                 os.makedirs(target, exist_ok=True)
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            with archive.open(info, "r") as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+            written = 0
+            # Enforce the same limits on actual bytes before writing each
+            # chunk. Reading to EOF also lets ZipFile verify each member CRC.
+            with archive.open(info, "r") as src, open(target, "xb") as dst:
+                while True:
+                    chunk = src.read(64 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    total_written += len(chunk)
+                    if written > max_single_file_bytes:
+                        raise ValueError(f"ZIP member is too large: {normalized}")
+                    if total_written > max_uncompressed_bytes:
+                        raise ValueError("ZIP expands beyond the permitted size limit")
+                    if written > info.file_size:
+                        raise ValueError(f"ZIP member size does not match its metadata: {normalized}")
+                    dst.write(chunk)
+            if written != info.file_size:
+                raise ValueError(f"ZIP member size does not match its metadata: {normalized}")
 
 
 def _content_pack_stage_path(token, *, token_pattern, staging_folder):

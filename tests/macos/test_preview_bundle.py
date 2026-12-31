@@ -259,10 +259,25 @@ class PackagingIdentityTests(unittest.TestCase):
         identity = dict(application_base=head, clean_unmodified_build=True,
                         source_state='Clean committed maintenance source',
                         packaging_patch=dict(changed_files=[], sha256=hashlib.sha256(b'').hexdigest()))
-        for label in ('8.7.6', '8.7.6 RC2'):
+        for label in ('8.7.6', '8.7.6 RC2', '3.3.10', '3.3.11', '3.3.12'):
             with self.subTest(label=label), patch.object(materials, 'verified_source', return_value=(identity, b'')), \
                     patch('desktop.build_info.application_version', return_value=label):
                 self._check_materials(identity, b'')
+
+    def _assert_no_stale_identity(self, document):
+        # Match the old release number itself, not the shared prefix of newer
+        # releases such as 3.3.10 and 3.3.11.
+        self.assertNotRegex(document, r'(?<![0-9])3\.3\.1(?![0-9])')
+        self.assertNotRegex(document, r'macos-331(?![0-9])')
+
+    def test_stale_identity_exclusions_match_complete_release_numbers(self):
+        for current in ('Application 3.3.10, macos-3310-stable1',
+                        'Application 3.3.11, macos-3311-stable1'):
+            with self.subTest(current=current):
+                self._assert_no_stale_identity(current)
+        for stale in ('Application 3.3.1 RC1', 'macos-331-stable1'):
+            with self.subTest(stale=stale), self.assertRaises(AssertionError):
+                self._assert_no_stale_identity(stale)
 
     def _check_materials(self, identity, overlay):
         from package_macos import preview_materials as materials
@@ -304,8 +319,7 @@ class PackagingIdentityTests(unittest.TestCase):
             handoff = (notices / 'BUILD_AND_REPLACEMENT.md').read_text()
             proposal = (notices / 'RELEASE_PROPOSAL.md').read_text()
             for document in (handoff, proposal):
-                self.assertNotIn('3.3.1', document)
-                self.assertNotIn('macos-331', document)
+                self._assert_no_stale_identity(document)
                 for field in (version, release, candidate['source_commit'], '412'):
                     self.assertIn(field, document)
             self.assertIn('--expected-commit ' + identity['application_base'], handoff)

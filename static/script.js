@@ -41,6 +41,9 @@ let generatedPracticeStatus = null;
 let studyCompletionInProgress = false;
 let studyCompletionFailed = false;
 let studyCompletionMessage = "";
+let missedPracticeCredentials = null;
+let missedPracticePending = false;
+let missedPracticeNotice = "";
 let studyCompletionRevision = 0;
 let pendingGeneratedPracticeCompletion = null;
 
@@ -374,6 +377,14 @@ function ensureStudyLearningEventStatus() {
     });
     status.appendChild(retry);
 
+    const practice = document.createElement("button");
+    practice.type = "button";
+    practice.id = "practiceMissedQuestionsBtn";
+    practice.textContent = "Practice missed questions";
+    practice.hidden = true;
+    practice.addEventListener("click", () => { void practiceCompletedStudyMisses(); });
+    status.appendChild(practice);
+
     choices.insertAdjacentElement("afterend", status);
     return status;
 }
@@ -391,7 +402,14 @@ function updateStudyLearningEventStatus() {
 
     const message = status.querySelector(".study-learning-save-message");
     const retry = status.querySelector(".study-learning-save-retry");
-    if (!failed.length && !retrying && !studyCompletionMessage && !studyCompletionInProgress) {
+    const practice = status.querySelector("#practiceMissedQuestionsBtn");
+    if (practice) {
+        practice.hidden = examMode || !missedPracticeCredentials
+            || missedPracticeCredentials.sessionId !== learningSessionId;
+        practice.disabled = missedPracticePending || studyCompletionInProgress;
+    }
+    if (!failed.length && !retrying && !studyCompletionMessage && !studyCompletionInProgress
+        && (!practice || practice.hidden)) {
         status.hidden = true;
         return;
     }
@@ -415,6 +433,42 @@ function updateStudyLearningEventStatus() {
     if (retry) {
         retry.hidden = failed.length === 0 && !studyCompletionFailed;
         retry.disabled = retrying || studyCompletionInProgress;
+    }
+}
+
+async function practiceCompletedStudyMisses() {
+    if (!missedPracticeCredentials || missedPracticePending || examMode
+        || missedPracticeCredentials.sessionId !== learningSessionId) return;
+    const credentials = missedPracticeCredentials;
+    missedPracticePending = true;
+    studyCompletionMessage = "Preparing verified misses from this completed review…";
+    updateStudyLearningEventStatus();
+    try {
+        const result = await studyRequest("/api/study/practice-misses", credentials);
+        if (credentials !== missedPracticeCredentials || learningSessionId !== credentials.sessionId) return;
+        if (!result.url) {
+            studyCompletionMessage = result.recorded
+                ? "No verified missed questions are available. " + result.skipped + " skipped (grading content changed, source unavailable/unverifiable, or unsupported)."
+                : "No complete incorrect answers were saved in this review. Nothing was created.";
+            return;
+        }
+        const target = new URL(result.url, location.origin);
+        if (target.origin !== location.origin || !/^\/quizzes\/[A-Za-z0-9_.-]+\.html$/.test(target.pathname))
+            throw new Error("The saved practice link is unavailable.");
+        const notice = (result.replayed ? "Already created practice: " : "") + result.included + " verified missed question(s) from your completed review."
+            + (result.skipped ? " " + result.skipped + " skipped (grading content changed, source unavailable/unverifiable, or unsupported)." : "");
+        // The same quick-start mechanism used by the Library honors any
+        // existing resume state, instead of replacing it with a new Study run.
+        sessionStorage.setItem("dlms.quick-start", JSON.stringify({
+            path: target.pathname, mode: "study", at: Date.now(), missedPracticeNotice: notice
+        }));
+        location.assign(target.pathname);
+    } catch (error) {
+        if (credentials === missedPracticeCredentials) studyCompletionMessage = error.message
+            || "Practice was not confirmed. Retry this same review; no duplicate quiz will be created.";
+    } finally {
+        missedPracticePending = false;
+        updateStudyLearningEventStatus();
     }
 }
 
@@ -613,7 +667,10 @@ function takeQuickStartIntent() {
         const intent = JSON.parse(entry);
         const age = Date.now() - intent?.at;
         if (intent?.path === location.pathname && ["study", "exam"].includes(intent.mode)
-            && age >= 0 && age < 30000) return intent.mode;
+            && age >= 0 && age < 30000) {
+            if (typeof intent.missedPracticeNotice === "string") missedPracticeNotice = intent.missedPracticeNotice.slice(0, 300);
+            return intent.mode;
+        }
     } catch (_error) { /* Leave the mode picker available. */ }
     return null;
 }
@@ -699,6 +756,16 @@ async function loadQuiz() {
         } catch (error) {
             setQuizModeButtonsEnabled(false);
             showQuizRecoveryNotice(error.message || "Desktop recovery status is unavailable.");
+        }
+        if (missedPracticeNotice) {
+            const notice = document.createElement("p");
+            notice.className = "quiz-recovery-notice";
+            notice.id = "missedPracticeSummary";
+            notice.setAttribute("role", "status");
+            notice.textContent = missedPracticeNotice;
+            const modePanel = document.getElementById("modeSelect");
+            const host = modePanel && !modePanel.classList.contains("hidden") ? modePanel : document.getElementById("quiz");
+            host?.prepend(notice);
         }
     } catch (err) {
         console.error("Failed to load quiz:", err);
@@ -2194,6 +2261,10 @@ async function finishGeneratedPracticeReview() {
             studyCompletionMessage = "Review saved, but this browser could not clear its resume point. Select Finish Review to retry.";
             return false;
         }
+        if (completion.missed_practice_available === true) {
+            const {answerEncoding, ...credentials} = studyCredentials();
+            missedPracticeCredentials = credentials;
+        }
         studyCompletionMessage = "Review completed. You can return to Dashboard or Quiz Library.";
         return true;
     } catch (error) {
@@ -2386,6 +2457,7 @@ async function restoreQuizRecoveryState(record) {
    START QUIZ (Study or Exam)
 ===================================================== */
 async function startQuiz(isExam) {
+    missedPracticeCredentials = null;
     if (studyQuestionEditedOnPage) {
         showQuizRecoveryNotice("Reload the quiz to start another Study or Exam with the corrected questions.");
         return;

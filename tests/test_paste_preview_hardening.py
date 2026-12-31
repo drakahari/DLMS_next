@@ -1,6 +1,8 @@
 """Regression coverage for paste cleanup, re-preview state and diagnostic controls."""
 import io
 import itertools
+import os
+import time
 import tempfile
 import unittest
 from html.parser import HTMLParser
@@ -158,6 +160,58 @@ class PastePreviewHardeningTests(unittest.TestCase):
             self.assertEqual(name, dlms.save_preview_logo(dlms.app, None, temp_logo_name=name))
             for bad in ("../temp_123.png", "/tmp/temp_123.png", "None", "temp_999.png"):
                 self.assertIsNone(dlms.save_preview_logo(dlms.app, None, temp_logo_name=bad))
+
+    def test_cleanup_only_discards_expired_regular_preview_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logos = Path(directory, "logos")
+            previews = logos / "_temp"
+            previews.mkdir(parents=True)
+            old, recent, malformed, final = (
+                previews / "temp_100.png", previews / "temp_200.png",
+                previews / "arbitrary.png", logos / "temp_logo_300.png",
+            )
+            for path in (old, recent, malformed, final):
+                path.write_bytes(b"synthetic")
+            expired = time.time() - 3601
+            for path in (old, malformed, final):
+                os.utime(path, (expired, expired))
+            directory_name = previews / "temp_400.png"
+            directory_name.mkdir()
+            os.utime(directory_name, (expired, expired))
+            link = previews / "temp_500.png"
+            link_created = False
+            try:
+                link.symlink_to(final)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                link_created = True
+            with mock.patch.object(dlms, "LOGO_FOLDER", str(logos)), mock.patch.object(dlms, "LOGO_TEMP_FOLDER", str(previews)):
+                dlms.cleanup_temp_logos()
+            self.assertFalse(old.exists())
+            self.assertTrue(all(path.exists() for path in (recent, malformed, final, directory_name)))
+            if link_created:
+                self.assertTrue(link.is_symlink())
+
+    def test_redirected_preview_directory_is_not_trusted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            logos = root / "logos"
+            logos.mkdir()
+            redirected = root / "outside"
+            redirected.mkdir()
+            target = redirected / "temp_123.png"
+            target.write_bytes(b"synthetic")
+            previews = logos / "_temp"
+            try:
+                previews.symlink_to(redirected, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("directory symlinks unavailable")
+            with mock.patch.object(dlms, "LOGO_FOLDER", str(logos)), mock.patch.object(dlms, "LOGO_TEMP_FOLDER", str(previews)), mock.patch.object(dlms, "_reencode_raster_file") as decoder:
+                self.assertIsNone(dlms.finalize_logo_from_request(dlms.app, 123, temp_logo_name=target.name))
+                self.assertIsNone(dlms.save_preview_logo(dlms.app, None, temp_logo_name=target.name))
+                decoder.assert_not_called()
+            self.assertEqual(b"synthetic", target.read_bytes())
 
     def test_preview_explains_scope_and_escapes_source(self):
         body = self.preview({"quiz_text": SOURCE+'\n<script id="source-marker">bad()</script>'}, render=True)

@@ -126,3 +126,55 @@ def test_oversize_recovery_does_not_echo_input_and_upload_keeps_diagnostics(prof
     uploaded = client.post("/process", data={"file": (BytesIO(TEXT.encode()), "synthetic.txt")}, headers=profile.headers)
     assert uploaded.status_code == 400 and "Download Parse Log" in uploaded.text
     assert inventory() == before
+
+
+def test_paste_finalization_respects_preview_boundary_and_accepts_valid_upload(profile, monkeypatch, tmp_path):
+    from PIL import Image
+
+    logos = tmp_path / "logos"
+    previews = logos / "_temp"
+    previews.mkdir(parents=True)
+    monkeypatch.setattr(dlms, "LOGO_FOLDER", str(logos))
+    monkeypatch.setattr(dlms, "LOGO_TEMP_FOLDER", str(previews))
+    unrelated = tmp_path / "unrelated.png"
+    sibling = logos / "temp_222.png"
+    candidate = previews / "temp_123.png"
+    for image in (unrelated, sibling, candidate):
+        Image.new("RGB", (2, 2)).save(image)
+    expected = {image: image.read_bytes() for image in (unrelated, sibling, candidate)}
+    (previews / "temp_333.png").mkdir()
+    bad_names = [str(unrelated), "../temp_222.png", "temp_333.png", "temp_999.png",
+                 "temp_123.PNG", "temp_123.png/."]
+    link = previews / "temp_444.png"
+    link_created = False
+    try:
+        link.symlink_to(unrelated)
+    except (OSError, NotImplementedError):
+        pass  # Some Windows test hosts lack symlink privileges.
+    else:
+        link_created = True
+        bad_names.append(link.name)
+
+    args = {"quiz_title": "Synthetic logo test", "exam_minutes": "15",
+            "quiz_text": "1. Pick one\nA. One\nB. Two\nCorrect Answer: A"}
+
+    def post(extra):
+        response = profile.client.post("/process_paste", data={**args, **extra}, headers=profile.headers)
+        assert response.status_code == 302 and response.location == "/library"
+
+    for name in bad_names:
+        post({"temp_logo_name": name})
+        assert all(image.read_bytes() == original for image, original in expected.items())
+        assert not list(logos.glob("logo_*"))
+    if link_created:
+        assert link.is_symlink()
+
+    post({"temp_logo_name": candidate.name})
+    assert not candidate.exists() and len(list(logos.glob("logo_*"))) == 1
+    assert unrelated.read_bytes() == expected[unrelated]
+    assert sibling.read_bytes() == expected[sibling]
+    direct = BytesIO()
+    Image.new("RGB", (2, 2)).save(direct, format="PNG")
+    direct.seek(0)
+    post({"quiz_logo": (direct, "direct.png")})
+    assert len(list(logos.glob("logo_*"))) == 2

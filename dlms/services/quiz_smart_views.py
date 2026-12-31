@@ -16,6 +16,11 @@ GENERATION_PRESENTATION = {
         "label": "Adaptive Study practice",
         "category": "practice",
     },
+    # Marked practice uses the same generated lifecycle and source lineage.
+    "marked_practice": {
+        "label": "Marked Questions practice",
+        "category": "practice",
+    },
     "concept_review": {
         "label": "Concept Review practice",
         "category": "practice",

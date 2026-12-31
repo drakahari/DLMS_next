@@ -31,7 +31,7 @@ from flask import Flask, send_from_directory, send_file, request, redirect, rend
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 from itsdangerous import BadData, URLSafeTimedSerializer
 from contextlib import closing
-import os, re, json, time, sqlite3, sys, shutil, signal, threading, csv, io, random, secrets, zipfile, tempfile, html, warnings, unicodedata, ipaddress, copy
+import os, re, json, time, sqlite3, sys, shutil, signal, threading, csv, io, random, secrets, zipfile, tempfile, html, warnings, unicodedata, ipaddress, copy, stat
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -305,7 +305,7 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     return path
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.3.11"
+APP_VERSION = "3.3.12"
 APP_DATA_DIR = get_app_data_dir(APP_NAME)
 # Before secret/config/bootstrap/recovery writes; released once startup settles.
 _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
@@ -1755,7 +1755,9 @@ def _inspect_content_pack_zip(zip_path):
 
 def _extract_content_pack_zip(zip_path, stage_root):
     return _content_pack_mutation_service._extract_content_pack_zip(
-        zip_path, stage_root, safe_zip_member_name=_safe_zip_member_name
+        zip_path, stage_root, safe_zip_member_name=_safe_zip_member_name,
+        max_uncompressed_bytes=CONTENT_PACK_IMPORT_MAX_UNCOMPRESSED,
+        max_single_file_bytes=CONTENT_PACK_IMPORT_MAX_SINGLE_FILE,
     )
 
 
@@ -2638,6 +2640,27 @@ def reconcile_restore_operations():
         print_message=print,
     )
 
+def _preview_logo_path(name):
+    """Accept only a helper-created, regular file in the preview directory."""
+    if not re.fullmatch(r"temp_[0-9]{1,20}\.(?:png|jpg|jpeg|gif|webp)", name):
+        return None
+    root = os.path.abspath(LOGO_TEMP_FOLDER)
+    path = os.path.join(root, name)
+    try:
+        # Do not follow a redirected preview directory, symbolic link, or
+        # nonregular file. The finalizer reads and removes this exact file.
+        real_parent = os.path.realpath(os.path.dirname(root))
+        if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.join(real_parent, os.path.basename(root))):
+            return None
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        if os.path.normcase(os.path.realpath(path)) != os.path.normcase(os.path.join(os.path.realpath(root), name)):
+            return None
+    except (OSError, ValueError):
+        return None
+    return path
+
+
 def finalize_logo_from_request(app, ts, *, logo_file=None, temp_logo_name=None):
     """
     Finalizes a quiz logo from either:
@@ -2657,10 +2680,10 @@ def finalize_logo_from_request(app, ts, *, logo_file=None, temp_logo_name=None):
     # Case 1: Finalize preview logo
     # =========================
     if temp_logo_name and temp_logo_name.lower() != "none":
-        src = os.path.join(LOGO_TEMP_FOLDER, temp_logo_name)
-
-        if not os.path.exists(src):
-            print("[LOGO WARNING] Temp logo missing:", src)
+        src = _preview_logo_path(temp_logo_name)
+        if src is None:
+            # An unsafe client reference must not reach the image decoder or
+            # removal operation; a missing preview behaves as before.
             return None
 
         ext = os.path.splitext(temp_logo_name)[1].lower()
@@ -2710,10 +2733,8 @@ def save_preview_logo(app, logo_file, *, temp_logo_name=None):
     if not logo_file or not logo_file.filename:
         # Re-preview only retains a helper-created name within the temp directory.
         name = (temp_logo_name or "").strip()
-        if re.fullmatch(r"temp_\d+\.(?:png|jpg|jpeg|gif|webp)", name):
-            path = os.path.join(LOGO_TEMP_FOLDER, name)
-            if os.path.isfile(path) and not os.path.islink(path):
-                return name
+        if _preview_logo_path(name) is not None:
+            return name
         return None
 
     ext = os.path.splitext(logo_file.filename)[1].lower()
@@ -2857,22 +2878,23 @@ def shutdown_app():
 def cleanup_temp_logos(max_age_minutes=30):
     now = time.time()
 
-    for fname in os.listdir(LOGO_FOLDER):
-        if not fname.startswith("temp_logo_"):
+    # Startup-only housekeeping of expired preview files. Final logos and
+    # recent previews are outside the cleanup scope.
+    try:
+        names = os.listdir(LOGO_TEMP_FOLDER)
+    except OSError:
+        return
+    for fname in names:
+        path = _preview_logo_path(fname)
+        if path is None:
             continue
-
-        path = os.path.join(LOGO_FOLDER, fname)
-
         try:
-            stat = os.stat(path)
-            age_minutes = (now - stat.st_mtime) / 60
-
-            if age_minutes > max_age_minutes:
+            age_minutes = (now - os.lstat(path).st_mtime) / 60
+            if age_minutes > max_age_minutes and _preview_logo_path(fname) == path:
                 os.remove(path)
                 print(f"[CLEANUP] Removed abandoned temp logo: {fname}")
-
-        except Exception as e:
-            print(f"[CLEANUP ERROR] {fname}: {e}")
+        except OSError as exc:
+            print(f"[CLEANUP ERROR] {fname}: {exc}")
 
 cleanup_temp_logos()
 

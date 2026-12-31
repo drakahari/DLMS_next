@@ -207,6 +207,7 @@ def test_repeated_generated_sessions_are_grouped_without_mixing_curated_quizzes(
         "native_spaced_review",
         "spaced_review",
         "concept_review",
+        "marked_practice",
         "mixed_quiz",
     )
     quiz_id = 1
@@ -250,10 +251,10 @@ def test_repeated_generated_sessions_are_grouped_without_mixing_curated_quizzes(
     finally:
         connection.close()
 
-    assert len(registry) == 24
-    assert len(result["generation"]) == 24
-    assert len(result["matches"]["generated-practice"]) == 20
-    assert result["views"][-1]["count"] == 20
+    assert len(registry) == 28
+    assert len(result["generation"]) == 28
+    assert len(result["matches"]["generated-practice"]) == 24
+    assert result["views"][-1]["count"] == 24
     assert {
         item["label"] for item in result["generation"].values()
         if item["category"] == "practice"
@@ -263,6 +264,7 @@ def test_repeated_generated_sessions_are_grouped_without_mixing_curated_quizzes(
         "Due Questions practice",
         "Topic Retention practice",
         "Concept Review practice",
+        "Marked Questions practice",
     }
     mixed = {
         quiz_id: item

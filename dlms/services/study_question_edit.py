@@ -7,6 +7,7 @@ from pathlib import Path
 from . import study_sessions as study
 from .generated_practice_lifecycle import quiz_is_transient
 from .question_identity import is_generated_question, valid_question_uid
+from .legacy_choice_metadata import clear_edited_legacy_metadata
 
 
 def edit(conn, data, *, publish, **artifact_options):
@@ -93,12 +94,13 @@ def edit(conn, data, *, publish, **artifact_options):
                     (choice["text"], int(choice["label"] in fixed["correct"]), item["id"], original["id"], choice["label"]))
         if cur.rowcount != 1:
             raise study.StudyConflict("The source choice identity changed. No edit was saved.")
-    stored = dict(cur.execute("SELECT * FROM questions WHERE id=?", (item["id"],)).fetchone())
-    if stored != (dict(record) | {"question_text": fixed["question"], "explanation": fixed["explanation"]}):
-        raise study.StudyConflict("The saved question does not match the reviewed correction.")
-    stored_choices = cur.execute(choice_sql, (item["id"],)).fetchall()
     wanted = [dict(row) | {"text": value["text"], "is_correct": int(value["label"] in fixed["correct"])}
               for row, value in zip(live, fixed["choices"], strict=True)]
+    metadata = clear_edited_legacy_metadata(cur, item["id"], dict(record) | dict(quiz), live, wanted)
+    stored = dict(cur.execute("SELECT * FROM questions WHERE id=?", (item["id"],)).fetchone())
+    if stored != (dict(record) | {"question_text": fixed["question"], "explanation": fixed["explanation"]} | metadata):
+        raise study.StudyConflict("The saved question does not match the reviewed correction.")
+    stored_choices = cur.execute(choice_sql, (item["id"],)).fetchall()
     if [dict(row) for row in stored_choices] != wanted or cur.execute("SELECT * FROM quizzes WHERE id=?", (quiz_id,)).fetchone() != quiz:
         raise study.StudyConflict("The correction changed source identity or quiz settings. No edit was saved.")
     from .quiz_readiness import require_ready
