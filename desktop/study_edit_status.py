@@ -112,9 +112,12 @@ def study_edit_status(app, conn, payload, *, publication_pending):
             return state("stale")
         live = questions[position]
         if (live.get("type", "choice") != "choice" or json.loads(question["media_json"] or "{}")
-                or live.get("question") != question["question_text"]):
+                or live.get("question") != question["question_text"]
+                or (live.get("explanation") or "") != (question["explanation"] or "")):
             return state("stale")
         choices = [{"label": c["label"], "text": c["text"]} for c in live["choices"]]
+        if not 2 <= len(choices) <= 26:
+            return state("stale")
         stored = cur.execute(
             "SELECT id,label,text,is_correct,choice_order FROM choices WHERE question_id=? ORDER BY choice_order,label,id",
             (item["id"],),

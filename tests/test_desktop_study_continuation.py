@@ -128,6 +128,70 @@ class NativeStudyContinuationTests(unittest.TestCase):
                 result = self.client.post("/api/study/question-edit", json=edit_payload, headers=self.headers)
                 self.assertEqual(result.status_code, 409, result.json)
 
+    def test_divergent_display_explanation_cannot_overwrite_stored_explanation(self):
+        """A fresh artifact fingerprint alone cannot certify the DB explanation."""
+        self.quiz_id, _ = self.publish(questions=[self.choice() | {'explanation': 'Stored rationale'}], kind=None)
+        entry = next(e for e in baseline.dlms.load_registry() if e['id'] == self.quiz_id)
+        _, filename = baseline.dlms._quiz_artifact_names(entry)
+        path = Path(baseline.dlms.DATA_FOLDER) / filename
+        displayed = json.loads(path.read_text())
+        displayed[0]['explanation'] = 'Stale displayed rationale'
+        path.write_text(json.dumps(displayed))
+        self.claim_data |= {'quizId': self.quiz_id, 'fingerprint': self.fingerprint(self.quiz_id), 'sessionId': 'explanation-divergent'}
+        result = self.client.post('/api/study/session', json=self.claim_data, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.json)
+        self.session = result.json['session']
+        payload = self.payload(1) | {'sessionId': 'explanation-divergent', 'eventId': 'explanation-answer'}
+        self.assertEqual(self.save(payload).status_code, 200)
+        with closing(baseline.dlms.get_db()) as conn:
+            row = conn.execute('SELECT id,question_uid FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()
+            revision = baseline.study.question_revision(conn.cursor(), row['id'])
+            before = list(conn.iterdump())
+        original_bytes = path.read_bytes()
+        payload |= {'position': 0, 'carrierFingerprint': self.claim_data['fingerprint']}
+        self.assertEqual(self.client.post('/api/study/question-edit', json=payload, headers=self.headers).status_code, 409)
+        payload |= {'editId': 'explanation-correction', 'questionUid': row['question_uid'], 'expectedRevision': revision,
+                    'correction': {'question': 'Changed stem only', 'choices': [{'label': r['label'], 'text': r['text']} for r in displayed[0]['choices']], 'correct': ['A'], 'explanation': displayed[0]['explanation']}}
+        self.assertEqual(self.status(payload)['state'], 'stale')
+        self.assertEqual(self.client.post('/api/study/question-edit', json=payload, headers=self.headers).status_code, 409)
+        self.assertEqual(path.read_bytes(), original_bytes)
+        with closing(baseline.dlms.get_db()) as conn:
+            self.assertEqual(before, list(conn.iterdump()))
+
+    def test_single_real_choice_study_exam_valid_but_inline_editor_unavailable(self):
+        item = self.choice()
+        item['choices'] = item['choices'][:1]
+        self.quiz_id, _ = self.publish(questions=[item], kind=None)
+        self.claim_data |= {'quizId': self.quiz_id, 'fingerprint': self.fingerprint(self.quiz_id), 'sessionId': 'single-choice'}
+        result = self.client.post('/api/study/session', json=self.claim_data, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.json)
+        self.session = result.json['session']
+        self.assertNotIn(0, self.session.get('editable_question_positions', []))
+        payload = self.payload(1) | {'sessionId': 'single-choice', 'eventId': 'single-choice-answer'}
+        self.assertEqual(self.save(payload).status_code, 200)
+        with closing(baseline.dlms.get_db()) as conn, conn:
+            # Reproduce old saved eligibility, not a changed answer or grade.
+            manifest = json.loads(conn.execute("SELECT manifest_json FROM study_sessions WHERE id='single-choice'").fetchone()[0])
+            manifest[0]['study_editable_source'] = True
+            conn.execute("UPDATE study_sessions SET manifest_json=? WHERE id='single-choice'", (baseline.study.encode(manifest),))
+            row = conn.execute('SELECT * FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()
+            revision = baseline.study.question_revision(conn.cursor(), row['id'])
+        self.assertNotIn(0, self.facts().get('editable_question_positions', []))
+        payload |= {'position': 0, 'carrierFingerprint': self.claim_data['fingerprint']}
+        self.assertEqual(self.client.post('/api/study/question-edit', json=payload, headers=self.headers).status_code, 409)
+        correction = payload | {'editId': 'single-choice-correction', 'questionUid': row['question_uid'], 'expectedRevision': revision,
+            'correction': {'question': 'Changed wording', 'choices': [{'label': 'A', 'text': 'Alpha'}], 'correct': ['A'], 'explanation': ''}}
+        self.assertEqual(self.status(correction)['state'], 'stale')
+        self.assertEqual(self.client.post('/api/study/question-edit', json=correction, headers=self.headers).status_code, 409)
+        self.assertEqual(self.client.post('/api/study/finish', json=payload, headers=self.headers).status_code, 200)
+        exam = self.client.post('/record_attempt', json={'quizId': self.quiz_id, 'attemptId': 'single-choice-exam',
+            'fingerprint': self.fingerprint(self.quiz_id), 'mode': 'Exam', 'score': 1, 'total': 1, 'percent': 100,
+            'responseDetails': [{'attemptQuestionNumber': 1, 'questionType': 'choice', 'selected': ['A'], 'wasCorrect': True}], 'missedDetails': []}, headers=self.headers)
+        self.assertEqual(exam.status_code, 200, exam.json)
+        with closing(baseline.dlms.get_db()) as conn:
+            self.assertEqual(conn.execute("SELECT was_correct FROM study_responses WHERE session_id='single-choice'").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT score FROM attempts WHERE id='single-choice-exam'").fetchone()[0], 1)
+
     def test_discard_requires_exact_positive_no_write_proof_and_archives(self):
         def verify():
             root = {"root": Path(baseline.dlms.APP_DATA_DIR)}

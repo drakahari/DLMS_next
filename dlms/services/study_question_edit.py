@@ -60,9 +60,14 @@ def edit(conn, data, *, publish, **artifact_options):
             or not valid_question_uid(record["question_uid"])
             or record["canonical_question_uid"] != record["question_uid"] or record["source_question_uid"]
             or question.get("type","choice") != "choice" or json.loads(record["media_json"] or "{}")
-            or question.get("question") != record["question_text"]):
+            or question.get("question") != record["question_text"]
+            or (question.get("explanation") or "") != (record["explanation"] or "")):
         raise study.StudyConflict("This question cannot be traced safely to its editable text source.")
     choices = [{"label": row["label"], "text": row["text"]} for row in question["choices"]]
+    # A legal one-choice quiz can be studied or examined but the current
+    # inline editor deliberately supports only 2–26 unchanged choices.
+    if not 2 <= len(choices) <= 26:
+        raise study.StudyConflict("In-place editing requires 2–26 choices. Use the regular editor for this question.")
     choice_sql = "SELECT id,label,text,is_correct,choice_order FROM choices WHERE question_id=? ORDER BY choice_order,label,id"
     live = cur.execute(choice_sql,
                        (item["id"],)).fetchall()

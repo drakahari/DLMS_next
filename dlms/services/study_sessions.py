@@ -192,6 +192,7 @@ def manifest(cur, quiz_id, questions, variants):
                 item["source_revision"] = question_revision(cur, row["id"])
         question = questions[index]
         if (editable_quiz and question.get("type", "choice") == "choice"
+                and 2 <= len(question.get("choices") or []) <= 26
                 and not row["is_generated_copy"] and not row["source_question_uid"]
                 and valid_question_uid(row["question_uid"]) and row["question_uid"] == row["canonical_question_uid"]
                 and not question.get("image_url") and not question.get("target")):
@@ -277,7 +278,14 @@ def public_session(cur, row):
         result["edited_study_carrier_fingerprint"] = private_manifest[0]["study_continuation"]["carrier_fingerprint"]
     editable_positions = [i for i,item in enumerate(private_manifest) if item.get("study_editable_source") and "study_edit" not in item]
     if editable_positions and study_edit_continuation_allowed():
-        result["editable_question_positions"] = editable_positions
+        # Older saved manifests may still flag a one-choice card as editable.
+        # Filter the exposed control, not the immutable saved evidence/history.
+        supported_ids = {r[0] for r in cur.execute("""SELECT c.question_id FROM choices c
+            JOIN questions q ON q.id=c.question_id WHERE q.quiz_id=?
+            GROUP BY c.question_id HAVING COUNT(*) BETWEEN 2 AND 26""", (row["quiz_id"],))}
+        editable_positions = [i for i in editable_positions if private_manifest[i]["id"] in supported_ids]
+        if editable_positions:
+            result["editable_question_positions"] = editable_positions
     result["manifest"] = [
         {key: value for key, value in item.items()
          if key not in {"question_evidence_v1", "source_evidence_v1", "study_edit", "study_continuation", "study_editable_source"}}
