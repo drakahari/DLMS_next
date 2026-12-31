@@ -973,15 +973,22 @@ class QuizLibraryTests(unittest.TestCase):
                 }, handle)
             with open(quiz_registry, "w", encoding="utf-8") as handle:
                 json.dump([
-                    {"id": 1, "title": "Visible Quiz", "html": "visible.html", "folder": "Visible Course"},
+                    {"id": 1, "title": "Visible Quiz", "html": "visible.html", "folder": "Visible Course", "logo": "visible.png"},
                     {"id": 2, "title": "Individually Hidden", "html": "individual.html", "folder": "Visible Course", "hidden": True},
-                    {"id": 3, "title": "Searchable Archived Quiz", "html": "archived.html", "folder": "Hidden Course"},
+                    {"id": 3, "title": "Searchable Archived Quiz", "html": "archived.html", "folder": "Hidden Course", "logo": "archived.png"},
                     {"id": 4, "title": "Doubly Hidden", "html": "double.html", "folder": "Hidden Course", "hidden": True},
                     {"id": 5, "title": "Visible Only Quiz", "html": "visible-only.html", "folder": "Visible Only Course"},
                 ], handle)
 
+            from PIL import Image
+            logo_folder = os.path.join(directory, "static", "logos")
+            os.makedirs(logo_folder)
+            for filename in ("visible.png", "archived.png"):
+                Image.new("RGB", (2, 2), "purple").save(os.path.join(logo_folder, filename))
+
             with mock.patch.object(dlms, "PORTAL_CONFIG", portal_config), \
                     mock.patch.object(dlms, "QUIZ_REGISTRY", quiz_registry), \
+                    mock.patch.object(dlms, "APP_DATA_DIR", directory), \
                     mock.patch.object(dlms, "discover_content_packs", return_value={}):
                 client = dlms.app.test_client()
                 visible = client.get("/library?view=visible").get_data(as_text=True)
@@ -994,6 +1001,13 @@ class QuizLibraryTests(unittest.TestCase):
                 visible,
             )
             self.assertIn("Searchable Archived Quiz", visible)
+            for filename in ("visible.png", "archived.png"):
+                logo = (f'<img class="library-quiz-logo" src="/user-static/logos/{filename}" '
+                        'loading="lazy" alt="">')
+                self.assertIn(logo, visible)
+                self.assertIn(logo, all_quizzes)
+            self.assertIn('src="/user-static/logos/archived.png" loading="lazy" alt="">', hidden)
+            self.assertNotIn('src="/user-static/logos/visible.png"', hidden)
             self.assertIn("Folder hidden", visible)
             self.assertNotIn("Individually Hidden", visible)
             self.assertIn("<h2>Visible Only Course</h2>", visible)

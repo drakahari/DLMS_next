@@ -244,7 +244,8 @@
                             <div class="library-quiz-title-row">
                                 {% if q['logo'] %}
                                 <div class="library-quiz-logo-frame" aria-hidden="true">
-                                    <img class="library-quiz-logo" src="/user-static/logos/{{ q['logo'] }}" alt="">
+                                    {# Let offscreen and search-only cards load their decorative logo when shown. #}
+                                    <img class="library-quiz-logo" src="/user-static/logos/{{ q['logo'] }}" loading="lazy" alt="">
                                 </div>
                                 {% endif %}
                                 <div class="library-quiz-heading">

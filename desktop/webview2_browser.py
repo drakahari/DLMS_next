@@ -370,6 +370,7 @@ class View(QWidget):
         self.protocol_events = deque(maxlen=128)
         self.startup_stage = 'not-started'
         self._startup_deadline, self._startup_failed = None, False
+        self._failure_reported = False
         self.layout_box = QVBoxLayout(self)
         self.layout_box.setContentsMargins(0, 0, 0, 0)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -764,6 +765,12 @@ class View(QWidget):
                 if self._retiring: QWidget.deleteLater(self)
 
     def _failure(self, message):
+        # A fatal event can be followed by native retirement while the first
+        # modal is running. Keep the first failure; _exited still owns proof
+        # and resource retirement, even if its warning is already reported.
+        if self._failure_reported:
+            return
+        self._failure_reported = True
         self._cancel_prints()
         for request in self._downloads.values(): request.finish('interrupted', str(message), native_done=False)
         callbacks = list(self._callbacks.values())
@@ -771,7 +778,7 @@ class View(QWidget):
         for item in callbacks:
             if item[1]: item[1](None)
         owner = self.page().owner
-        if not self._retiring and not owner._closing:
+        if not self._retiring and not owner._closing and owner.view is self:
             owner._fail(str(message))
 
     def _exited(self, code, status):
