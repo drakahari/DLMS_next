@@ -77,7 +77,7 @@ def _current_exam_revisions(cur, question_ids):
     return current
 
 
-def _review_question_keys(cur, rows):
+def _review_question_keys(cur, rows, *, separate_legacy_sources=False):
     """Keep valid answers on their own source if old text groups disagree."""
     from .study_sessions import question_revision
 
@@ -87,7 +87,12 @@ def _review_question_keys(cur, rows):
         key = canonical_learning_identity(row)
         keys[row["id"]] = key
         if key[0] == "legacy" and not is_generated_question(row):
-            originals.setdefault(key, []).append(row["id"])
+            # Exam Plans count each physical curriculum slot and cannot let
+            # an identical legacy prompt inherit unproven due/missed evidence.
+            if separate_legacy_sources:
+                keys[row["id"]] = ("legacy-source", row["id"])
+            else:
+                originals.setdefault(key, []).append(row["id"])
 
     # Two old quizzes may use the same prompt with different choices. Split
     # those sources before assigning due dates or priority. An unlinked copy
@@ -723,7 +728,7 @@ def _native_question_schedule_entry(events, *, now):
     }
 
 
-def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_events=None):
+def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_events=None, separate_legacy_sources=False):
     """Schedule canonical source questions from existing learning events."""
     now = now or datetime.now(timezone.utc)
     question_rows = cur.execute("""
@@ -753,7 +758,7 @@ def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_even
 
     groups = {}
     unsupported_hotspots = 0
-    question_to_key = _review_question_keys(cur, question_rows)
+    question_to_key = _review_question_keys(cur, question_rows, separate_legacy_sources=separate_legacy_sources)
     for row in question_rows:
         key = question_to_key[row["id"]]
         group = groups.setdefault(
@@ -1317,6 +1322,7 @@ def _adaptive_study_candidates(
     learning_topics_with_retention=_learning_topics_with_retention,
     scope=None,
     answer_events=None,
+    separate_legacy_sources=False,
 ):
     """Rank canonical source questions for a deterministic adaptive session.
 
@@ -1359,7 +1365,7 @@ def _adaptive_study_candidates(
         )
 
     groups = {}
-    question_to_key = _review_question_keys(cur, question_rows)
+    question_to_key = _review_question_keys(cur, question_rows, separate_legacy_sources=separate_legacy_sources)
     for row in question_rows:
         key = question_to_key[row["id"]]
         group = groups.setdefault(

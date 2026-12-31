@@ -456,13 +456,18 @@ def summary(cur, plan, *, registry, folders, excluded, data_folder, quiz_folder,
         member['excluded'] = member['folder'] in set(excluded)
     all_keys = {quiz_folder_identity_key(entry.get('folder')) for entry in registry} | {'uncategorized'}
     omitted = all_keys - set(config['folders']) | set(excluded)
-    scope = build_learning_scope(cur, registry, omitted)
-    events = learning._deduplicated_learning_answer_events(cur)
+    # A Plan is an explicit curriculum even when all folders are selected.
+    # Never infer unlinked generated-copy lineage based on another folder's
+    # presence, and keep each unlinked legacy source slot independent.
+    scope = build_learning_scope(cur, registry, omitted, force_scope=True)
+    events = [event for event in learning._deduplicated_learning_answer_events(cur)
+              if event['question_id'] in scope.eligible_question_ids]
     topics = lambda c, now=None, answer_events=None: learning._learning_topics_with_retention(c, now=now, answer_events=answer_events,
         learning_intelligence_topics=lambda c, **kw: learning._learning_intelligence_topics(c, scope=scope, **kw))
-    candidates = learning._adaptive_study_candidates(cur, now=now, scope=scope, answer_events=events, learning_topics_with_retention=topics)
-    # Legacy text grouping is useful to the existing ranker, but is not proof
-    # that two curriculum rows are the same question. Keep their plan slots distinct.
+    candidates = learning._adaptive_study_candidates(cur, now=now, scope=scope, answer_events=events,
+        learning_topics_with_retention=topics, separate_legacy_sources=True)
+    # Each curriculum slot remains distinct, even if explicit lineage groups
+    # multiple sources; unlinked legacy rows have already been separated.
     row_by_id = {row['id']: row for row in rows}
     expanded = []
     for candidate in candidates:
@@ -475,7 +480,8 @@ def summary(cur, plan, *, registry, folders, excluded, data_folder, quiz_folder,
                              'question_number': source['question_number'], 'source_question_ids': [qid],
                              'legacy_grouped': len(source_ids) > 1})
     candidates = expanded
-    schedules = learning._native_spaced_repetition_schedule(cur, now=now, scope=scope, answer_events=events)['questions']
+    schedules = learning._native_spaced_repetition_schedule(cur, now=now, scope=scope, answer_events=events,
+        separate_legacy_sources=True)['questions']
     stats, reviewed, covered_before, contiguous = coverage(cur, members, revisions, midnight)
     question_keys = {row['id']: canonical_learning_identity(row) for row in rows}
     evidence_by_key = {}

@@ -254,6 +254,44 @@ class ExamPlanTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM learning_events').fetchone()[0], 0)
             self.assertEqual(conn.execute('SELECT count(*) FROM exam_plans').fetchone()[0], 1)
 
+    def test_plan_legacy_scope_and_each_source_slot_never_infer_same_text_evidence(self):
+        """Legacy all-library grouping is preserved, but never in a Plan."""
+        from dlms.services import learning
+        duplicate, _ = self.publish(questions=[self.choice()], kind=None)
+        generated, _ = self.publish(questions=[self.choice()], kind='adaptive_study')
+        now = datetime(2026, 10, 16, 18, tzinfo=timezone.utc)
+        with closing(dlms.get_db()) as conn, conn:
+            ids = {row['quiz_id']: row['id'] for row in conn.execute('SELECT id,quiz_id FROM questions')}
+            conn.execute('UPDATE questions SET question_uid=NULL,canonical_question_uid=NULL,source_question_uid=NULL')
+            conn.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,session_id,mode,was_correct,occurred_at) VALUES('study_answer',?,?,?,'Study',0,?)", (generated, ids[generated], 'legacy-generated', '2026-10-13T12:00:00+00:00'))
+        pid = self.create(visible=True, weekdays=list(range(7)))
+        initial = self.report(pid, now=now)
+        self.assertEqual(initial['missed'], [])
+        self.assertEqual(initial['due'], [])
+        self.assertEqual(initial['stats']['eligible'], 2)
+        self.assertEqual(initial['stats']['reviewed'], 0)
+        with closing(dlms.get_db()) as conn:
+            ordinary = learning._native_spaced_repetition_schedule(conn.cursor(), now=now)['questions']
+            self.assertEqual(len(ordinary), 1)
+            self.assertEqual(set(ordinary[0]['source_question_ids']), {ids[self.quiz_id], ids[duplicate]})
+            self.assertTrue(ordinary[0]['is_due'])  # old all-library behavior, intentionally unchanged
+        other, _ = self.publish(questions=[self.choice() | {'question': 'Unrelated source'}], kind=None)
+        registry = dlms.load_registry()
+        next(row for row in registry if row['id'] == other)['folder'] = 'Other'
+        dlms.save_registry(registry)
+        after_folder = self.report(pid, now=now)
+        for key in ('missed', 'due', 'stats', 'selected', 'breakdown'):
+            self.assertEqual(initial[key], after_folder[key])
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,session_id,mode,was_correct,occurred_at) VALUES('study_answer',?,?,?,'Study',0,?)", (self.quiz_id, ids[self.quiz_id], 'legacy-source', '2026-10-13T12:00:00+00:00'))
+        physical = self.report(pid, now=now)
+        self.assertEqual(physical['missed'], [ids[self.quiz_id]])
+        self.assertEqual(physical['due'], [ids[self.quiz_id]])
+        evidence = {item['question_id']: item['evidence'] for item in physical['candidates']}
+        self.assertEqual(evidence, {ids[self.quiz_id]: 1, ids[duplicate]: 0})
+        self.assertEqual(physical['stats']['reviewed'], 0)
+        self.assertEqual(physical['stats']['today'], 0)
+
     def test_edit_and_scope_changes_are_visible(self):
         self.save(self.payload(1)); self.finish(1)
         pid = self.create()
