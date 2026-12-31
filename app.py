@@ -12,6 +12,9 @@ from dlms.runtime import (
     _dlms_write_cli,
 )
 
+APP_NAME = "DLMS"
+APP_VERSION = "3.3.12"
+
 # Handle the Original command line before importing Flask or touching a
 # profile. Desktop and WSGI import this module and keep normal initialization.
 if __name__ == "__main__":
@@ -19,6 +22,17 @@ if __name__ == "__main__":
         startup = _dlms_parse_startup_options(allow_help=True)
         if startup is None:
             _dlms_write_cli(DLMS_ORIGINAL_USAGE)
+            raise SystemExit(0)
+        if startup.get("upgrade_history_offline"):
+            from dlms.persistence import history_upgrade
+            try:
+                result = history_upgrade.run_offline(history_upgrade.resolve_root(APP_NAME), app_version=APP_VERSION)
+            except Exception as exc:
+                _dlms_write_cli(f"[DLMS] History upgrade stopped: {exc}", error=True)
+                raise SystemExit(2)
+            _dlms_write_cli(f"[DLMS] History schema {result['version']}: {result['status']}.")
+            if result.get("backup"):
+                _dlms_write_cli(f"[DLMS] Verified pre-upgrade backup: {result['backup']}")
             raise SystemExit(0)
         DLMS_SERVER_PORT = _desktop_or_default_port()
     except ValueError as exc:
@@ -53,6 +67,7 @@ from dlms.prompts import (
 from dlms.browser_presence import BrowserPresenceManager
 from contextlib import contextmanager
 from dlms.persistence import profile_snapshot as _profile_snapshot
+from dlms.persistence import history_upgrade as _history_upgrade
 from dlms.services import study_edit_recovery as _study_edit_recovery
 from dlms.persistence import json_files as _json_files
 from dlms.persistence import external_ai_drafts as _external_ai_draft_repository
@@ -306,12 +321,30 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     _initialize_data_root_ownership(path, is_default=True)
     return path
 
-APP_NAME = "DLMS"
-APP_VERSION = "3.3.12"
-APP_DATA_DIR = get_app_data_dir(APP_NAME)
-# Before secret/config/bootstrap/recovery writes; released once startup settles.
-_startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
-_startup_snapshot_access.__enter__()
+# Admission precedes ownership-marker changes, secret rewrites, application
+# directory creation, restore cleanup, or ordinary database bootstrap.
+APP_DATA_DIR = str(_history_upgrade.resolve_root(APP_NAME))
+if _data_root_path_is_dangerous(APP_DATA_DIR):
+    raise _history_upgrade.UpgradeRequired("The configured DLMS data folder is unsafe; startup stopped before changing it.")
+if os.path.lexists(APP_DATA_DIR):
+    _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
+    _startup_snapshot_access.__enter__()
+    try:
+        _history_upgrade.normal_startup(APP_DATA_DIR, app_version=APP_VERSION)
+        APP_DATA_DIR = get_app_data_dir(APP_NAME)
+    except _history_upgrade.UpgradeRequired as exc:
+        _startup_snapshot_access.__exit__(None, None, None)
+        if __name__ == "__main__":
+            _dlms_write_cli(f"[DLMS] {exc}",error=True)
+            raise SystemExit(2)
+        raise
+    except BaseException:
+        _startup_snapshot_access.__exit__(None, None, None)
+        raise
+else:
+    APP_DATA_DIR = get_app_data_dir(APP_NAME)
+    _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
+    _startup_snapshot_access.__enter__()
 _profile_guard = _profile_snapshot.guard(lambda: APP_DATA_DIR)
 
 
@@ -2070,7 +2103,9 @@ def bootstrap_database(db_path=None, *, require_owned_root=True):
 
 def ensure_db_initialized():
     """Compatibility wrapper for startup, reset, and tests that rebind DB_PATH."""
-    return bootstrap_database(DB_PATH)
+    result = bootstrap_database(DB_PATH)
+    _history_upgrade.seal(APP_DATA_DIR)
+    return result
 
 
 # =========================

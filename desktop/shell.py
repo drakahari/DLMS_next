@@ -1219,6 +1219,8 @@ class DesktopWindow(QMainWindow):
                 self._fail(f"Could not open the private Server browser profile: {exc}")
             return
         try:
+            from dlms.persistence.history_upgrade import desktop_preflight
+            desktop_preflight(self.paths,self.profile_name)
             from .maintenance import read_marker, reconcile, clear_completed_marker
             marker = read_marker(self.profile_name)
             if marker is not None:
@@ -1320,8 +1322,10 @@ class DesktopWindow(QMainWindow):
         if self.backend is None:
             return
         if self.backend.poll() is not None:
-            from .backend import PUBLICATION_RECOVERY_EXIT, PUBLICATION_RECOVERY_MESSAGE
+            from .backend import PUBLICATION_RECOVERY_EXIT, PUBLICATION_RECOVERY_MESSAGE, HISTORY_UPGRADE_EXIT
+            from dlms.persistence.history_upgrade import DESKTOP_MESSAGE
             reason = (PUBLICATION_RECOVERY_MESSAGE if self.backend.returncode == PUBLICATION_RECOVERY_EXIT
+                      else DESKTOP_MESSAGE if self.backend.returncode == HISTORY_UPGRADE_EXIT
                       else f"Backend exited during startup (code {self.backend.returncode}). See {self.paths['logs'] / 'backend.log'}")
             self._fail(reason)
             return

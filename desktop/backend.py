@@ -17,6 +17,7 @@ from .frozen_runtime import source_import_path
 from .processes import reap_owned_group
 
 PUBLICATION_RECOVERY_EXIT = 78
+HISTORY_UPGRADE_EXIT = 79
 PUBLICATION_RECOVERY_MESSAGE = (
     "Quiz publication recovery needs attention. This Local profile was not opened. "
     "Keep backups and recovery files. Check disk space and data access, then reopen DLMS "
@@ -75,6 +76,8 @@ def acquire_writer_lock(path):
             else:
                 import fcntl
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            from .platform_files import register_writer_handle
+            register_writer_handle(handle)
             return handle
         except OSError as exc:
             if exc.errno not in {errno.EACCES, errno.EAGAIN} or time.monotonic() >= deadline:
@@ -128,6 +131,14 @@ def main() -> int:
 
     threading.Thread(target=parent_watchdog, name="desktop-parent-watchdog", daemon=True).start()
     writer_lock = acquire_writer_lock(paths["root"] / "backend-writer.lock")
+    from dlms.persistence import history_upgrade
+    try:
+        history_upgrade.desktop_preflight(paths, name, writer=writer_lock)
+    except history_upgrade.UpgradeRequired as exc:
+        print(f"{history_upgrade.DESKTOP_MESSAGE} {exc}", file=sys.stderr, flush=True)
+        writer_lock.close()
+        bound.close()
+        return HISTORY_UPGRADE_EXIT
     from .maintenance import read_marker, serve_transition
     # An incomplete maintenance job may expose a reconciliation page, but never the normal app.
     maintenance = read_marker(name)
@@ -148,7 +159,14 @@ def main() -> int:
     from .webview2_runtime import configure_backend_stdio
     configure_backend_stdio()
     source_import_path()
-    import app as captured_app  # noqa: PLC0415
+    try:
+        with history_upgrade.desktop_authority(paths["backend"], writer_lock):
+            import app as captured_app  # noqa: PLC0415
+    except history_upgrade.UpgradeRequired as exc:
+        print(f"{history_upgrade.DESKTOP_MESSAGE} {exc}", file=sys.stderr, flush=True)
+        writer_lock.close()
+        bound.close()
+        return HISTORY_UPGRADE_EXIT
     publication_startup = captured_app._quiz_publication_startup_report
     if publication_startup.get("unsafe") or publication_startup.get("failed"):
         print(PUBLICATION_RECOVERY_MESSAGE, file=sys.stderr, flush=True)

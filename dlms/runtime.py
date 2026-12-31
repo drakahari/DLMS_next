@@ -15,6 +15,9 @@ DLMS_ORIGINAL_USAGE = """Usage: python app.py [options]  (or DLMS [options] for 
                        The --host=HOST spelling also works.
   --browser            Open the default browser after the server is ready.
   --no-browser         Start without opening a browser.
+  --upgrade-history-offline
+                       With ALL prior DLMS/WSGI workers stopped, make a verified
+                       pre-upgrade backup, migrate the profile, and exit.
 
 Original listens on port 9001. Desktop manages its own local port.
 DLMS_NO_BROWSER=1 also disables browser launch and overrides --browser.
@@ -97,6 +100,14 @@ def _dlms_parse_startup_options(argv=None, environ=None, desktop_available=None,
     """Resolve bind and browser options while keeping those choices independent."""
     args = list(sys.argv[1:] if argv is None else argv)
     env = os.environ if environ is None else environ
+    # Unlike ignored legacy launcher options, an explicit migration command
+    # must stand alone. It never starts a normal browser or server.
+    if allow_help and any(arg in {"-h", "--help"} for arg in args):
+        return None
+    if any(arg.partition("=")[0] == "--upgrade-history-offline" for arg in args):
+        if args != ["--upgrade-history-offline"]:
+            raise ValueError("--upgrade-history-offline must be used alone, after stopping every old DLMS/WSGI worker.")
+        return {"upgrade_history_offline": True}
     host = DLMS_SERVER_HOST
     force_browser = False
     disable_browser = False

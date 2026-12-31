@@ -132,6 +132,9 @@ def test_reopen_and_migrate_previous_database_without_rewriting_attempts(profile
     with closing(dlms.get_db()) as source, closing(sqlite3.connect(copied)) as destination:
         source.backup(destination)
         with destination:
+            from tests.history_v13_fixture import replace_empty_exam_history_tables, replace_empty_study_fact_tables
+            replace_empty_exam_history_tables(destination)
+            replace_empty_study_fact_tables(destination)
             destination.execute("DROP TABLE exam_workspace")
             destination.execute("UPDATE schema_meta SET version = 12")
     migrated = dlms.bootstrap_database(str(copied), require_owned_root=False)

@@ -64,14 +64,14 @@ def _owned_dir(path: Path, *, create: bool = False) -> None:
         raise MaintenanceUnresolved(f"Maintenance directory is not private and owned: {path}")
 
 
-def _external(name: str) -> tuple[Path, Path]:
+def _external(name: str, *, create: bool = True) -> tuple[Path, Path]:
     if not NAME.fullmatch(name):
         raise ValueError("Invalid disposable profile name")
     root = AREA / "maintenance"
     _owned_dir(AREA)
-    _owned_dir(root, create=True)
+    _owned_dir(root, create=create)
     target = root / name
-    _owned_dir(target, create=True)
+    _owned_dir(target, create=create)
     return target / "active.json", target / "lock"
 
 
@@ -91,7 +91,7 @@ def _external_lock(name: str):
 
 
 def read_marker(name: str) -> dict | None:
-    path, _ = _external(name)
+    path, _ = _external(name, create=False)
     assert_safe_leaf(path)
     if not path.exists():
         return None
@@ -191,13 +191,13 @@ def _copy_verified(source: Path, target: Path) -> str:
     return _digest(before)
 
 
-def _recovery_dir(name: str, operation_id: str) -> Path:
+def _recovery_dir(name: str, operation_id: str, *, create: bool = True) -> Path:
     if not NAME.fullmatch(name) or len(operation_id) != 32 or any(c not in "0123456789abcdef" for c in operation_id):
         raise ValueError("Invalid maintenance recovery identity")
     root = AREA / "recovery"
-    _owned_dir(root, create=True)
+    _owned_dir(root, create=create)
     profile = root / name
-    _owned_dir(profile, create=True)
+    _owned_dir(profile, create=create)
     return profile / operation_id
 
 
@@ -1055,24 +1055,34 @@ def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path]
         writer.close()
 
 
-def reconcile(name: str) -> dict | None:
-    """Called before captured app import; never guesses a partial outcome."""
+def verified_recovery(name: str, paths: dict[str, Path]) -> tuple[dict, dict, Path]:
+    """Read-only proof of the exact owned, current-version recovery preimage."""
     value = read_marker(name)
     if value is None:
-        return None
-    paths = profile_paths(name, create=False)
+        raise MaintenanceUnresolved("Maintenance recovery journal vanished")
     manifest = read_manifest(paths, name)
     allowed_epochs = {value["epoch"]}
     if value["phase"] in {"epoch_publication_pending", "browser_done"} and value.get("new_epoch"):
         allowed_epochs.add(value["new_epoch"])
     if manifest is None or manifest["uuid"] != value["profile_uuid"] or manifest["epoch"] not in allowed_epochs:
         raise MaintenanceUnresolved("Maintenance profile identity changed")
-    source = _recovery_dir(name, value["operation_id"]) / "backend"
+    source = _recovery_dir(name, value["operation_id"], create=False) / "backend"
+    _owned_dir(source.parent)
+    from dlms.persistence.history_upgrade import require_v14_recovery_preimage
+    require_v14_recovery_preimage(source)
     if _digest(_file_inventory(source)) != value["preimage_sha256"]:
         raise MaintenanceUnresolved("Maintenance preimage is missing or damaged")
-    if (value.get("preimage_directories") is not None
-            and _digest(_directory_inventory(source)) != value["preimage_directories"]):
+    if (_digest(_directory_inventory(source)) != value.get("preimage_directories")):
         raise MaintenanceUnresolved("Maintenance preimage directories changed")
+    return value, manifest, source
+
+
+def reconcile(name: str) -> dict | None:
+    """Called before captured app import; never guesses a partial outcome."""
+    if read_marker(name) is None:
+        return None
+    paths = profile_paths(name, create=False)
+    value, _, source = verified_recovery(name, paths)
     with _external_lock(name):
         return _reconcile_locked(name, value, paths, source)
 
@@ -1080,6 +1090,11 @@ def reconcile(name: str) -> dict | None:
 def _reconcile_locked(name: str, value: dict, paths: dict[str, Path], source: Path) -> dict:
     writer = acquire_writer_lock(paths["root"] / "backend-writer.lock")
     try:
+        # Re-read all authority after acquiring the writer lock. Do not act
+        # on an identity or preimage that changed while waiting for ownership.
+        current, _, current_source = verified_recovery(name, paths)
+        if current != value or current_source != source:
+            raise MaintenanceUnresolved("Maintenance recovery authority changed")
         expected_dirs = value.get("preimage_directories")
         def original(root: Path) -> bool:
             return (_digest(_file_inventory(root)) == value["preimage_sha256"]

@@ -87,6 +87,9 @@ def main(argv=None) -> int:
     # recreate that directory and turn a recoverable rename into ambiguity.
     try:
         from .maintenance import read_marker, reconcile as reconcile_maintenance
+        if selected["mode"] == "local":
+            from dlms.persistence.history_upgrade import desktop_preflight
+            desktop_preflight(profile_paths(args.profile,create=False),args.profile)
         marker = read_marker(args.profile) if selected["mode"] == "local" else None
         if marker is not None:
             probe = profile_paths(args.profile, create=False)

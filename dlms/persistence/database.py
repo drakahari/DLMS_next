@@ -394,6 +394,7 @@ def bootstrap_database(
     read_schema_version,
     validate_current_schema,
     sqlite_module=None,
+    verify_before_migration=None,
 ):
     """Create or migrate one already-validated DLMS database path."""
     sqlite_module = sqlite3 if sqlite_module is None else sqlite_module
@@ -402,6 +403,11 @@ def bootstrap_database(
     conn.row_factory = sqlite_module.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
+        # The offline upgrade must compare the exact backed-up old facts
+        # under the live SQLite write transaction, before migration writes.
+        if verify_before_migration is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            verify_before_migration(conn)
         from .schema_programs import validate_schema_programs
         validate_schema_programs(conn)
         tables = database_table_names(conn)
@@ -432,7 +438,8 @@ def bootstrap_database(
             return {"status": "current", "version": version}
 
         # Hold the write lock while stepping through legacy versions and validating the final schema.
-        conn.execute("BEGIN IMMEDIATE")
+        if verify_before_migration is None:
+            conn.execute("BEGIN IMMEDIATE")
         if "schema_meta" not in tables:
             conn.execute("""
                 CREATE TABLE schema_meta (

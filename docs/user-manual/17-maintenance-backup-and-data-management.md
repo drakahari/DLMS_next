@@ -300,7 +300,7 @@ created or changed after that snapshot can be lost, including Study history,
 settings, plans, marks, certifications, training and documents. An older backup
 without a feature's records can restore that feature to an empty collection.
 
-This source implementation uses **schema 13**, which binds pending Exam submissions to the current workspace. It preserves saved attempts, durable Study-mistake composition passes, and explicit choice order. Applications limited to schema 12 or earlier cannot open a schema-13 profile. Compatible older backups can be upgraded by the
+This source implementation uses **schema 14**, preserving saved Study and historical Exam answers after individual question deletion. Removed questions no longer receive current learning credit or practice. Schema 13 introduced Exam workspace protection; durable Study-mistake composition passes and explicit choice order remain. Applications limited to schema 13 or earlier cannot open a schema-14 profile. Original upgrades are explicitly offline: stop every previous DLMS service, WSGI worker, and other application using the exact data root. Verify those processes are stopped, then run the new binary (or source app) with `--upgrade-history-offline` and the same `QUIZAPP_DATA_DIR` configuration. The command additionally checks the normal port 9001, but cannot detect every arbitrary WSGI port or namespace. It verifies a portable pre-upgrade backup, migrates the database, and exits without launching the server. Restart normally only after success. Desktop Local performs this only in its protected backend; if older pending recovery blocks it, return to the previous Desktop version, settle the work and close normally before retrying. Compatible older backups can be upgraded by the
 supported staged restore flow, but an older application must refuse an upgraded
 database. Replacing the binary alone does not undo a database upgrade.
 
@@ -308,7 +308,7 @@ To roll back safely: stop DLMS normally; preserve the upgraded profile and a
 current backup separately; use the compatible older application and a separate
 supported data root; restore a verified **pre-upgrade backup** through that
 application; verify records/documents before choosing it as the working profile.
-This loses changes made since the old backup. Do not edit schema numbers or
+This loses changes made since the old backup. Keep the upgraded folder and Desktop browser storage separately; the previous version must restore into a separate supported data folder rather than overwrite the upgraded profile or edit its ownership marker. Do not edit schema numbers or
 manually copy individual tables to bypass compatibility checks.
 
 ## Clear saved results only

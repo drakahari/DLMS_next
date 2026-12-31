@@ -1,5 +1,15 @@
 """Small platform-specific file primitives; POSIX behavior stays unchanged."""
 import os
+import weakref
+
+# Only successfully acquired backend writer handles may authorize a Local upgrade.
+_writer_handles = weakref.WeakSet()
+
+def register_writer_handle(handle):
+    _writer_handles.add(handle)
+
+def owns_writer_handle(handle):
+    return not handle.closed and handle in _writer_handles
 
 def writer_path(path):
     if os.name != "nt" or path.name != "backend-writer.lock":
