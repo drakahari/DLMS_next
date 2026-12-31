@@ -3396,7 +3396,31 @@ def test_anki_submenu_consolidates_custom_and_printable_navigation(browser_stack
     ) == "Law Study Anki"
 
 
+def _save_verified_custom_anki_misses(browser_stack):
+    """Produce genuine current-performance evidence, not historical snapshot guesses."""
+    browser = browser_stack.browser
+    browser.navigate(f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}")
+    browser.wait_for("quizRecoveryReady")
+    browser.click(".exam-mode-btn")
+    browser.wait_for("examMode && document.querySelector('#choices .choice')")
+    # The shared fixture has a legacy historical miss with no per-answer
+    # proof, deliberately retained for the historical review/copy tests.
+    # Save a real two-question Exam here so the current Anki deck can
+    # independently verify each missed source, including its actual key.
+    assert browser.evaluate("quiz.map(q=>q.correct)") == [["A"], ["B"]]
+    browser.click("#choices .choice[data-index='1']")
+    browser.click("#nextBtn")
+    browser.wait_for("index === 1")
+    browser.click("#choices .choice[data-index='0']")
+    browser.evaluate("window.confirm=()=>true; true")
+    browser.click("#submitBtn")
+    browser.wait_for("!examAttemptSaveInProgress && !pendingExamAttempt && "
+                     "document.querySelector('#result') && "
+                     "!document.querySelector('#result').classList.contains('hidden')")
+
+
 def test_custom_anki_non_quiz_bulk_selection_and_law_filter_state(browser_stack):
+    _save_verified_custom_anki_misses(browser_stack)
     browser = browser_stack.browser
     browser.navigate(f"{browser_stack.base_url}/anki/custom")
     browser.wait_for(
@@ -3504,6 +3528,7 @@ def test_custom_anki_non_quiz_bulk_selection_and_law_filter_state(browser_stack)
 
 
 def test_custom_anki_performance_accordion_state_persists(browser_stack):
+    _save_verified_custom_anki_misses(browser_stack)
     browser = browser_stack.browser
     storage_key = "dlms.anki.custom.performanceHistory.openState.v1"
 
@@ -5481,6 +5506,7 @@ def test_quiz_question_tools_share_prompt_and_preserve_attempt_state(browser_sta
     browser.wait_for("document.getElementById('reviewMarkStatus')?.textContent.includes('cannot verify its source')")
     assert browser.evaluate("[...studyAnkiSelections]") == [0]
     assert browser.evaluate("reviewMarkContext === null && reviewMarkPending === null")
+    assert browser.evaluate("window.__toolCalls.requests") == []
     assert _database_value(browser_stack.data_root / 'results.db', 'SELECT count(*) FROM review_marks') == 0
     browser.click("#choices .choice[data-index='1']")
     browser.wait_for("[...studyLearningEventSaves.values()].every(record => record.state === 'failed')")
@@ -5749,6 +5775,11 @@ def test_anki_summary_cards_across_themes_and_widths(browser_stack):
                 "probe.style.color = `var(${name})`; document.body.appendChild(probe);"
                 "const result = getComputedStyle(probe).color; probe.remove(); return result; };"
                 "return {text:card.textContent.replace(/\\s+/g,' ').trim(),"
+                "missedTotal:card.querySelector('.anki-missed-summary-total strong').textContent.trim(),"
+                "metrics:items.map(item => [item.querySelector('strong').textContent.trim(),"
+                "item.querySelector('span').textContent.trim()]),"
+                "skippedNotice:[...document.querySelectorAll('p')].map(item=>item.innerText)"
+                ".find(text=>text.includes('recorded misses across all quizzes left out')), "
                 "itemCount:items.length, associated:items.every(item => "
                 "Boolean(item.querySelector('strong') && item.querySelector('span'))),"
                 "overflow:card.scrollWidth > card.clientWidth,"
@@ -5768,13 +5799,25 @@ def test_anki_summary_cards_across_themes_and_widths(browser_stack):
                 "metricColors:items.map(item => getComputedStyle(item.querySelector('strong')).color),"
                 "heading:resolve('--theme-heading')}; })()"
             )
-            assert "Questions ever missed" in summary["text"]
-            assert "not yet revisited" in summary["text"]
-            assert "revisited later" in summary["text"]
+            assert "Current missed-question cards" in summary["text"]
+            assert "recovery not verified" in summary["text"]
+            assert "verified recovered later" in summary["text"]
             assert "missed more than once" in summary["text"]
             assert "Repeat count overlaps revisit status." in summary["text"]
             assert summary["itemCount"] == 3
-            assert summary["labels"] == ["Quizzes", "Questions ever missed", "Law Flashcards"]
+            assert summary["labels"] == ["Quizzes", "Current missed-question cards", "Law Flashcards"]
+            # The shared fixture contains two historical misses without
+            # current question-revision evidence. Neither is a verified card.
+            assert summary["missedTotal"] == "0"
+            assert summary["metrics"] == [
+                ["0", "recovery not verified"],
+                ["0", "verified recovered later"],
+                ["0", "missed more than once"],
+            ]
+            assert summary["skippedNotice"] == (
+                "2 recorded misses across all quizzes left out: DLMS could not confirm a current, "
+                "gradable question. Use Exam History to export original cards as taken."
+            )
             assert summary["lawCount"] == str(custom_law_count) == "3"
             assert summary["associated"] is True
             assert summary["overflow"] is False
@@ -20846,3 +20889,63 @@ def test_generated_quiz_paused_dialog_semantics_and_keyboard_cycle(browser_stack
     browser.wait_for("!paused && document.activeElement.id === 'pauseBtn'")
     assert browser.evaluate("!document.getElementById('quizWrapper').inert && !document.querySelector('.dlms-skip-link').inert && !document.getElementById('pauseOverlay').hasAttribute('aria-modal')")
     assert page.read_bytes() == original
+
+
+def test_review_mark_unavailable_context_does_not_report_after_navigation_or_context_change(browser_stack):
+    """A delayed refusal cannot be mistaken for the learner's new selection."""
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["recovery_html"])
+    browser.wait_for("quizRecoveryReady && quiz.length === 4")
+    browser.click(".study-mode-btn")
+    browser.wait_for("!durableStudySupported && !document.getElementById('quiz').classList.contains('hidden')")
+    # Hold only the naturally null source lookup, without fabricating a valid
+    # context or modifying either the retained browser marks or server records.
+    browser.evaluate("""window.originalMarkLoad=loadReviewMarks;window.finishedMark=0;
+        window.originalMarkToggle=toggleCurrentQuestionForAnki;
+        toggleCurrentQuestionForAnki=async()=>{await window.originalMarkToggle();window.finishedMark++};
+        reviewMarkLoad=Promise.resolve(null);
+        loadReviewMarks=()=>new Promise(resolve=>window.releaseMarkLookup=async()=>{
+            window.releaseMarkLookup=null;resolve(await window.originalMarkLoad())});
+        window.markRequestTrace=[];const actualMarkFetch=fetch.bind(window);
+        window.fetch=(url,...args)=>{if(String(url).includes('/api/review-marks/')||String(url).includes('/_desktop/request/'))
+            window.markRequestTrace.push(String(url));return actualMarkFetch(url,...args)};
+        studyAnkiSelections=new Set([0]);checkpointQuizRecovery();true""")
+    for count, change in enumerate((
+        None,  # real question navigation
+        "learningSessionId=createLearningSessionId()",  # replacement Study session
+        "invalidateReviewMarkContext()",  # source proof invalidated while awaiting
+        "examMode=true",  # a later mode can't inherit the Study refusal
+    ), 1):
+        browser.click("#studyAnkiBtn")
+        browser.wait_for("typeof window.releaseMarkLookup==='function'")
+        if change is None:
+            browser.click("#nextBtn")
+            browser.wait_for("index===1")
+        else:
+            browser.evaluate(change+";true")
+        browser.evaluate("window.releaseMarkLookup();true")
+        browser.wait_for(f"window.finishedMark==={count}")
+        assert browser.evaluate("!document.getElementById('reviewMarkStatus') && reviewMarkContext===null && reviewMarkPending===null")
+        assert browser.evaluate("[...studyAnkiSelections]") == [0]
+        assert browser.evaluate("window.markRequestTrace") == []
+    assert _database_value(browser_stack.data_root / "results.db", "SELECT count(*) FROM review_marks") == 0
+
+
+def test_review_mark_toggle_still_saves_and_unmarks_registered_question(browser_stack):
+    """The real registered web workflow continues to use verified source IDs."""
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"])
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".study-mode-btn")
+    browser.wait_for("!!durableStudySession && !!reviewMarkContext")
+    database = browser_stack.data_root / "results.db"
+    browser.click("#studyAnkiBtn")
+    browser.wait_for("reviewMarkContext.indexes.includes(0) && reviewMarkPending===null && !reviewMarkSaving")
+    assert browser.evaluate("document.getElementById('studyAnkiBtn').getAttribute('aria-pressed')==='true'")
+    assert _database_value(database, "SELECT count(*) FROM review_marks WHERE marked=1") == 1
+    browser.click("#studyAnkiBtn")
+    browser.wait_for("!reviewMarkContext.indexes.includes(0) && reviewMarkPending===null && !reviewMarkSaving")
+    assert browser.evaluate("document.getElementById('studyAnkiBtn').getAttribute('aria-pressed')==='false'")
+    assert _database_value(database, "SELECT count(*) FROM review_marks WHERE marked=1") == 0
+    assert _database_value(database, "SELECT count(*) FROM review_mark_actions") == 2
+    assert _database_value(database, "SELECT count(*) FROM study_responses") == 0

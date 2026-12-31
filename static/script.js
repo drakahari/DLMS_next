@@ -2148,6 +2148,7 @@ function applyStudyFeedback() {
 
 
 
+const reviewMarkMissingSource = 'This quiz page cannot verify its source. Open a registered current quiz, or regenerate an older saved quiz, before saving marks. Existing browser marks are retained.';
 let reviewMarkContext = null;
 let reviewMarkLoad = null;
 let reviewMarkContextVersion = 0;
@@ -2267,7 +2268,7 @@ async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
     let reviewCommitted=false;
     try {
         if (!reviewMarkContext) await loadReviewMarks();
-        if (!reviewMarkContext) throw new Error('This quiz page cannot verify its source. Open a registered current quiz, or regenerate an older saved quiz, before saving marks. Existing browser marks are retained.');
+        if (!reviewMarkContext) throw new Error(reviewMarkMissingSource);
         if (!reviewMarkPending) reviewMarkPending={action:'mark',request_id:createLearningSessionId(),quiz_id:Number(window.QUIZ_ID),fingerprint:reviewMarkContext.fingerprint || quizContentFingerprint,
             generation:reviewMarkContext.generation,revision:reviewMarkContext.revision,assessment_revision:reviewMarkContext.assessment_revision,indexes,marked,legacy:Boolean(adoptedButton),
             ...(reviewMarkContext.studyContinuation ? {studyContinuation:reviewMarkContext.studyContinuation} : {})};
@@ -2335,10 +2336,17 @@ async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
 }
 async function toggleCurrentQuestionForAnki() {
     if (examMode || frozenStudyQuestion() || reviewMarkSaving) return;
-    const position=index;
+    const position=index, session=learningSessionId, contextVersion=reviewMarkContextVersion;
     try {
         if (!reviewMarkContext) await loadReviewMarks();
-        if (position!==index || examMode || frozenStudyQuestion() || !reviewMarkContext) return;
+        // Do not report or save an old selection after the learner moved
+        // or the current Study/source context was replaced during verification.
+        if (position!==index || session!==learningSessionId || contextVersion!==reviewMarkContextVersion
+            || examMode || frozenStudyQuestion() || reviewMarkSaving) return;
+        if (!reviewMarkContext) {
+            reviewMarkStatus(reviewMarkMissingSource);
+            return;
+        }
         await saveReviewMarkIndexes([position],!reviewMarkContext.indexes.includes(position));
     } catch(error) { reviewMarkStatus(error.message); }
 }
