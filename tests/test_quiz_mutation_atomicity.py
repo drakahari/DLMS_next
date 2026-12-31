@@ -486,10 +486,10 @@ class QuizMutationAtomicityTests(unittest.TestCase):
             conn.execute(
                 """
                 INSERT INTO attempt_answers
-                    (attempt_id, question_id, selected_labels, was_correct)
-                VALUES ('rebuild-attempt', ?, 'A', 1)
+                    (attempt_id, owner_attempt_id, question_id, live_question_id, selected_labels, was_correct)
+                VALUES ('rebuild-attempt', 'rebuild-attempt', ?, ?, 'A', 1)
                 """,
-                (self.question_id,),
+                (self.question_id,self.question_id),
             )
             conn.execute(
                 """

@@ -93,6 +93,11 @@ class StudyEditCrashRecoveryTests(unittest.TestCase):
                 self.setUp()
                 request = self.prepared()
                 before = self.facts()
+                # Fresh synthetic profiles use v14; an interrupted edit must
+                # not migrate or otherwise change that schema version.
+                with closing(app.get_db()) as conn:
+                    initial_schema = conn.execute("SELECT version FROM schema_meta").fetchone()[0]
+                self.assertEqual(initial_schema, 14)
                 paths = self.files()
                 old_bytes = [p.read_bytes() for p in paths]
                 other = Path(app.DATA_FOLDER)/"unrelated-sentinel.txt"
@@ -129,7 +134,7 @@ class StudyEditCrashRecoveryTests(unittest.TestCase):
                 self.assertEqual(self.save(self.payload(2) | {"questionOrdinal":2}).status_code, 200)
                 self.assertEqual(self.finish(2).status_code, 200)
                 with closing(app.get_db()) as conn:
-                    self.assertEqual(conn.execute("SELECT version FROM schema_meta").fetchone()[0], 13)
+                    self.assertEqual(conn.execute("SELECT version FROM schema_meta").fetchone()[0], initial_schema)
                     rows = conn.execute("SELECT question_text FROM questions WHERE quiz_id=? ORDER BY question_number", (self.quiz_id,)).fetchall()
                     self.assertEqual([row[0] for row in rows], ["Corrected synthetic question","Independent second item"])
 

@@ -254,16 +254,27 @@ def build_anki_rows_for_missed(quiz_id=None, min_misses=1, status_filter="all", 
         scope = "" if selected_quiz is None else " AND a.quiz_id=?"
         params = () if selected_quiz is None else (selected_quiz,)
         misses = cur.execute("""
-            SELECT m.id, m.attempt_id, m.question_id, m.attempt_question_number, a.quiz_id,
+            SELECT m.id, m.owner_attempt_id AS attempt_id, m.question_id, m.live_question_id, m.attempt_question_number, a.quiz_id,
                    a.completed_at, COALESCE(m.question_type, 'choice') AS question_type
-            FROM missed_questions m JOIN attempts a ON a.id=m.attempt_id
+            FROM missed_questions m JOIN attempts a ON a.id=m.owner_attempt_id
             WHERE a.completed_at IS NOT NULL
             """ + scope + " ORDER BY a.completed_at DESC,a.id DESC,m.id DESC", params).fetchall()
         events = defaultdict(list)
-        for event in cur.execute("""
-            SELECT e.attempt_id,e.quiz_id,e.question_id,e.was_correct,e.response_json,e.occurred_at
-            FROM learning_events e JOIN attempts a ON a.id=e.attempt_id AND a.quiz_id=e.quiz_id
-            WHERE e.event_type='exam_answer' AND a.completed_at IS NOT NULL
+        # Current receipts identify the attempt by its public ID on older
+        # schemas. Accept only a unique exact parent match, and key by actual
+        # saved owner, never by a second unrelated attempt's public alias.
+        old_public_id = "attempt_id" in {r[1] for r in cur.execute("PRAGMA table_info(attempts)")}
+        match = ("(CAST(a.id AS TEXT)=CAST(e.attempt_id AS TEXT) OR CAST(a.attempt_id AS TEXT)=CAST(e.attempt_id AS TEXT))"
+                 if old_public_id else "a.id=e.attempt_id")
+        unique = ("""(SELECT count(*) FROM attempts owner WHERE
+                  CAST(owner.id AS TEXT)=CAST(e.attempt_id AS TEXT) OR
+                  CAST(owner.attempt_id AS TEXT)=CAST(e.attempt_id AS TEXT)) = 1 AND"""
+                  if old_public_id else "")
+        for event in cur.execute(f"""
+            SELECT a.id AS attempt_id,e.quiz_id,e.question_id,e.was_correct,e.response_json,e.occurred_at
+            FROM learning_events e JOIN attempts a ON
+                {match} AND a.quiz_id=e.quiz_id
+            WHERE {unique} e.event_type='exam_answer' AND a.completed_at IS NOT NULL
                 AND a.mode='Exam' AND e.mode='Exam'
             """ + scope, params):
             try:
@@ -272,17 +283,17 @@ def build_anki_rows_for_missed(quiz_id=None, min_misses=1, status_filter="all", 
                 continue
             if not isinstance(proof, dict) or type(proof.get("question_number")) is not int:
                 continue
-            events[(event["attempt_id"], event["quiz_id"], proof["question_number"])].append((event, proof))
+            events[(str(event["attempt_id"]), event["quiz_id"], proof["question_number"])].append((event, proof))
 
         # A duplicate event or miss for an attempt slot isn't a unique answer.
         miss_slots = defaultdict(int)
         for miss in misses:
-            miss_slots[(miss["attempt_id"], miss["quiz_id"], miss["attempt_question_number"])] += 1
+            miss_slots[(str(miss["attempt_id"]), miss["quiz_id"], miss["attempt_question_number"])] += 1
         current = {}
         groups = {}
         cards = MissedPracticeCards()
         for miss in misses:
-            slot = (miss["attempt_id"], miss["quiz_id"], miss["attempt_question_number"])
+            slot = (str(miss["attempt_id"]), miss["quiz_id"], miss["attempt_question_number"])
             matches = events.get(slot, [])
             if len(matches) != 1 or miss_slots[slot] != 1 or miss["question_type"] != "choice":
                 cards.skipped_misses += 1
@@ -292,7 +303,7 @@ def build_anki_rows_for_missed(quiz_id=None, min_misses=1, status_filter="all", 
             identity = (miss["quiz_id"], qid)
             if (event["was_correct"] != 0 or proof.get("question_type") != "choice"
                     or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("question_revision", "")))
-                    or (miss["question_id"] is not None and miss["question_id"] != qid)):
+                    or (miss["question_id"] is not None and miss["live_question_id"] != qid)):
                 cards.skipped_misses += 1
                 continue
             if identity not in current:
@@ -309,6 +320,7 @@ def build_anki_rows_for_missed(quiz_id=None, min_misses=1, status_filter="all", 
                     or (uid is None and proof["question_revision"] != revision)):
                 cards.skipped_misses += 1
                 continue
+
             group = groups.setdefault(identity, [0, None, True, False])
             group[0] += 1
             instant = _recorded_exam_instant(event["occurred_at"])

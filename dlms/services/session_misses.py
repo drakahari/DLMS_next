@@ -43,7 +43,7 @@ def completed_facts(cur, data):
         if record["was_correct"] == 0:
             saved = json.loads(record["payload_json"])
             if saved.get("selected"):
-                wrong.setdefault(ordinal, []).append(saved)
+                wrong.setdefault(ordinal, []).append((saved, record['live_question_id']))
     if set(latest) != set(range(1, len(manifest) + 1)) or any(v not in (0, 1) for v in latest.values()):
         raise mistakes.Conflict("The completed review lacks a graded response for every question.")
     groups = {}
@@ -77,8 +77,9 @@ def selection(cur, session, groups, opts):
     eligible, evidence_cache, artifacts = {}, {}, {}
     for qid, observations in groups.items():
         try:
-            for item, saved in observations:
-                if "study_edit" in item:
+            for item, saved_records in observations:
+                saved = [payload for payload, live_id in saved_records if live_id == item["id"]]
+                if not saved or "study_edit" in item:
                     continue
                 proof = item.get("question_evidence_v1")
                 if not isinstance(proof, dict) or not valid_question_uid(proof.get("uid")):

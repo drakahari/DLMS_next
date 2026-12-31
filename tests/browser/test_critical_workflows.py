@@ -19910,7 +19910,7 @@ def test_study_mistakes_scope_browsing_stale_guards_and_legacy_pages(browser_sta
     legacy,_=_mistake_usability_source(browser_stack,25,'Legacy sample source','Alpha',wrong=False)
     with sqlite3.connect(root/'results.db') as c:
         for row in c.execute('SELECT id FROM questions WHERE quiz_id=?',(legacy,)).fetchall():
-            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)",(legacy,row[0],json.dumps({'selected':['B']})))
+            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)",(legacy,row[0],row[0],json.dumps({'selected':['B']})))
     route=browser_stack.base_url+'/quiz-composer/study-mistakes?quizzes='+str(qid)
     b.navigate(route);b.click('#startMistakePass');b.wait_for('document.readyState==="complete" && mistakePassSummary.textContent.includes("4 remaining")')
     old=b.evaluate('JSON.parse(studyMistakeContext.textContent).pass_id')
@@ -20021,7 +20021,7 @@ def _check_study_mistakes_browse_wording_and_table(browser_stack, theme, native_
     qid, _ = _mistake_usability_source(browser_stack, 2, 'Presentation sample source', 'Presentation sample', wrong=False)
     with sqlite3.connect(root/'results.db') as c:
         for row in c.execute('SELECT id FROM questions WHERE quiz_id=?', (qid,)).fetchall():
-            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)", (qid, row[0], json.dumps({'selected': ['B']})))
+            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)", (qid, row[0], row[0], json.dumps({'selected': ['B']})))
         before = {table: list(c.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in ('questions', 'choices', 'study_legacy_responses')}
     b.navigate(browser_stack.base_url+'/settings/appearance'); _set_theme(b, theme)
     b.navigate(browser_stack.base_url+'/quiz-composer/study-mistakes?quizzes='+str(qid))

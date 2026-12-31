@@ -78,13 +78,13 @@ class AnkiTsvCurrentSchemaTests(unittest.TestCase):
             conn.executemany(
                 """
                 INSERT INTO missed_questions (
-                    attempt_id, question_id, attempt_question_number,
+                    attempt_id, owner_attempt_id, question_id, live_question_id, attempt_question_number,
                     question_text, choices_text, correct_text, correct_letters
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                [("attempt-current", 31, 1, "What is <x>?", "A. Alpha value\nB. Beta", "B. Beta", "B"),
-                 ("attempt-current", 32, 2, "Other synthetic question", "A. Other A\nB. Other B", "A. Other A", "A"),
-                 ("attempt-previous", 31, 1, "What is <x>?", "A. Alpha value\nB. Beta", "B. Beta", "B")],
+                [("attempt-current", "attempt-current", 31, 31, 1, "What is <x>?", "A. Alpha value\nB. Beta", "B. Beta", "B"),
+                 ("attempt-current", "attempt-current", 32, 32, 2, "Other synthetic question", "A. Other A\nB. Other B", "A. Other A", "A"),
+                 ("attempt-previous", "attempt-previous", 31, 31, 1, "What is <x>?", "A. Alpha value\nB. Beta", "B. Beta", "B")],
             )
             conn.row_factory = sqlite3.Row
             from tests.test_anki_domain import seed_exam_proof

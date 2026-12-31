@@ -99,8 +99,37 @@ def pool(cur, selected_scope, opts):
             assessments[qid] = study.assessment_revision(cur, qid)
         return assessments[qid]
 
+    def unavailable_detached(record, legacy):
+        # Never read a replaced question's text. Count a verified saved
+        # wrong answer as unavailable when its original source quiz still
+        # belongs to the requested scope.
+        try:
+            saved = json.loads(record['response_json'] if legacy else record['payload_json'])
+            qz = record['quiz_id'] if legacy else record['session_quiz_id']
+            if not saved.get('selected'):
+                return
+            item = {} if legacy else json.loads(record['manifest_json'])[record['ordinal'] - 1]
+            source = item.get('source_evidence_v1') or item.get('question_evidence_v1') or {}
+            qz = source.get('quiz_id', qz)
+            qid = item.get('source_id') or record['question_id']
+            if qz not in selected_ids or qid is None:
+                return
+            # Namespace the retired identity, since a replacement may
+            # legitimately use the same numeric ID but must remain distinct.
+            key = ('detached', qz, qid, source.get('uid'))
+            matched.add(key)
+            unavailable.setdefault(key, dict(question_id=qid, quiz_id=qz,
+                title=entries[qz]['title'], folder=entries[qz]['folder'],
+                number=saved.get('question_number', saved.get('questionOrdinal')),
+                question='Historical question', reason='Original question was removed or its live identity cannot be verified.'))
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            pass
+
     def consider(record, legacy=False):
-        row = rows.get(record['question_id'])
+        if record['live_question_id'] != record['question_id'] or record['live_question_id'] is None:
+            unavailable_detached(record, legacy)
+            return
+        row = rows.get(record['live_question_id'])
         if row is None:
             return
         source = row
@@ -109,6 +138,9 @@ def pool(cur, selected_scope, opts):
             source = by_uid.get(row['source_question_uid'])
             if source is None:
                 # Never attach an orphaned copy by its prompt or title.
+                # A verified saved source identity still explains an
+                # unavailable item in the original selected source scope.
+                unavailable_detached(record, legacy)
                 return
         if source['quiz_id'] not in selected_ids:
             return
@@ -166,7 +198,7 @@ def pool(cur, selected_scope, opts):
         except (ValueError, TypeError, KeyError, IndexError, OSError):
             unavailable.setdefault(qid, {**label, 'reason': 'Saved evidence or source media cannot be verified.'})
 
-    for record in cur.connection.execute('''SELECT r.*,s.assessment_revision,s.manifest_json FROM study_responses r
+    for record in cur.connection.execute('''SELECT r.*,s.quiz_id AS session_quiz_id,s.assessment_revision,s.manifest_json FROM study_responses r
         JOIN study_sessions s ON s.id=r.session_id WHERE r.kind='response' AND r.was_correct=0 ORDER BY r.saved_at,r.event_id'''):
         consider(record)
     for record in cur.connection.execute("SELECT * FROM study_legacy_responses WHERE mode='Study' AND was_correct=0 ORDER BY id"):

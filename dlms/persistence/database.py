@@ -4,9 +4,9 @@ import os
 import sqlite3
 
 
-from . import study_schema, exam_plan_schema, review_mark_schema, certification_schema, choice_schema, study_mistake_schema, exam_workspace
+from . import study_schema, exam_plan_schema, review_mark_schema, certification_schema, choice_schema, study_mistake_schema, exam_workspace, history_schema
 
-DLMS_SCHEMA_VERSION = 13
+DLMS_SCHEMA_VERSION = 14
 DLMS_LEGACY_SCHEMA_VERSION = 1
 
 DLMS_SCHEMA_COLUMNS = {
@@ -309,7 +309,12 @@ DLMS_SCHEMA_COLUMNS.update(exam_plan_schema.COLUMNS)
 DLMS_SCHEMA_COLUMNS.update(review_mark_schema.COLUMNS)
 DLMS_SCHEMA_COLUMNS.update(certification_schema.COLUMNS)
 DLMS_SCHEMA_INDEXES.update(study_schema.INDEXES)
-DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: study_schema.migrate, 5: exam_plan_schema.migrate, 6: review_mark_schema.migrate, 7: certification_schema.migrate, 8: certification_schema.migrate_periods, 9: certification_schema.migrate_minutes, 10: certification_schema.migrate_deadlines, 11: choice_schema.migrate, 12: study_mistake_schema.migrate, 13: exam_workspace.migrate}
+for _history_table in history_schema.TABLES:
+    DLMS_SCHEMA_COLUMNS[_history_table] = DLMS_SCHEMA_COLUMNS[_history_table] | {"live_question_id"}
+for _history_table in history_schema.EXAM_TABLES:
+    DLMS_SCHEMA_COLUMNS[_history_table].add("owner_attempt_id")
+DLMS_SCHEMA_INDEXES.update(history_schema.LIVE_INDEXES)
+DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: study_schema.migrate, 5: exam_plan_schema.migrate, 6: review_mark_schema.migrate, 7: certification_schema.migrate, 8: certification_schema.migrate_periods, 9: certification_schema.migrate_minutes, 10: certification_schema.migrate_deadlines, 11: choice_schema.migrate, 12: study_mistake_schema.migrate, 13: exam_workspace.migrate, 14: history_schema.migrate}
 
 
 def _read_database_schema_version(conn, tables, *, database_column_info=None):
@@ -361,6 +366,8 @@ def _validate_current_database_schema(
     missing_indexes = sorted(schema_indexes - indexes)
     if missing_indexes:
         raise RuntimeError("DLMS database is missing required indexes: " + ", ".join(missing_indexes))
+    if 'live_question_id' in schema_columns.get('study_responses', set()):
+        history_schema.validate(conn)
     if 'choice_order' in schema_columns.get('choices', set()):
         choice_schema.validate(conn)
     if 'study_mistake_state' in schema_columns:

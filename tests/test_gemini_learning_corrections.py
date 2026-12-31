@@ -7,6 +7,7 @@ from tests import test_study_question_edit as edits, test_review_marks as marks,
 from tests import test_generated_practice_lifecycle as lifecycle
 from dlms.services import exam_plans, study_sessions as study, learning, study_history
 from dlms.services.quiz_readiness import quiz_readiness
+from tests.test_history_v14_migration import project as _history_projection
 
 app = edits.baseline.dlms
 
@@ -40,24 +41,80 @@ class LearningCorrections(unittest.TestCase):
             current={r["question_id"] for r in learning._deduplicated_learning_answer_events(cur)}
             return counts,reviewed,current
 
-    def test_completed_question_deletion_cannot_erase_saved_sequence_but_unused_can_be_deleted(self):
+    def test_completed_question_deletion_preserves_saved_sequence_and_remaining_misses(self):
         t=self.fixture(edits.StudyQuestionEditTests)
         qid,_=t.publish("Three",questions=[t.choice()|{"number":i,"question":f"Question {i}?","correct":["A"]} for i in (1,2,3)],kind=None)
-        self.claim(t,qid,"three-saved")
-        ids=self.source_ids(qid)
+        self.claim(t,qid,"three-saved"); ids=self.source_ids(qid)
         for i in (1,2,3):
             self.assertEqual(t.save(t.payload(i,correct=False)|{"questionOrdinal":i}).status_code,200)
         self.assertEqual(t.finish(3).status_code,200)
-        before=t.facts()
-        with closing(app.get_db()) as db:
-            facts=db.execute("SELECT * FROM study_responses ORDER BY session_id,sequence").fetchall()
-        response=t.client.post(f"/delete_question/{qid}/{ids[0]}",headers=t.headers,follow_redirects=True)
-        self.assertIn(b"saved Study history",response.data)
+        with closing(app.get_db()) as conn:
+            before=_history_projection(conn)
+        self.assertEqual(t.client.post(f"/delete_question/{qid}/{ids[1]}",headers=t.headers).status_code,302)
+        self.assertEqual(self.source_ids(qid),[ids[0],ids[2]])
+        with closing(app.get_db()) as conn:
+            self.assertEqual(_history_projection(conn),before)
+            self.assertEqual([r[0] for r in conn.execute("SELECT live_question_id FROM study_responses WHERE session_id='three-saved' ORDER BY sequence")],[ids[0],None,ids[2]])
+            sess=conn.execute("SELECT * FROM study_sessions WHERE id='three-saved'").fetchone()
+            facts=study.public_session(conn.cursor(),sess)
+        self.assertTrue(facts["sequence_complete"]); self.assertEqual(facts["reviewed"],3)
+        self.assertEqual(self.coverage(ids[::2])[1],set(ids[::2]))
+        self.assertEqual(self.coverage(ids[::2])[2],set(ids[::2]))
+        credentials={"quizId":qid,"sessionId":"three-saved","owner":t.claim_data["owner"],
+            "generation":t.claim_data["generation"],"assessmentRevision":t.session["assessment_revision"]}
+        result=t.client.post("/api/study/practice-misses",json=credentials,headers=t.headers)
+        self.assertEqual(result.status_code,200,result.json)
+        self.assertEqual((result.json["recorded"],result.json["included"],result.json["skipped"]),(3,2,1))
+
+    def test_detached_active_response_cannot_resume_after_same_numeric_id_content_reuse(self):
+        t=self.fixture(edits.StudyQuestionEditTests)
+        cards=[t.choice()|{"number":i,"question":f"Question {i}?","correct":["A"]} for i in (1,2)]
+        qid,_=t.publish("Reuse",questions=cards,kind=None); self.claim(t,qid,"reuse-review")
+        ids=self.source_ids(qid)
+        self.assertEqual(t.save(t.payload(1,correct=False)).status_code,200)
+        # Legacy receipt uses immutable request identity even after removal.
+        legacy={"quizId":qid,"sessionId":"legacy-review","eventId":"legacy-reuse","questionOrdinal":1,
+                "questionType":"choice","selected":["C"],"wasCorrect":False}
+        self.assertEqual(t.save(legacy).status_code,200)
+        with closing(app.get_db()) as conn,conn:
+            row=dict(conn.execute("SELECT * FROM questions WHERE id=?",(ids[0],)).fetchone())
+            choices=[dict(r) for r in conn.execute("SELECT * FROM choices WHERE question_id=?",(ids[0],))]
+            original_revision=study.assessment_revision(conn.cursor(),qid)
+            # Deliberately emulate an old manual row-ID reuse where the
+            # current content revision and exact artifact fingerprint match.
+            conn.execute("DELETE FROM questions WHERE id=?",(ids[0],))
+            row['question_uid']=row['canonical_question_uid']='a'*32
+            conn.execute("INSERT INTO questions("+','.join(row)+") VALUES("+','.join('?' for _ in row)+")",tuple(row.values()))
+            for choice in choices:
+                conn.execute("INSERT INTO choices("+','.join(choice)+") VALUES("+','.join('?' for _ in choice)+")",tuple(choice.values()))
+            self.assertEqual(study.assessment_revision(conn.cursor(),qid),original_revision)
+            self.assertTrue(study.has_detached_response(conn.cursor(),"reuse-review"))
+        claimed=t.client.post("/api/study/session",json=t.claim_data|{"takeover":True},headers=t.headers)
+        self.assertEqual(claimed.status_code,409,claimed.json)
+        self.assertEqual(t.save(t.payload(2)|{"questionOrdinal":2}).status_code,409)
+        # Exact legacy retry is an acknowledgment, not a new current grade.
+        replay=t.save(legacy); self.assertEqual(replay.status_code,200,replay.json)
+        self.assertTrue(replay.json["already_recorded"])
+        self.assertEqual(t.save(legacy|{"selected":["A"],"wasCorrect":True}).status_code,400)
+        self.assertEqual(self.coverage(ids)[1],set())
+        self.assertEqual(self.coverage(ids)[2],set())
+
+    def test_source_deletion_failure_rolls_back_detached_pointer(self):
+        from unittest import mock
+        t=self.fixture(edits.StudyQuestionEditTests)
+        qid,_=t.publish("Rollback",questions=[t.choice()|{"number":i,"question":f"Question {i}?","correct":["A"]} for i in (1,2)],kind=None)
+        self.claim(t,qid,"rollback-delete"); ids=self.source_ids(qid)
+        self.assertEqual(t.save(t.payload(1,correct=False)).status_code,200)
+        with mock.patch.object(app,"_finish_quiz_mutation",side_effect=OSError("synthetic failure")):
+            # Dependency callback resolves app-level implementation at call time.
+            response=t.client.post(f"/delete_question/{qid}/{ids[0]}",headers=t.headers)
+            self.assertEqual(response.status_code,302)
         self.assertEqual(self.source_ids(qid),ids)
-        self.assertEqual(t.facts(),before)
-        with closing(app.get_db()) as db:
-            self.assertEqual(db.execute("SELECT * FROM study_responses ORDER BY session_id,sequence").fetchall(),facts)
-        self.assertEqual(self.coverage(ids)[1],set(ids))
+        with closing(app.get_db()) as conn:
+            self.assertEqual(conn.execute("SELECT live_question_id FROM study_responses WHERE session_id='rollback-delete'").fetchone()[0],ids[0])
+
+    def test_unstudied_question_deletion_and_last_question_guard(self):
+        t=self.fixture(edits.StudyQuestionEditTests)
         other,_=t.publish("Unstudied",questions=[t.choice()|{"number":i,"question":f"Unused {i}?"} for i in (1,2)],kind=None)
         unused=self.source_ids(other)
         self.assertEqual(t.client.post(f"/delete_question/{other}/{unused[0]}",headers=t.headers).status_code,302)

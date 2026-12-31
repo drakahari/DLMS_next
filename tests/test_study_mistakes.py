@@ -170,7 +170,7 @@ class StudyMistakeTests(unittest.TestCase):
         self.assertEqual(self.pool()['recorded'], 0)
         with closing(dlms.get_db()) as conn, conn:
             qid = conn.execute('SELECT id FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()[0]
-            conn.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)", (self.quiz_id, qid, json.dumps({'selected': ['C']})))
+            conn.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)", (self.quiz_id, qid, qid, json.dumps({'selected': ['C']})))
         self.assertEqual(self.pool()['eligible'], [])
         self.assertIn('Legacy', self.pool()['unavailable'][0]['reason'])
 
@@ -625,7 +625,7 @@ class StudyMistakeTests(unittest.TestCase):
             rows = conn.execute('SELECT id,question_number FROM questions WHERE quiz_id=? ORDER BY question_number', (qid,)).fetchall()
             for seq, row in enumerate(rows, 1):
                 payload = dict(event, questionOrdinal=row['question_number'], sequence=seq, eventId=uuid.uuid4().hex)
-                conn.execute('INSERT INTO study_responses VALUES(?,?,?,?,?,?,?,?,?)', (payload['eventId'], event['sessionId'], seq, row['id'], row['question_number'], 'response', 0, study.encode(payload), study.utc_now()))
+                conn.execute('INSERT INTO study_responses(event_id,session_id,sequence,question_id,ordinal,kind,was_correct,payload_json,saved_at,live_question_id) VALUES(?,?,?,?,?,?,?,?,?,?)', (payload['eventId'], event['sessionId'], seq, row['id'], row['question_number'], 'response', 0, study.encode(payload), study.utc_now(), row['id']))
         scope = self.selection([qid]); self.assertEqual(len(self.pool(scope)['eligible']), 230)
         html = self.client.get('/quiz-composer/study-mistakes?quizzes='+str(qid)).get_data(as_text=True)
         self.assertEqual(html.count('<th scope="row" data-label="Source quiz">Large pool · Uncategorized</th>'), 20)
@@ -895,7 +895,7 @@ class StudyMistakeTests(unittest.TestCase):
         qid,_=self.publish(kind=None,questions=questions)
         with closing(dlms.get_db()) as c, c:
             for row in c.execute('SELECT id FROM questions WHERE quiz_id=?',(qid,)).fetchall():
-                c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)",(qid,row['id'],json.dumps({'selected':['C']})))
+                c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)",(qid,row['id'],row['id'],json.dumps({'selected':['C']})))
         base='/quiz-composer/study-mistakes?quizzes='+str(qid)
         first=self.client.get(base).get_data(as_text=True)
         second=self.client.get(base+'&unavailable_page=2').get_data(as_text=True)

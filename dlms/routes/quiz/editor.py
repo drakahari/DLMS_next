@@ -505,13 +505,10 @@ def delete_question_from_quiz(dependencies, quiz_id, question_id):
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("BEGIN IMMEDIATE")
         cur = conn.cursor()
-        # The history check and delete share one write transaction. A
-        # concurrent saved answer cannot create a gap between them.
+        # A source deletion and its live-reference detachment share one
+        # transaction. Saved historical response/grade/ordinal facts stay.
         if not cur.execute("SELECT 1 FROM questions WHERE id=? AND quiz_id=?", (question_id, quiz_id)).fetchone():
             flash("The selected question does not belong to this quiz.", "error")
-            return redirect(f"/edit_quiz/{quiz_id}")
-        if cur.execute("SELECT 1 FROM study_responses WHERE question_id=? LIMIT 1", (question_id,)).fetchone():
-            flash("This question has saved Study history. Edit its wording or answers instead; deleting it would remove saved review evidence.", "error")
             return redirect(f"/edit_quiz/{quiz_id}")
         if cur.execute("SELECT count(*) FROM questions WHERE quiz_id=?", (quiz_id,)).fetchone()[0] <= 1:
             flash("A playable quiz needs at least one question. Delete the entire quiz if it is no longer needed.", "error")

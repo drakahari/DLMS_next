@@ -108,14 +108,14 @@ class AnkiDomainTests(unittest.TestCase):
             connection.executemany(
                 """
                 INSERT INTO missed_questions (
-                    id, attempt_id, question_id, attempt_question_number,
+                    id, attempt_id, owner_attempt_id, question_id, live_question_id, attempt_question_number,
                     question_text, choices_text, correct_text, correct_letters
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    (1, "a1", 11, 1, "Recovered?", "A. No\nB. Yes", "B. Yes", "B"),
-                    (2, "a2", 12, 2, "Weak?", "A. No\nB. Yes", "B. Yes", "B"),
-                    (3, "a3", 12, 2, "Weak?", "A. No\nB. Yes", "B. Yes", "B"),
+                    (1, "a1", "a1", 11, 11, 1, "Recovered?", "A. No\nB. Yes", "B. Yes", "B"),
+                    (2, "a2", "a2", 12, 12, 2, "Weak?", "A. No\nB. Yes", "B. Yes", "B"),
+                    (3, "a3", "a3", 12, 12, 2, "Weak?", "A. No\nB. Yes", "B. Yes", "B"),
                 ],
             )
             seed_exam_proof(connection, "a1", 1, 11, 1, 0, "2026-01-01 10:00:00")
@@ -164,8 +164,8 @@ class AnkiDomainTests(unittest.TestCase):
                  ("success", "2026-01-03T00:00:00+00:00"),
                  ("no-identity", "2026-01-04T00:00:00+00:00")])
             conn.executemany("""INSERT INTO missed_questions
-                (attempt_id,attempt_question_number,question_text) VALUES (?,1,'Original')""",
-                [("miss-1",), ("miss-2",), ("no-identity",)])
+                (attempt_id,owner_attempt_id,attempt_question_number,question_text) VALUES (?,?,1,'Original')""",
+                [("miss-1","miss-1"), ("miss-2","miss-2"), ("no-identity","no-identity")])
             seed_exam_proof(conn, "miss-1", 1, 11, 1, 0, "2026-01-02T06:00:00+08:00")
             seed_exam_proof(conn, "miss-2", 1, 11, 1, 0, "2026-01-01T23:00:00-02:00")
             seed_exam_proof(conn, "success", 1, 11, 1, 1, "2026-01-02T02:00:00+02:00")

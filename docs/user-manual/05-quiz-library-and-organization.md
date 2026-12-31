@@ -418,4 +418,4 @@ return to the full Library rather than creating a folder to imitate it.
 
 ### Preserve saved Study history when editing questions
 
-The Quiz Editor will not delete an individual question that has saved Study responses, because doing so would remove evidence from earlier reviews. Edit the question or its answer key instead. Unstudied questions can still be removed as long as at least one question remains. Save a different correct answer before deleting the sole correct choice. Deleting an entire quiz is a separate action.
+The Quiz Editor can remove an individual question without deleting its saved Study responses or historical Exam details. The old answer, position, and grade remain in History; the removed question is no longer eligible for current review or practice. Start a fresh review if a saved unfinished review contains a removed question. A playable quiz must retain at least one question. Save a different correct answer before deleting the sole correct choice. Deleting an entire quiz is a separate action.

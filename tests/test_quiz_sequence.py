@@ -282,7 +282,7 @@ class QuizSequenceTests(unittest.TestCase):
         self.publish('Next', kind=None)
         with closing(dlms.get_db()) as conn, conn:
             question = conn.execute('SELECT id FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()[0]
-            conn.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,session_id,mode,was_correct,occurred_at) VALUES (?,?,'old','Study',1,'2020-01-01 12:00:00')", (self.quiz_id, question))
+            conn.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,session_id,mode,was_correct,occurred_at) VALUES (?,?,?,'old','Study',1,'2020-01-01 12:00:00')", (self.quiz_id, question, question))
         self.assertEqual(self.sequence()['state'], 'empty')
 
     def test_hidden_folder_and_artifact_missing_anchor_are_explained(self):

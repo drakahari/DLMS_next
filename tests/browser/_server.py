@@ -131,13 +131,13 @@ def seed_browser_data():
         connection.execute(
             """
             INSERT INTO missed_questions (
-                attempt_id, question_id, correct_letters, question_text,
+                attempt_id, owner_attempt_id, question_id, live_question_id, correct_letters, question_text,
                 choices_text, selected_letters, selected_text, correct_text,
                 attempt_question_number, question_type
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                "browser-anki-missed-attempt", question["id"], "A",
+                "browser-anki-missed-attempt", "browser-anki-missed-attempt", question["id"], question["id"], "A",
                 question["question_text"], "A. Correct\nB. Incorrect",
                 "B", "B. Incorrect", "A. Correct", question["question_number"], "choice",
             ),

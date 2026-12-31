@@ -1,5 +1,6 @@
 """Disposable data checks for ordered Study facts, completion and reset boundaries."""
 from contextlib import closing
+from tests.history_v13_fixture import replace_empty_exam_history_tables
 import json
 import sqlite3
 import unittest
@@ -353,6 +354,7 @@ class StudySessionTests(unittest.TestCase):
     def test_schema_three_copy_migrates_without_inventing_sessions(self):
         path = Path(dlms.APP_DATA_DIR) / "old-copy.db"
         conn = dlms.get_db(); copied = sqlite3.connect(path); conn.backup(copied); conn.close()
+        replace_empty_exam_history_tables(copied)
         copied.executescript("DROP TABLE study_responses; DROP TABLE study_sessions; DROP TABLE study_state; DROP TABLE study_legacy_responses; UPDATE schema_meta SET version=3;")
         copied.close()
         result = dlms.bootstrap_database(str(path), require_owned_root=False)
@@ -542,6 +544,7 @@ class StudySessionTests(unittest.TestCase):
         with closing(dlms.get_db()) as conn, conn:
             conn.execute("INSERT INTO attempts(id,quiz_id,score,total,percent,mode) VALUES ('exam',?,1,1,100,'Exam')", (self.quiz_id,))
             original = tuple(conn.execute("SELECT quiz_id,question_id,attempt_id,session_id,mode,was_correct,response_json,occurred_at FROM learning_events WHERE attempt_id='legacy-id'").fetchone())
+            replace_empty_exam_history_tables(conn)
             conn.executescript("DROP TABLE study_responses; DROP TABLE study_sessions; DROP TABLE study_state; DROP TABLE study_legacy_responses; UPDATE schema_meta SET version=3;")
         archive, _ = dlms._create_dlms_backup("schema-three")
         staged = Path(dlms.APP_DATA_DIR) / "old-restore"

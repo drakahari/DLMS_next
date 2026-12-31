@@ -350,7 +350,8 @@ def public_session(cur, row):
     ]
     responses = cur.execute("SELECT * FROM study_responses WHERE session_id = ? ORDER BY sequence", (row["id"],)).fetchall()
     result["sequence"] = max((r["sequence"] for r in responses), default=0)
-    result["sequence_complete"] = len(responses) == result["sequence"]
+    result["sequence_complete"] = all(type(r["sequence"]) is int and r["sequence"] == n
+                                      for n, r in enumerate(responses, 1))
     result["answers"] = {}
     result["observations"] = {}
     for response in responses:
@@ -358,6 +359,9 @@ def public_session(cur, row):
         key = str(response["ordinal"] - 1)
         observation = result["observations"].setdefault(key, {"first": None, "latest": None, "actions": []})
         if response["kind"] == "response":
+            grade = response["was_correct"]
+            if grade is not None and (type(grade) is not int or grade not in (0, 1)):
+                raise StudyConflict("Saved Study grade is invalid. Keep the profile and backup for inspection.")
             result["answers"][key] = {"selected": payload["selected"], "type": payload["questionType"], "was_correct": response["was_correct"]}
             if response["was_correct"] is not None:
                 if observation["first"] is None:
@@ -370,9 +374,15 @@ def public_session(cur, row):
     if not result["sequence_complete"]:
         for observation in result["observations"].values():
             observation["first"] = None
-    result["reviewed"] = len(result["manifest"]) if row["completed_at"] else sum(answer["was_correct"] is not None for answer in result["answers"].values())
+    result["reviewed"] = sum(answer["was_correct"] is not None for answer in result["answers"].values())
     result["total"] = len(result["manifest"])
     return result
+
+
+def has_detached_response(cur, session_id):
+    """A deleted question cannot resume even if its old numeric ID is reused."""
+    return cur.execute("""SELECT 1 FROM study_responses WHERE session_id=?
+        AND live_question_id IS NOT question_id LIMIT 1""", (session_id,)).fetchone() is not None
 
 
 def recovery_choice(cur, quiz_id, *, registry, data_folder, quiz_folder, artifact_names, requested=None, readiness):
@@ -426,8 +436,14 @@ def recovery_choice(cur, quiz_id, *, registry, data_folder, quiz_folder, artifac
                  OR (? AND json_extract(s.manifest_json,'$[0].study_continuation.revision')=?
                       AND json_extract(s.manifest_json,'$[0].study_continuation.fingerprint')=?)
               )
+              AND NOT EXISTS (SELECT 1 FROM study_responses WHERE session_id=s.id
+                  AND live_question_id IS NOT question_id)
               AND (SELECT count(*) FROM study_responses WHERE session_id=s.id) =
                   (SELECT coalesce(max(sequence),0) FROM study_responses WHERE session_id=s.id)
+              AND (SELECT count(DISTINCT sequence) FROM study_responses WHERE session_id=s.id) =
+                  (SELECT count(*) FROM study_responses WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM study_responses WHERE session_id=s.id
+                  AND (typeof(sequence) != 'integer' OR sequence < 1))
             ORDER BY s.last_activity_at DESC,s.rowid DESC LIMIT 1
         """, (quiz_id, revision, fingerprint, study_edit_continuation_allowed(), revision, fingerprint)).fetchone()
         if eligible is not None:
@@ -435,13 +451,14 @@ def recovery_choice(cur, quiz_id, *, registry, data_folder, quiz_folder, artifac
 
     descriptor = (continuation_descriptor(relevant) if study_edit_continuation_allowed()
                   else (relevant["assessment_revision"], relevant["fingerprint"]))
-    if descriptor != (revision, fingerprint):
+    if descriptor != (revision, fingerprint) or has_detached_response(cur, relevant["id"]):
         return None, "older_revision", html
-    count, maximum = cur.execute(
-        "SELECT count(*),coalesce(max(sequence),0) FROM study_responses WHERE session_id=?",
+    count, maximum, distinct, minimum = cur.execute(
+        "SELECT count(*),coalesce(max(sequence),0),count(DISTINCT sequence),coalesce(min(sequence),1) FROM study_responses WHERE session_id=?",
         (relevant["id"],),
     ).fetchone()
-    if count != maximum:
+    if (count != maximum or distinct != count or minimum != 1
+            or cur.execute("SELECT 1 FROM study_responses WHERE session_id=? AND typeof(sequence)!='integer' LIMIT 1", (relevant["id"],)).fetchone()):
         return None, "missing_saves", html
     return relevant, None, html
 
@@ -464,16 +481,18 @@ def claim(conn, data, *, registry, data_folder, artifact_names):
     if row:
         descriptor = (continuation_descriptor(row) if study_edit_continuation_allowed()
                       else (row["assessment_revision"], row["fingerprint"]))
-        if row["quiz_id"] != quiz_id or descriptor != (revision, data.get("fingerprint")):
+        if (row["quiz_id"] != quiz_id or descriptor != (revision, data.get("fingerprint"))
+                or has_detached_response(cur, row["id"])):
             raise StudyConflict("This session uses an older assessment. Start a new review; its history is retained.")
         if data.get("serverRecovery") is True:
             if data.get("takeover") is not True or row["completed_at"] or not row["last_activity_at"]:
                 raise StudyConflict("This saved review is no longer unfinished. Saved history is retained.")
-            count, maximum = cur.execute(
-                "SELECT count(*),coalesce(max(sequence),0) FROM study_responses WHERE session_id=?",
+            count, maximum, distinct, minimum = cur.execute(
+                "SELECT count(*),coalesce(max(sequence),0),count(DISTINCT sequence),coalesce(min(sequence),1) FROM study_responses WHERE session_id=?",
                 (session_id,),
             ).fetchone()
-            if count != maximum:
+            if (count != maximum or distinct != count or minimum != 1
+                    or cur.execute("SELECT 1 FROM study_responses WHERE session_id=? AND typeof(sequence)!='integer' LIMIT 1", (session_id,)).fetchone()):
                 raise StudyConflict("Earlier saves are missing. Retry them in the original quiz tab if available.")
         if row["owner"] != owner and data.get("takeover") is not True:
             raise StudyConflict("Another tab owns this session. Select Resume and take over to continue here.")
@@ -502,7 +521,9 @@ def owned(cur, data):
         raise StudyConflict("This session was taken over by another tab. Reload and explicitly resume to take it back.")
     current_revision = (continuation_descriptor(row)[0] if study_edit_continuation_allowed()
                         else row["assessment_revision"])
-    if row["assessment_revision"] != data.get("assessmentRevision") or current_revision != assessment_revision(cur, row["quiz_id"]):
+    if (row["assessment_revision"] != data.get("assessmentRevision")
+            or current_revision != assessment_revision(cur, row["quiz_id"])
+            or has_detached_response(cur, row["id"])):
         raise StudyConflict("The questions changed. Reload and start a new review; saved history is retained.")
     from .quiz_readiness import require_ready
     require_ready(cur, row["quiz_id"], encoding=data.get("answerEncoding"), check_encoding=True)
@@ -540,7 +561,9 @@ def save_response(conn, data, *, registry, data_folder, artifact_names, record_l
     item = json.loads(session["manifest_json"])[ordinal - 1]
     if "study_edit" in item:
         raise StudyConflict("This historical answer is retained as saved. The corrected question is only for new reviews.")
-    question = cur.execute("SELECT * FROM questions WHERE id = ?", (item["id"],)).fetchone()
+    question = cur.execute("SELECT * FROM questions WHERE id = ? AND quiz_id=?", (item["id"], session["quiz_id"])).fetchone()
+    if question is None:
+        raise StudyConflict("This question is no longer available. Saved history is retained.")
     correct = None
     if kind == "response":
         runtime_type = questions[ordinal - 1].get("type", "choice")
@@ -563,8 +586,8 @@ def save_response(conn, data, *, registry, data_folder, artifact_names, record_l
                 if data.get("wasCorrect") is not correct:
                     raise LearningPayloadError("Hotspot correctness disagrees with the submitted position")
     saved_at = utc_now()
-    cur.execute("""INSERT INTO study_responses(event_id, session_id, sequence, question_id, ordinal, kind, was_correct, payload_json, saved_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (event_id, session["id"], sequence, item["id"], ordinal, kind, correct, encoded, saved_at))
+    cur.execute("""INSERT INTO study_responses(event_id, session_id, sequence, question_id, ordinal, kind, was_correct, payload_json, saved_at, live_question_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (event_id, session["id"], sequence, item["id"], ordinal, kind, correct, encoded, saved_at, item["id"]))
     if kind == "response":
         record_learning_event(cur, event_type="study_answer", quiz_id=session["quiz_id"], question_id=item["id"], attempt_id=event_id, session_id=session["id"], mode="Study", was_correct=correct, response={
             "contract": 2, "sequence": sequence, "assessment_revision": session["assessment_revision"],
@@ -589,7 +612,8 @@ def finish(conn, data, **artifact_options):
     artifact(cur, row["quiz_id"], continuation_descriptor(row)[1], **artifact_options)
     session = public_session(cur, row)
     count = cur.execute("SELECT COUNT(*) FROM study_responses WHERE session_id = ?", (row["id"],)).fetchone()[0]
-    if data.get("sequence") != session["sequence"] or count != session["sequence"]:
+    if (data.get("sequence") != session["sequence"] or count != session["sequence"]
+            or not session["sequence_complete"]):
         raise StudyConflict("The saved response sequence is incomplete or differs from this tab. Retry pending saves in the original tab, then select Finish Review. If no saves remain to retry, start a new review; saved history is retained.")
     if session["reviewed"] != session["total"]:
         raise LearningPayloadError("Every question needs a complete saved answer before Finish Review.")
@@ -623,7 +647,7 @@ def regular_continuity(cur, registry, *, data_folder, quiz_folder, artifact_name
     # history remains older than the newly corrected source.
     revision, fingerprint = ((row["assessment_revision"], row["fingerprint"])
                              if row["completed_at"] or not study_edit_continuation_allowed() else continuation_descriptor(row))
-    unchanged = revision == assessment_revision(cur, row["quiz_id"])
+    unchanged = revision == assessment_revision(cur, row["quiz_id"]) and not has_detached_response(cur, row["id"])
     if available and unchanged:
         try:
             artifact(cur, row["quiz_id"], fingerprint, registry=registry, data_folder=data_folder, artifact_names=artifact_names)

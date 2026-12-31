@@ -303,10 +303,10 @@ class HistoryApiPaginationTests(unittest.TestCase):
         conn = dlms.get_db()
         try:
             conn.execute("""
-                INSERT INTO missed_questions (attempt_id, attempt_question_number, question_text,
+                INSERT INTO missed_questions (attempt_id, owner_attempt_id, attempt_question_number, question_text,
                     correct_letters, correct_text, selected_letters, selected_text, question_type, response_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, ("pk-review-1", 1, "Missed?", "A", "Correct", "B", "Wrong", "choice", ""))
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, ("pk-review-1", "pk-review-1", 1, "Missed?", "A", "Correct", "B", "Wrong", "choice", ""))
             conn.commit()
         finally:
             conn.close()

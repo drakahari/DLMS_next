@@ -324,7 +324,7 @@ def coverage(cur, members, revisions, now):
                 break
             sequence = record['sequence']
         contiguous[sid] = sequence
-        if not records or len(records) != records[-1]['sequence']:
+        if not records or len(records) != sequence:
             continue
         try:
             manifest = json.loads(session['manifest_json'])
@@ -334,11 +334,13 @@ def coverage(cur, members, revisions, now):
         qz = session['quiz_id']
         if qz not in quiz_revisions:
             quiz_revisions[qz] = study.assessment_revision(cur, qz)
-        unchanged = quiz_revisions[qz] == session['assessment_revision']
+        unchanged = (quiz_revisions[qz] == session['assessment_revision']
+                     and all(r['live_question_id'] == r['question_id'] for r in records))
         def current(record, item):
             ordinal = record['ordinal']
             if (not item or type(ordinal) is not int or not 1 <= ordinal <= len(manifest)
-                    or manifest[ordinal - 1] != item or item.get('id') != record['question_id']):
+                    or manifest[ordinal - 1] != item or item.get('id') != record['question_id']
+                    or record['live_question_id'] != record['question_id']):
                 return False
             proof = study.study_question_evidence_matches(
                 cur, item, question_id=record['question_id'], quiz_id=qz, cache=evidence_cache)
@@ -355,6 +357,8 @@ def coverage(cur, members, revisions, now):
         complete_ids = {record['question_id'] for record in records if record['kind'] == 'response' and record['was_correct'] is not None}
         finished = bool(session['completed_at']) and {item['id'] for item in manifest} <= complete_ids
         for record in records:
+            if record['live_question_id'] != record['question_id']:
+                continue
             item = mapping.get(record['question_id'], {})
             source = item.get('source_id') or record['question_id']
             if str(source) not in members:
@@ -409,9 +413,9 @@ def recorded_answer_sources(cur, members, *, answer_events=None):
     result = set()
     for row in cur.execute("""SELECT q.id,q.is_generated_copy,q.source_question_uid
         FROM questions q JOIN (
-          SELECT question_id FROM study_responses WHERE kind='response'
-          UNION SELECT question_id FROM study_legacy_responses
-          UNION SELECT question_id FROM attempt_answers
+          SELECT live_question_id AS question_id FROM study_responses WHERE kind='response'
+          UNION SELECT live_question_id FROM study_legacy_responses
+          UNION SELECT live_question_id FROM attempt_answers
         ) f ON f.question_id=q.id"""):
         if not row['is_generated_copy'] and str(row['id']) in members:
             result.add(row['id'])

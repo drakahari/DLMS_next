@@ -2013,7 +2013,7 @@ def _migrate_schema_to_v3(conn):
     )
 
 
-DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: _database.study_schema.migrate, 5: _database.exam_plan_schema.migrate, 6: _database.review_mark_schema.migrate, 7: _database.certification_schema.migrate, 8: _database.certification_schema.migrate_periods, 9: _database.certification_schema.migrate_minutes, 10: _database.certification_schema.migrate_deadlines, 11: _database.choice_schema.migrate, 12: _database.study_mistake_schema.migrate, 13: _database.exam_workspace.migrate}
+DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: _database.study_schema.migrate, 5: _database.exam_plan_schema.migrate, 6: _database.review_mark_schema.migrate, 7: _database.certification_schema.migrate, 8: _database.certification_schema.migrate_periods, 9: _database.certification_schema.migrate_minutes, 10: _database.certification_schema.migrate_deadlines, 11: _database.choice_schema.migrate, 12: _database.study_mistake_schema.migrate, 13: _database.exam_workspace.migrate, 14: _database.history_schema.migrate}
 
 
 def _read_database_schema_version(conn, tables):
@@ -2239,6 +2239,12 @@ def _validate_restored_sqlite(path, relative_path="results.db"):
         from pathlib import Path
         with closing(sqlite3.connect(Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True)) as conn:
             validate_restored(conn)
+            # Validate the new historical owner references at the first
+            # read-only restore stage. Older snapshots remain eligible for
+            # their version-aware migration; never run v14 checks on v13.
+            tables = _database_table_names(conn)
+            if _read_database_schema_version(conn, tables) == 14:
+                _database.history_schema.validate(conn)
     return result
 
 
@@ -6175,8 +6181,18 @@ def _load_anki_study_export_selection(quiz_id, question_numbers):
 def _load_anki_attempt_missed_rows(attempt_id):
     conn = get_db()
     cur = conn.cursor()
+    has_owner = "owner_attempt_id" in {r[1] for r in cur.execute("PRAGMA table_info(missed_questions)")}
+    owner_column = "owner_attempt_id" if has_owner else "attempt_id"
+    reference = str(attempt_id)
+    if has_owner:
+        alias = " OR CAST(attempt_id AS TEXT)=?" if "attempt_id" in {r[1] for r in cur.execute("PRAGMA table_info(attempts)")} else ""
+        matches = cur.execute("SELECT id FROM attempts WHERE CAST(id AS TEXT)=?" + alias, (reference,reference) if alias else (reference,)).fetchall()
+        if len(matches) != 1:
+            conn.close()
+            return []
+        reference = matches[0][0]
     cur.execute(
-        """
+        f"""
         SELECT
             mq.attempt_question_number,
             mq.question_text,
@@ -6185,12 +6201,12 @@ def _load_anki_attempt_missed_rows(attempt_id):
             qu.id AS quiz_id,
             qu.title AS quiz_title
         FROM missed_questions mq
-        JOIN attempts a ON a.id = mq.attempt_id
+        JOIN attempts a ON a.id = mq.{owner_column}
         JOIN quizzes qu ON qu.id = a.quiz_id
-        WHERE mq.attempt_id = ?
+        WHERE mq.{owner_column} = ?
         ORDER BY mq.attempt_question_number
         """,
-        [attempt_id],
+        [reference],
     )
     rows = cur.fetchall()
     conn.close()

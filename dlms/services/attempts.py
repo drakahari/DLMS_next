@@ -725,10 +725,10 @@ def _attempt_retry_matches_existing(
             f"""
             SELECT attempt_question_number
             FROM missed_questions
-            WHERE CAST(attempt_id AS TEXT) IN ({placeholders})
+            WHERE CAST(owner_attempt_id AS TEXT) = ?
             ORDER BY attempt_question_number, id
             """,
-            references,
+            (str(row["attempt_pk"]),),
         ).fetchall()
     ]
     expected_missed = sorted(
@@ -1146,6 +1146,7 @@ def persist_attempt(
             """
             INSERT INTO missed_questions (
                 attempt_id,
+                owner_attempt_id,
                 attempt_question_number,
                 question_text,
                 choices_text,
@@ -1155,9 +1156,10 @@ def persist_attempt(
                 selected_text,
                 question_type,
                 response_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                missed_attempt_ref,
                 missed_attempt_ref,
                 attempt_question_number,
                 question_text,
@@ -1193,8 +1195,6 @@ def persist_study_learning_event(
     quiz_id = learning_integer(
         data.get("quizId"), "quizId", minimum=1, allow_numeric_string=True
     )
-    from .quiz_readiness import require_ready
-    require_ready(cur, quiz_id, encoding=data.get("answerEncoding"), check_encoding=True)
     question_ordinal = learning_integer(
         data.get("questionOrdinal", data.get("questionNumber")),
         "questionOrdinal",
@@ -1203,6 +1203,58 @@ def persist_study_learning_event(
     )
     event_id = optional_learning_identifier(data.get("eventId"), "eventId")
     session_id = optional_learning_identifier(data.get("sessionId"), "sessionId")
+    if event_id:
+        # First resolve the immutable receipt, before reading today's
+        # ordinal/grade. An exact old retry acknowledges only the saved fact;
+        # it cannot write a new answer against a replacement question.
+        conn.execute("BEGIN IMMEDIATE")
+        existing = cur.execute("""SELECT quiz_id, question_id, live_question_id,
+            session_id, mode, was_correct, response_json FROM study_legacy_responses
+            WHERE attempt_id=? ORDER BY id""", (event_id,)).fetchall()
+        if existing:
+            try:
+                saved = json_module.loads(existing[0]["response_json"] or "{}")
+                kind = data.get("questionType") or saved["question_type"]
+                if not isinstance(kind, str):
+                    raise ValueError("Invalid question type")
+                kind = kind.strip().lower()
+                correctness = _strict_correctness(data.get("wasCorrect"), "wasCorrect", allow_none=True)
+                selected = data.get("selected")
+                if kind == "choice":
+                    if (not isinstance(selected, list) or any(not isinstance(v,str) or not v for v in selected)
+                            or len(set(selected)) != len(selected)):
+                        raise ValueError("Invalid selected choices")
+                elif kind == "matching":
+                    if selected == []:
+                        selected = {}
+                    if not isinstance(selected, dict):
+                        raise ValueError("Invalid matching selection")
+                    normalized = {}
+                    for key, value in selected.items():
+                        left = learning_integer(key, "selected matching key", minimum=0, allow_numeric_string=True)
+                        right = learning_integer(value, "selected matching value", minimum=0, allow_numeric_string=True)
+                        if str(left) in normalized:
+                            raise ValueError("Duplicate matching key")
+                        normalized[str(left)] = right
+                    if len(set(normalized.values())) != len(normalized):
+                        raise ValueError("Duplicate matching answer")
+                    selected = normalized
+                elif kind == "hotspot":
+                    selected = _hotspot_response(selected, study=True)
+                else:
+                    raise ValueError("Unsupported question type")
+                exact = (len(existing) == 1 and existing[0]["quiz_id"] == quiz_id
+                         and existing[0]["session_id"] == session_id and existing[0]["mode"] == "Study"
+                         and existing[0]["was_correct"] == (None if correctness is None else int(correctness))
+                         and saved == {"question_number": question_ordinal, "question_type": kind, "selected": selected})
+            except (TypeError, ValueError, KeyError):
+                exact = False
+            if not exact:
+                raise LearningPayloadError("eventId already identifies a different learning event")
+            conn.commit()
+            return {"ok": True, "event_id": event_id, "already_recorded": True}, 200
+    from .quiz_readiness import require_ready
+    require_ready(cur, quiz_id, encoding=data.get("answerEncoding"), check_encoding=True)
     row = question_response_context_by_ordinal(cur, quiz_id, question_ordinal)
     if not row:
         return {"error": "Question not found"}, 404
@@ -1223,51 +1275,6 @@ def persist_study_learning_event(
         "question_type": detail["questionType"],
         "selected": detail["selected"],
     }
-    if event_id:
-        # Overlapping Flask requests may use different SQLite connections.
-        # Reserve the write before checking this client idempotency key.
-        conn.execute("BEGIN IMMEDIATE")
-        existing = cur.execute(
-            """
-            SELECT quiz_id, question_id, session_id, mode,
-                   was_correct, response_json
-            FROM study_legacy_responses
-            WHERE attempt_id = ?
-            ORDER BY id
-            """,
-            (event_id,),
-        ).fetchall()
-        if existing:
-            expected_correctness = (
-                None
-                if detail["wasCorrect"] is None
-                else (1 if detail["wasCorrect"] else 0)
-            )
-            try:
-                durable_response = json_module.loads(
-                    existing[0]["response_json"] or "{}"
-                )
-            except (TypeError, json_module.JSONDecodeError):
-                durable_response = None
-            exact_retry = (
-                len(existing) == 1
-                and existing[0]["quiz_id"] == quiz_id
-                and existing[0]["question_id"] == row["id"]
-                and existing[0]["session_id"] == session_id
-                and existing[0]["mode"] == "Study"
-                and existing[0]["was_correct"] == expected_correctness
-                and durable_response == event_response
-            )
-            if not exact_retry:
-                raise LearningPayloadError(
-                    "eventId already identifies a different learning event"
-                )
-            conn.commit()
-            return {
-                "ok": True,
-                "event_id": event_id,
-                "already_recorded": True,
-            }, 200
     record_learning_event(
         cur,
         event_type="study_answer",

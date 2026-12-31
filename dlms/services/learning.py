@@ -151,7 +151,7 @@ def _deduplicated_learning_answer_events(cur, *, excluded_exam_answers=None):
         elif excluded_exam_answers is not None:
             excluded_exam_answers[qid] += 1
 
-    factual = cur.execute("""SELECT r.event_id,r.session_id,r.question_id,r.ordinal,r.sequence,r.kind,
+    factual = cur.execute("""SELECT r.event_id,r.session_id,r.question_id,r.live_question_id,r.ordinal,r.sequence,r.kind,
                                   r.was_correct,r.payload_json,s.quiz_id
                             FROM study_responses r JOIN study_sessions s ON s.id=r.session_id
                             WHERE r.session_id IN (SELECT DISTINCT session_id FROM learning_events WHERE event_type IN ('study_answer', 'study_action'))
@@ -178,6 +178,10 @@ def _deduplicated_learning_answer_events(cur, *, excluded_exam_answers=None):
         recorded = facts_by_event.get(row["attempt_id"])
         if recorded is not None:
             fact, factual_payload = recorded
+            # A tombstoned fact retains sequence and feedback but never
+            # contributes evidence to a new question using the old row ID.
+            if fact["live_question_id"] != row["question_id"]:
+                continue
             # Only reuse the snapshot for the same factual response. A
             # divergent projection after restore cannot inherit that proof.
             if (fact["quiz_id"], fact["question_id"], fact["session_id"], fact["sequence"],
