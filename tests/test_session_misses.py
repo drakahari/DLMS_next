@@ -249,6 +249,82 @@ class SessionMissTests(TestCase):
             self.assertEqual([r[0] for r in db.execute("SELECT source_question_uid FROM questions WHERE is_generated_copy=1")],
                              [source_uid, source_uid])
 
+    def test_virtual_practice_group_does_not_collide_with_real_folder_or_move_existing_quizzes(self):
+        from html.parser import HTMLParser
+        class LibraryGroups(HTMLParser):
+            def __init__(self):super().__init__();self.stack=[];self.cards={}
+            def handle_starttag(self,tag,attrs):
+                a=dict(attrs)
+                if tag!="article":return
+                self.stack.append((a.get("data-folder-label"),a.get("data-folder-name")) if "data-folder-label" in a else None)
+                if "data-quiz-id" in a:self.cards[int(a["data-quiz-id"])]=next((g for g in reversed(self.stack) if g),None)
+            def handle_endtag(self,tag):
+                if tag=="article" and self.stack:self.stack.pop()
+        def groups(url):
+            parser=LibraryGroups();response=self.client.get(url);self.assertEqual(response.status_code,200);parser.feed(response.get_data(as_text=True));return parser.cards
+        self.save(self.payload(1,correct=False));self.finish(1);first=self.practice();self.assertEqual(first.status_code,200)
+        with closing(dlms.get_db()) as db:
+            target=db.execute("SELECT id FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0]
+        # An existing user folder may have the same legacy virtual key. It
+        # retains its own identity; the automatic group's key stays distinct.
+        collision="__dlms_generated_practice__"
+        self.assertEqual(self.client.post('/add_quiz_folder',data={"folder":collision},headers=self.headers).status_code,302)
+        other,_=self.publish("Unrelated generated practice",kind="adaptive_study")
+        self.assertEqual(self.client.post('/move_quiz_folder',data={"id":other,"folder":collision},headers=self.headers).status_code,302)
+        groups('/library') # ordinary missing folder normalization predates this change
+        before=dlms.load_registry()
+        for url in ('/library','/library?smart=generated-practice','/library?smart=recently-added','/library?smart=unfinished'):
+            result=groups(url)
+            self.assertEqual(result[target][0],"Generated Practice")
+            self.assertNotEqual(result[target][1],collision)
+            self.assertEqual(result[other],(collision,collision))
+            self.assertEqual(dlms.load_registry(),before)
+        self.assertEqual(self.client.post('/rename_quiz_folder',data={"old_folder":collision,"new_folder":"My practice"},headers=self.headers).status_code,302)
+        result=groups('/library?smart=generated-practice')
+        self.assertEqual(result[target][0],"Generated Practice")
+        self.assertEqual(result[other],("My practice","My practice"))
+        # Replaying the original completed review still opens its same saved quiz.
+        again=self.practice();self.assertTrue(again.json["replayed"]);self.assertEqual(again.json["url"],first.json["url"])
+
+    def test_deleting_generated_practice_removes_its_evidence_not_original_or_descendant(self):
+        from dlms.services import learning
+        self.assertEqual(self.save(self.payload(1,correct=False)).status_code,200)
+        self.assertEqual(self.finish(1).status_code,200)
+        self.assertEqual(self.practice().status_code,200)
+        original_credentials=self.credentials();source=self.quiz_id
+        with closing(dlms.get_db()) as db:
+            target=db.execute("SELECT id FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0]
+        self.claim_data={**self.claim_data,"quizId":target,"sessionId":"generated-delete-test","fingerprint":self.fingerprint(target)}
+        claim=self.client.post("/api/study/session",json=self.claim_data,headers=self.headers)
+        self.assertEqual(claim.status_code,200,claim.json)
+        self.quiz_id=target;self.session=claim.json["session"]
+        answer={**self.payload(1,correct=False),"sessionId":"generated-delete-test","eventId":"generated-delete-answer"}
+        self.assertEqual(self.save(answer).status_code,200)
+        self.assertEqual(self.client.post("/api/study/finish",json=answer,headers=self.headers).status_code,200)
+        self.assertEqual(self.practice().status_code,200)
+        with closing(dlms.get_db()) as db:
+            descendant=db.execute("SELECT id FROM quizzes WHERE generation_kind='smart_review' AND id!=?",(target,)).fetchone()[0]
+            original_facts=db.execute("SELECT * FROM study_responses WHERE session_id=?",(original_credentials["sessionId"],)).fetchall()
+            receipts=db.execute("SELECT * FROM study_mistake_actions ORDER BY request_id").fetchall()
+            events=learning._deduplicated_learning_answer_events(db.cursor())
+            self.assertEqual({r["quiz_id"] for r in events},{source,target})
+            original_events=[e for e in events if e["quiz_id"]==source]
+        # Hide/unhide is the non-destructive way to clean the Library.
+        self.assertEqual(self.client.post('/toggle_hidden',data={"id":target,"view":"visible"},headers=self.headers).status_code,302)
+        with closing(dlms.get_db()) as db:
+            self.assertEqual(learning._deduplicated_learning_answer_events(db.cursor()),events)
+        self.assertEqual(self.client.post('/toggle_hidden',data={"id":target,"view":"hidden"},headers=self.headers).status_code,302)
+        self.assertEqual(self.client.post(f'/delete_quiz/{target}',headers=self.headers).status_code,302)
+        with closing(dlms.get_db()) as db:
+            self.assertEqual(db.execute("SELECT * FROM study_responses WHERE session_id=?",(original_credentials["sessionId"],)).fetchall(),original_facts)
+            self.assertEqual(db.execute("SELECT * FROM study_mistake_actions ORDER BY request_id").fetchall(),receipts)
+            self.assertEqual(learning._deduplicated_learning_answer_events(db.cursor()),original_events)
+            self.assertIsNone(db.execute("SELECT 1 FROM study_sessions WHERE id='generated-delete-test'").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM quizzes WHERE id IN (?,?)",(source,descendant)).fetchone()[0],2)
+        recovery=self.client.get(f'/api/study/quiz/{target}?recover=1&resumeId=generated-delete-test').json
+        self.assertEqual(recovery["recovery_blocked"],"missing")
+        retry=self.practice(original_credentials);self.assertEqual(retry.status_code,409);self.assertIn("No replacement quiz was created",retry.json["error"])
+
     def test_large_session_refuses_without_partial_publication(self):
         self.save(self.payload(1, correct=False))
         self.finish(1)

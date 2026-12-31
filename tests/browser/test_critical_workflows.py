@@ -19652,6 +19652,60 @@ def test_practice_misses_after_completed_study(browser_stack):
         assert list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,))) == before
 
 
+def test_session_misses_keep_automatic_groups_across_smart_views(browser_stack):
+    b,root=browser_stack.browser,browser_stack.data_root
+    qid,source_html,sid=_study_mistakes_browser_source(browser_stack)
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('location.pathname.startsWith("/quizzes/smart_review_") && quizRecoveryReady && !!durableStudySession')
+    first_url=b.evaluate('location.href');first_id=b.evaluate('durableStudySession.quiz_id')
+    # Finish the first generated review, with two saved misses, then create
+    # its recursive successor. The first stays completed and the new one is active.
+    b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    b.click('#nextBtn');b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    b.click('#finishReviewBtn');b.wait_for('generatedPracticeStatus.completed && !document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    b.click('#practiceMissedQuestionsBtn');b.wait_for(f'location.href!=={json.dumps(first_url)} && quizRecoveryReady && !!durableStudySession && !examMode')
+    next_id=b.evaluate('durableStudySession.quiz_id');assert next_id!=first_id
+    b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    # Leave this fresh review unfinished, and start a retake of the earlier
+    # completed review. Its prior completion group must remain visible in Unfinished.
+    b.navigate(first_url);b.wait_for('quizRecoveryReady && document.querySelector(".study-mode-btn")')
+    b.click('.study-mode-btn');b.wait_for('!!durableStudySession && !examMode')
+    b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    base=browser_stack.base_url;registry_path=root/'config/quizzes.json'
+    b.navigate(base+'/library');b.wait_for(f'document.querySelector(`[data-quiz-id="{next_id}"]`)')
+    # Registry normalization already exists; capture after the normal page so
+    # the following views prove the new grouping itself is presentation-only.
+    registry_before=registry_path.read_bytes()
+    def group(value):
+        return b.evaluate(f'document.querySelector(`[data-quiz-id="{value}"]`)?.closest(".library-folder").dataset.folderLabel')
+    for view in ('','generated-practice','recently-added','unfinished'):
+        b.navigate(base+'/library?view=visible'+('&smart='+view if view else ''))
+        if view=='unfinished': b.wait_for('document.body.classList.contains("library-smart-view-ready")')
+        b.wait_for(f'document.querySelector(`[data-quiz-id="{next_id}"]`) && document.querySelector(`[data-quiz-id="{first_id}"]`)')
+        assert group(next_id)=='Generated Practice'
+        assert group(first_id)=='Completed Generated Practice'
+        if view in ('generated-practice','unfinished'):
+            assert b.evaluate('document.querySelector("#libraryThisViewStat strong").textContent')=='2'
+            assert b.evaluate('document.querySelector("#libraryFolderStat strong").textContent')=='0'
+        completed=f'document.querySelector(`[data-quiz-id="{first_id}"]`).closest(".library-folder")'
+        assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='false'
+        b.click('.library-folder-completed-practice .library-folder-toggle-button')
+        assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='true'
+        assert b.evaluate('[...document.querySelectorAll(".library-folder-system")].every(f=>f.dataset.folderDraggable==="false"&&!f.querySelector(".library-reorder-controls"))')
+        if view=='unfinished':
+            assert b.evaluate(f'!document.querySelector(`[data-quiz-id="{first_id}"]`).classList.contains("library-smart-view-excluded") && !document.querySelector(`[data-quiz-id="{next_id}"]`).classList.contains("library-smart-view-excluded")')
+        assert registry_path.read_bytes()==registry_before
+    # A filtered view with no generated cards must preserve the browser's
+    # earlier collapsed active group state, not prune its virtual identity.
+    b.navigate(base+'/library?view=visible&smart=generated-practice')
+    b.click('[data-generated-practice-group=true] .library-folder-toggle-button')
+    assert b.evaluate('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
+    b.navigate(base+'/library?view=visible&smart=ocr-imported')
+    b.navigate(base+'/library?view=visible&smart=recently-added')
+    b.wait_for('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
+    assert registry_path.read_bytes()==registry_before
+
+
 def _mistake_browser_capture(b, name):
     output = os.environ.get('DLMS_PRESENTATION_CAPTURE_DIR')
     if output:

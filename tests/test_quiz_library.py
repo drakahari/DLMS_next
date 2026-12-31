@@ -168,6 +168,9 @@ class QuizLibraryTests(unittest.TestCase):
             self.assertIn("Hidden Finished Review", all_quizzes)
             self.assertIn("Finished Review", all_quizzes)
             self.assertIn("Finished Review", smart)
+            self.assertIn("<h2>Generated Practice", smart)
+            self.assertIn("<h2>Completed Generated Practice", smart)
+            self.assertIn('aria-label="Expand Completed Generated Practice" aria-expanded="false"', smart)
             self.assertIn("Course Review", smart)
             self.assertIn("Completed <time datetime=", smart)
             self.assertNotIn("Ordinary Source</h3>", smart)
@@ -418,11 +421,11 @@ class QuizLibraryTests(unittest.TestCase):
             self.assertIn("Due Practice", all_html)
             self.assertIn("Hidden Practice", all_html)
 
-            self.assertNotIn('data-generated-practice-group="true"', generated_html)
+            self.assertEqual(generated_html.count('data-generated-practice-group="true"'), 1)
             for title in ("Due Practice", "Custom Practice", "Hidden Practice"):
                 self.assertIn(title, generated_html)
             self.assertNotIn("Curated Mix", generated_html)
-            self.assertIn("<h2>Uncategorized</h2>", generated_html)
+            self.assertNotIn("<h2>Uncategorized</h2>", generated_html)
             self.assertIn("<h2>Course</h2>", generated_html)
 
             self.assertEqual(registry_after_reads, registry)

@@ -142,7 +142,7 @@ Questions practice**, or **Topic Retention practice**. The **Generated
 Practice** Smart View gathers these saved sessions in one place, including
 sessions that you have moved to custom folders.
 
-In the full Library, generated practice that would otherwise appear under
+In the full Library and filtered Smart Views, generated practice that would otherwise appear under
 Uncategorized is collected in an automatic **Generated Practice** group while
 it is active. In Study Mode, answering the final question leaves the review
 active until you select **Finish Review**. Once that action succeeds, it
@@ -163,8 +163,10 @@ Generated practice does not replace or modify its source quiz. DLMS keeps the
 relationship to the source questions so saved answers can contribute to the
 appropriate learning record. Generated sessions remain persistent Library items
 after completion. You can open a completed review again, hide it, or move it.
-DLMS does not automatically delete it. Its saved answers, History, Analytics,
-and review schedules remain intact. A later unfinished retake can still have a
+DLMS does not automatically delete it. Hiding retains its saved answers, History,
+Analytics and learning evidence. Deleting a generated practice removes its own
+saved reviews and learning evidence (which can affect source-question estimates),
+not the original source quiz or its separate review history. A later unfinished retake can still have a
 browser-local Resume card; that checkpoint is separate from the completed
 Library status.
 

@@ -95,7 +95,7 @@
         <section class="library-summary-grid" aria-label="Library summary">
             <div class="library-stat-card"><span>Visible</span><strong>{{ visible_count }}</strong><small>available quizzes</small></div>
             <div class="library-stat-card"><span>Hidden</span><strong>{{ hidden_count }}</strong><small>hidden quizzes</small></div>
-            <div class="library-stat-card" id="libraryFolderStat"><span>Folders</span><strong>{% if active_smart_view and active_smart_view.client_derived %}…{% else %}{{ normal_display_folder_count|default(normal_display_folder_names|length, true) }}{% endif %}</strong><small>folders in this view</small></div>
+            <div class="library-stat-card" id="libraryFolderStat"><span>Folders</span><strong>{% if active_smart_view and active_smart_view.client_derived %}…{% else %}{{ normal_display_folder_count|default(normal_display_folder_names|length) }}{% endif %}</strong><small>folders in this view</small></div>
             <div class="library-stat-card" id="libraryThisViewStat"><span>This View</span><strong>{% if view_quiz_count is none %}…{% else %}{{ view_quiz_count }}{% endif %}</strong><small>{% if active_smart_view %}{{ active_smart_view.label }}{% else %}{{ view|capitalize }} items{% endif %}</small></div>
         </section>
 
@@ -664,7 +664,9 @@ function updateLibraryFilters() {
         );
         const subtitle = folder.querySelector(".library-folder-subtitle");
         if (activeLibrarySmartView === "unfinished" && subtitle) {
-            subtitle.textContent = `${visibleCards} quiz${visibleCards === 1 ? "" : "zes"}`;
+            subtitle.textContent = folder.classList.contains("library-folder-system")
+                ? `${visibleCards} saved review session${visibleCards === 1 ? "" : "s"} · ready to resume`
+                : `${visibleCards} quiz${visibleCards === 1 ? "" : "zes"}`;
         }
         if (hasSearchResult && folder.classList.contains("collapsed")) {
             folder.dataset.librarySearchWasCollapsed = "true";
@@ -723,7 +725,7 @@ function applyUnfinishedLibraryView() {
     });
     const thisViewCount = document.querySelector("#libraryThisViewStat strong");
     if (thisViewCount) thisViewCount.textContent = String(count);
-    const folderCount = [...document.querySelectorAll(".library-folder")].filter(folder =>
+    const folderCount = [...document.querySelectorAll(".library-folder:not(.library-folder-system)")].filter(folder =>
         [...folder.querySelectorAll(".library-quiz-card")].some(card =>
             unfinishedIds.has(String(card.dataset.quizId))
         )

@@ -771,9 +771,11 @@ def quiz_library(dependencies):
     def quiz_group_name(quiz):
         folder = quiz_folder_name(quiz)
         presentation = generation_presentations.get(quiz.get("id"))
+        # A Smart View filters membership, not the presentation group.
+        # Keep the existing automatic practice sections in every view, and
+        # respect explicitly assigned custom folders without moving quizzes.
         if (
-            not active_smart_view
-            and identity.is_uncategorized(folder)
+            identity.is_uncategorized(folder)
             and presentation
             and presentation.get("category") == "practice"
         ):
@@ -873,12 +875,14 @@ def quiz_library(dependencies):
         for folder in normal_display_folder_names
         if folder not in virtual_groups
     )
-    collapsible_group_names = [
-        (virtual_generated_practice_client_key if folder == VIRTUAL_GENERATED_PRACTICE_GROUP
-         else virtual_completed_practice_client_key if folder == VIRTUAL_COMPLETED_GENERATED_PRACTICE_GROUP
-         else folder)
-        for folder in group_names
-    ]
+    # A filtered view may contain no generated cards but must not discard
+    # the browser's saved collapse state for a still-existing automatic group.
+    collapsible_group_names = list(folder_names)
+    all_registry_groups = {quiz_group_name(q) for q in registry}
+    for group, client_key in ((VIRTUAL_GENERATED_PRACTICE_GROUP, virtual_generated_practice_client_key),
+                              (VIRTUAL_COMPLETED_GENERATED_PRACTICE_GROUP, virtual_completed_practice_client_key)):
+        if group in all_registry_groups:
+            collapsible_group_names.append(client_key)
 
     visible_count = sum(
         1 for q in registry
