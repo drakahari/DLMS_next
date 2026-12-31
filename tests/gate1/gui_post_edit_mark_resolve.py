@@ -12,7 +12,7 @@ from tests.gate1.gui_study_edit import setup, open_dialog, submit, facts
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--profile",required=True)
-    parser.add_argument("--phase",choices=("seed","reopen"),required=True)
+    parser.add_argument("--phase",choices=("seed","reopen","lose-archive-ack","reopen-after-lost"),required=True)
     args=parser.parse_args()
     q=QtChecks(args.profile)
     record_path=None
@@ -40,27 +40,42 @@ def main():
             envelope=data["envelope"];identifier=envelope["payload"]["request_id"]
             reader=object.__new__(PendingRequests);reader.root=q.paths["root"]/"pending-requests"
             active=reader._path("review_save",identifier)
-            original=active.read_bytes()
-            q.go(data["link"]);q.wait("quizRecoveryReady && !!document.querySelector('#durableStudyResume button')",20)
-            q.js("document.querySelector('#durableStudyResume button').click();true")
-            q.wait("frozenStudyQuestion() && !!reviewMarkPending",20)
-            q.js("document.querySelector('#nextBtn').click();true");q.wait("index===1")
-            q.js("document.querySelector('#studyAnkiBtn').click();true")
-            q.wait("!!document.getElementById('resolveObsoleteReviewMark')",20)
-            q.js("document.getElementById('resolveObsoleteReviewMark').click();true")
-            q.wait("!reviewMarkPending && !document.getElementById('resolveObsoleteReviewMark')",20)
-            assert not active.exists()
             archived=q.paths["root"]/"rejected-review-marks"/active.name
-            assert archived.read_bytes()==original
-            q.window._local_switch_preflight()
-            # The next deliberate current mark is a new request, not a replay
-            # of the obsolete one which was never committed.
+            original=(archived if args.phase=="reopen-after-lost" else active).read_bytes()
+            q.go(data["link"]);q.wait("quizRecoveryReady && !!(document.querySelector('#durableStudyResume button') || document.querySelector('.quiz-recovery-resume'))",20)
+            q.js("(document.querySelector('#durableStudyResume button') || document.querySelector('.quiz-recovery-resume')).click();true")
+            q.wait("!!durableStudySession && !!reviewMarkPending && !!document.querySelector('#choices .choice')",20)
+            if q.js("index===0"):
+                q.js("document.querySelector('#nextBtn').click();true")
+            q.wait("index===1")
             q.js("document.querySelector('#studyAnkiBtn').click();true")
-            q.wait("!reviewMarkPending && reviewMarkContext.indexes.includes(1)",20)
-            now=facts(q)
-            assert json.loads(json.dumps(now["responses"])) == data["facts"]["responses"]
-            assert now["session"][1]==data["facts"]["session"][1]
-            receipt.update(passed=True, archived_exact=True, switch_preflight=True, fresh_mark=True, history_unchanged=True)
+            if args.phase!="reopen-after-lost":
+                q.wait("!!document.getElementById('resolveObsoleteReviewMark')",20)
+                if args.phase=="lose-archive-ack":
+                    q.js("""(()=>{const actual=window.fetch.bind(window);window.__archiveDropped=false;
+                        window.fetch=async(url,opts)=>{const r=await actual(url,opts);
+                          if(String(url)==='/_desktop/request/resolve-stale-review-mark'&&r.ok&&!window.__archiveDropped){
+                            window.__archiveDropped=true;throw Error('synthetic archive reply lost')}
+                          return r};return true})()""")
+                q.js("document.getElementById('resolveObsoleteReviewMark').click();true")
+            if args.phase=="lose-archive-ack":
+                q.wait("window.__archiveDropped && !!reviewMarkPending && !!localStorage.getItem(reviewMarkPendingKey)",20)
+                assert not active.exists() and archived.read_bytes()==original
+                receipt.update(passed=True, archived_exact=True, browser_pending_retained=True)
+            else:
+                q.wait("!reviewMarkPending && !document.getElementById('resolveObsoleteReviewMark')",20)
+                assert not active.exists() and archived.read_bytes()==original
+                if args.phase=="reopen-after-lost":
+                    assert q.js("document.getElementById('reviewMarkStatus').textContent.includes('not saved')")
+                q.window._local_switch_preflight()
+                # The next deliberate current mark is a new request, not a
+                # replay of the obsolete one which was never committed.
+                q.js("document.querySelector('#studyAnkiBtn').click();true")
+                q.wait("!reviewMarkPending && reviewMarkContext.indexes.includes(1)",20)
+                now=facts(q)
+                assert json.loads(json.dumps(now["responses"])) == data["facts"]["responses"]
+                assert now["session"][1]==data["facts"]["session"][1]
+                receipt.update(passed=True, archived_exact=True, switch_preflight=True, fresh_mark=True, history_unchanged=True)
     finally:
         q.close()
         if record_path is not None:

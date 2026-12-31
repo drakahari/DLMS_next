@@ -2240,6 +2240,21 @@ async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
         if (desktopReviewIdentity) {
             const envelope={kind:'review_save',payload:reviewMarkPending,context:desktopReviewIdentity};
             const current=await desktopReviewCall('status',envelope);
+            if(current.state==='rejected') {
+                // The native archive may have completed before its reply was
+                // lost. Verify the exact already-cleared receipt; never treat
+                // an unrelated rejected state as a successful mark.
+                const resolution=await desktopReviewCall('resolve-stale-review-mark',envelope);
+                if(resolution.ok!==true || resolution.already_cleared!==true)
+                    throw new Error('The earlier mark archive was not confirmed.');
+                localStorage.removeItem(reviewMarkPendingKey);
+                reviewMarkPending=null;
+                document.getElementById('resolveObsoleteReviewMark')?.remove();
+                invalidateReviewMarkContext();
+                reviewMarkStatus('The obsolete mark was not saved. Its earlier recovery archive was verified. Select the current question to mark it.');
+                await loadReviewMarks();
+                return;
+            }
             if(current.state==='stale' && current.no_write===true) {
                 if(current.retained===true) {
                     offerObsoleteReviewResolution(envelope);
