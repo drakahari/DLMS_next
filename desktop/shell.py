@@ -792,7 +792,14 @@ class DesktopWindow(QMainWindow):
             self._show_transition_refusal(f"Local recovery evidence needs inspection after drain: {exc}. Reopen this profile")
             return False
         self.monitor.stop()
-        self._dispose_webview()
+        try:
+            self._dispose_webview()
+        except (OSError, RuntimeError, ValueError) as exc:
+            # The browser may still own storage and Local has already been
+            # drained. Keep its backend, lock and saved mode unchanged until
+            # a later close confirms retirement; do not reopen a writer.
+            self._show_transition_refusal(f"Browser retirement is unconfirmed: {exc}")
+            return False
         self._stop_backend()
         self._release_local_ownership()
         updated = dict(self.mode_config, mode="server")
@@ -822,7 +829,8 @@ class DesktopWindow(QMainWindow):
         try:
             return self._switch_to_local_impl()
         finally:
-            self._mode_switch_busy = False
+            if not self._settings_transition_refused and self.failed_reason is None:
+                self._mode_switch_busy = False
             self._update_mode_toolbar()
 
     def _switch_to_local_impl(self) -> bool:
@@ -851,7 +859,15 @@ class DesktopWindow(QMainWindow):
             self._acquire_local_ownership()
         except (OSError, ValueError, RuntimeError) as exc:
             return self._switch_refusal(str(exc))
-        self._dispose_webview()
+        try:
+            self._dispose_webview()
+        except (OSError, RuntimeError, ValueError) as exc:
+            # No Local backend has started, but the old Server browser may
+            # still own its storage. Keep the explicit Local ownership
+            # acquired above until the normal close path verifies retirement.
+            # Do not write a new mode or start another browser on timeout.
+            self._show_transition_refusal(f"Browser retirement is unconfirmed: {exc}")
+            return False
         updated = dict(self.mode_config, mode="local")
         try:
             write_config(self.profile_name, updated)

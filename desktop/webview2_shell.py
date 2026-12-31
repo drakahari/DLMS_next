@@ -334,30 +334,59 @@ class DesktopWindow(QtDesktopWindow):
             self.view.setFocus(Qt.FocusReason.OtherFocusReason)
         return result
 
-    def _settings_page_loaded(self,ok,loaded_view=None):
-        view=self.view
-        if (view is not None and (loaded_view is None or loaded_view is view)
-                and not self._closing and self._retiring_browser is None and self.mode=='local'
+    def _local_load_information(self, info, page, generation):
+        view = self.view
+        status = getattr(page, 'last_http_status', 0)
+        if (view is not None and view.page() is page
+                and self._browser_generation == generation and not page.isLoading()
+                and not self._closing and self._retiring_browser is None and self.mode == 'local'
                 and not self._close_active and not self._mode_switch_busy
                 and not self._browser_operation_depth and self._import_reopen_status is None
                 and not self._settings_transition_refused and not self.import_in_progress
                 and not self.maintenance_transition and self.failed_reason is None
                 and self.backend is not None and self.backend.poll() is None
                 and self.import_worker is None and self.maintenance_worker is None
-                and self.removal_worker is None
-                and allowed_internal(view.url(),self.port)
-                and (view.url().path()=='/certifications' or view.url().path().startswith('/certifications/'))
-                and managed_settings_page(view.url(),self.port) is None
-                and getattr(view.page(),'last_http_status',0) in (400,422)):
-            # Source validation responses (including Certification forms) are
-            # actionable documents. They grant no native Settings authority.
+                and self.removal_worker is None and not self._backup_creating
+                and self.settings_panel is not None and self.settings_fallback is not None
+                and info.status() == QWebEngineLoadingInfo.LoadStatus.LoadFailedStatus
+                and not info.isDownload() and not info.isErrorPage()
+                and 400 <= status <= 599
+                and allowed_internal(info.url(), self.port)
+                and allowed_internal(view.url(), self.port)
+                and bytes(info.url().toEncoded()) == bytes(view.url().toEncoded())
+                and managed_settings_page(view.url(), self.port) is None):
+            # The native host reported an HTTP response for this exact current
+            # Local document, not a missing connection or a download. Retain
+            # the application's validation/error content without implying a
+            # successful save or giving native Settings permissions.
+            self._local_loaded_url = None
+            self._local_document_identity = None
             self._settings_navigation_started()
-            if self.settings_panel is not None:self.settings_panel.hide()
-            if self.settings_fallback is not None:self.settings_fallback.hide()
             view.show()
-            self.statusBar().showMessage('The application reported a validation error. Review the visible response; no native Settings action was enabled.')
+            message = f'Local request returned HTTP {status}. Read the page for details; no successful save is implied.'
+            self._local_http_refusal_status = message
+            self.statusBar().showMessage(message)
             return
-        return super()._settings_page_loaded(ok,loaded_view)
+        # Managed Settings, backup outcome bookkeeping, uncertain loads and
+        # active recovery keep the established fail-closed handling.
+        result = super()._local_load_information(info, page, generation)
+        if (view is not None and self.view is view and view.page() is page
+                and self.mode == 'local' and not self._closing
+                and self._retiring_browser is None and self._browser_generation == generation
+                and not page.isLoading() and not self._settings_transition_refused
+                and self.failed_reason is None and not self.import_in_progress
+                and not self.maintenance_transition and self._import_reopen_status is None
+                and self.backend is not None and self.backend.poll() is None
+                and info.status() == QWebEngineLoadingInfo.LoadStatus.LoadSucceededStatus
+                and not info.isErrorPage() and allowed_internal(info.url(), self.port)
+                and bytes(info.url().toEncoded()) == bytes(view.url().toEncoded())):
+            # Only a current successful navigation retires its own old HTTP
+            # message. Leave a newer import, backup or recovery notice alone.
+            previous = getattr(self, '_local_http_refusal_status', None)
+            self._local_http_refusal_status = None
+            if previous is not None and self.statusBar().currentMessage() == previous:
+                self.statusBar().clearMessage()
+        return result
 
     def _attachment_declined(self, view, url):
         """A declined native backup has no Download object to release its intent."""

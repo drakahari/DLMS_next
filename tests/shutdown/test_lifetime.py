@@ -136,6 +136,68 @@ def test_retained_retirement_allows_retry_after_wait_returns():
     assert calls==['retry']
 
 
+
+@pytest.mark.parametrize('direction', ['server', 'local'])
+def test_mode_switch_retirement_timeout_retains_old_mode_and_recovery_ownership(monkeypatch, direction):
+    # Exercise the actual mode-switch controller, but never create a real
+    # profile, run a backend, or launch a renderer. Model the documented
+    # _dispose_webview timeout after the old view authority is invalidated.
+    from unittest.mock import Mock
+    old_mode = 'local' if direction == 'server' else 'server'
+    calls = []
+    owner = SimpleNamespace(
+        mode=old_mode, mode_config={'mode': old_mode, 'server': {'origin': 'https://synthetic.invalid'}},
+        port=42424, profile_name='synthetic', paths={}, _mode_switch_busy=False,
+        _browser_dialog_depth=0, _browser_operation_depth=0, _settings_transition_refused=False,
+        failed_reason=None, local_lock=object() if old_mode == 'local' else None,
+        view=object(), profile=object(), settings_panel=None, settings_fallback=None,
+        monitor=SimpleNamespace(stop=Mock()), _local_switch_preflight=Mock(),
+        _quiesce_browser=Mock(return_value=True), _drain_backend=Mock(return_value=True),
+        _checkpoint_browser=Mock(return_value=True), _stop_backend=Mock(),
+        _release_local_ownership=Mock(), _show_server=Mock(), start=Mock(),
+        _active_outputs=lambda: [], _switch_refusal=Mock(return_value=False),
+        _update_mode_toolbar=lambda:calls.append('toolbar'),
+        statusBar=lambda:SimpleNamespace(showMessage=lambda text:calls.append(text)))
+    owner._acquire_local_ownership=lambda:setattr(owner,'local_lock',object())
+    owner._show_settings_fallback=lambda reason:DesktopWindow._show_settings_fallback(owner,reason)
+    owner._show_transition_refusal=lambda reason:DesktopWindow._show_transition_refusal(owner,reason)
+    owner._switch_to_server_impl=lambda:DesktopWindow._switch_to_server_impl(owner)
+    owner._switch_to_local_impl=lambda:DesktopWindow._switch_to_local_impl(owner)
+
+    def timeout():
+        owner.view=None; owner.profile=None; owner._retiring_browser=object()
+        raise RuntimeError('Browser retirement was not confirmed; transition must remain closed')
+    owner._dispose_webview=timeout
+    monkeypatch.setenv('DLMS_DESKTOP_AUTOMATED','1')
+    monkeypatch.setattr('desktop.removal.read_tombstone',lambda *_:None)
+    monkeypatch.setattr('desktop.transition.read_transition',lambda *_:None)
+    monkeypatch.setattr('desktop.maintenance.read_marker',lambda *_:None)
+    monkeypatch.setattr('desktop.shell.read_manifest',lambda *_:{'port':42424})
+    monkeypatch.setattr('desktop.shell.read_config',lambda *_:owner.mode_config)
+    write=Mock()
+    monkeypatch.setattr('desktop.shell.write_config',write)
+    switch=DesktopWindow.switch_to_server if direction=='server' else DesktopWindow.switch_to_local
+    assert switch(owner) is False
+    assert owner.mode==old_mode and owner.mode_config['mode']==old_mode
+    assert owner.view is None and owner._retiring_browser is not None
+    assert owner.local_lock is not None and owner._settings_transition_refused and owner._mode_switch_busy
+    assert any('retirement is unconfirmed' in item and 'Close and reopen' in item for item in calls)
+    assert not write.called and not owner._stop_backend.called and not owner._release_local_ownership.called
+    assert not owner._show_server.called and not owner.start.called
+    assert owner._drain_backend.called == (direction=='server')
+    # A second toggle cannot start another browser while retirement is pending.
+    assert switch(owner) is False
+    # The close controller does not reject its normal retirement retry just
+    # because the failed switch intentionally kept the mode control busy.
+    # It owns the later confirmed-release path, not the timed-out transition.
+    owner._close_complete=False; owner._close_active=False; owner._retirement_wait_active=False
+    owner._settings_action_busy=False; owner._close_event_impl=Mock()
+    event=SimpleNamespace(ignore=Mock(),accept=Mock())
+    DesktopWindow.closeEvent(owner,event)
+    owner._close_event_impl.assert_called_once_with(event)
+    assert not event.ignore.called and not owner._release_local_ownership.called
+
+
 def test_driver_navigation_waits_for_actual_qt_load_not_only_dom():
     from PySide6.QtCore import QObject,Signal,QUrl
     from tests.gate1.qt_checks import QtChecks
