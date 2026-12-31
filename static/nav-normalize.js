@@ -175,7 +175,10 @@
       explanation.id = explanationId;
       explanation.className = 'dashboard-shutdown-unavailable';
       explanation.setAttribute('role', 'status');
-      explanation.textContent = 'DLMS is running in LAN/server mode. Stop the DLMS process or service from the host computer.';
+      // Protected Local uses the native lifecycle, not the LAN host's process controls.
+      explanation.textContent = config.desktop_local_managed === true
+        ? 'Desktop Local manages DLMS. Close the Desktop app or switch to Server mode to stop the local backend.'
+        : 'DLMS is running in LAN/server mode. Stop the DLMS process or service from the host computer.';
       shutdownButton.after(explanation);
     }
   };

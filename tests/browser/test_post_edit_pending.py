@@ -26,8 +26,23 @@ def test_edited_carrier_migrates_exact_pending_response(browser_stack):
     browser.navigate(url)
     browser.wait_for("quizRecoveryReady && !!document.querySelector('#durableStudyResume button')")
     assert "retry the original pending responses" in browser.evaluate("document.getElementById('durableStudyResume').innerText")
+    # Observe the final checkpoint specifically after the restore function
+    # returned successfully (rather than an earlier save during event retry).
+    browser.evaluate("""(()=>{const restore=restoreQuizRecoveryState, checkpoint=checkpointQuizRecovery;
+      window.__restoreReturned=false;window.__finalCheckpoint=null;
+      restoreQuizRecoveryState=async(...args)=>{const result=await restore(...args);
+        window.__restoreReturned=result!==false;return result;};
+      checkpointQuizRecovery=()=>{checkpoint();if(window.__restoreReturned){
+        const record=JSON.parse(localStorage.getItem('dlms.quiz-progress.v1:'+window.QUIZ_ID));
+        window.__finalCheckpoint={record,expected:captureQuizRecoveryState()};}};return true})()""")
     browser.click("#durableStudyResume button")
     browser.wait_for("index===1 && studyLearningEventSaves.size===0 && document.getElementById('modeSelect').classList.contains('hidden')")
+    browser.wait_for("!!window.__finalCheckpoint")
+    final=browser.evaluate("window.__finalCheckpoint")
+    assert final["record"]["view"]["questionIndex"] == final["expected"]["view"]["questionIndex"] == 1
+    assert final["record"]["unacknowledgedStudyEvents"] == []
+    assert final["record"]["answers"] == final["expected"]["answers"]
+    assert final["record"]["quiz"]["fingerprint"] == browser.evaluate("quizContentFingerprint")
     with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
         row=conn.execute("SELECT sequence,was_correct,payload_json FROM study_responses WHERE event_id=?",(event["eventId"],)).fetchall()
     assert len(row)==1 and row[0][0]==event["sequence"] and row[0][1]==int(event["wasCorrect"])

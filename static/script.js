@@ -397,7 +397,8 @@ function renderDurableStudyResume(recoveryStatus) {
             if (pendingEditedCheckpoint) {
                 const migrated=quizRecoveryController.migratePendingEditedCheckpoint(current,pendingEditedCheckpoint);
                 if (!migrated) throw new Error("The retained responses could not be verified or migrated. The earlier checkpoint is unchanged; do not discard it to resume.");
-                if (!(await restoreQuizRecoveryState(migrated))) {
+                // Successful restoration returns normally; only explicit false signals failure.
+                if ((await restoreQuizRecoveryState(migrated)) === false) {
                     quizRecoveryController.refreshRecoveryPanel();
                     return;
                 }

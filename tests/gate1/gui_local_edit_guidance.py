@@ -11,6 +11,11 @@ def main():
     p.add_argument("--phase",choices=("validation","held"),required=True);args=p.parse_args()
     q=QtChecks(args.profile);receipt={"passed":False,"phase":args.phase}
     try:
+        q.wait("document.querySelector('.dashboard-shutdown')?.disabled===true && !!document.getElementById('dashboardShutdownUnavailable')")
+        assert q.js("document.querySelector('.dashboard-shutdown').getAttribute('aria-describedby')==='dashboardShutdownUnavailable'")
+        assert q.js("document.getElementById('dashboardShutdownUnavailable').textContent.includes('Close the Desktop app or switch to Server mode')")
+        assert not q.js("document.getElementById('dashboardShutdownUnavailable').textContent.includes('LAN/server mode')")
+        receipt["local_sidebar_guidance"]=True
         if args.phase=="validation":
             setup(q); before=facts(q)
             for name,expression,expected in (
