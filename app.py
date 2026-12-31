@@ -1517,6 +1517,11 @@ def _publish_quiz(
         generation_kind = _question_identity_service.SOURCE_QUIZ_KIND
     if generation_kind != _question_identity_service.SOURCE_QUIZ_KIND:
         from dlms.services.quiz_readiness import question_issues
+        # Final publication fence: the legacy DB hotspot choice is history,
+        # never a new geometry-free playable question. Direct spatial sources
+        # (runtime hotspot with DB surrogate) remain valid and unchanged.
+        if any(_question_identity_service.is_hotspot_surrogate(q) for q in runtime_questions):
+            raise ValueError("Image hotspots must be reviewed in their original quiz.")
         for position, question in enumerate(db_questions if db_questions is not None else runtime_questions, 1):
             reasons = question_issues(question)
             if reasons:

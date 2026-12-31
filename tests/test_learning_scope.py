@@ -112,6 +112,27 @@ class LearningScopeTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_scoped_profile_ignores_nullable_legacy_timestamp_and_describes_first_grade(self):
+        quiz_id, qid = self._publish('Current', ['Shared'])
+        dlms.save_quiz_folders(['Uncategorized', 'Archive'])
+        conn = dlms.get_db()
+        try:
+            conn.executemany("INSERT INTO learning_events(event_type,quiz_id,question_id,session_id,mode,was_correct,occurred_at) VALUES('study_answer',?,?,?,'Study',1,?)", [
+                (quiz_id, qid, 'unknown-time', None), (quiz_id, qid, 'known-time', '2026-10-01T00:00:00+00:00')])
+            conn.commit()
+        finally:
+            conn.close()
+        client = dlms.app.test_client()
+        all_profile = client.get('/api/learning-profile')
+        self.assertEqual(all_profile.status_code, 200)
+        self._exclude('Archive')
+        scoped_profile = client.get('/api/learning-profile')
+        self.assertEqual(scoped_profile.status_code, 200)
+        self.assertEqual(scoped_profile.json['activity']['last_activity'], all_profile.json['activity']['last_activity'])
+        intelligence = client.get('/api/learning-intelligence/topics').json
+        self.assertIn('First graded response', intelligence['model']['deduplication'])
+        self.assertIn('latest for legacy Study', intelligence['model']['deduplication'])
+
     def test_no_exclusions_preserve_all_active_outputs(self):
         quiz_id, question_id = self._publish("Current", ["Shared"])
         self._answer(quiz_id, question_id, False, "baseline")

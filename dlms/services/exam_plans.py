@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import learning, study_sessions as study
 from .attempts import LEARNING_QUESTION_TYPES
 from .learning_scope import build_learning_scope
-from .question_identity import is_generated_question, canonical_learning_identity, valid_question_uid
+from .question_identity import is_generated_question, is_hotspot_surrogate, canonical_learning_identity, valid_question_uid
 from .quiz_mutations import quiz_folder_identity_key
 
 
@@ -302,7 +302,8 @@ def catalog(cur, config, registry, folders, *, data_folder, quiz_folder, artifac
         revision = study.question_revision(cur, qid)
         revisions[qid] = revision
         members[str(qid)] = dict(uid=row['question_uid'], quiz_id=row['quiz_id'], title=row['quiz_title'],
-                                folder=folder, revision=revision, available=bool(quizzes[row['quiz_id']]['url']) and (row['question_type'] or 'choice') in LEARNING_QUESTION_TYPES and media_available(row['media_json']))
+                                folder=folder, revision=revision, available=bool(quizzes[row['quiz_id']]['url']) and not is_hotspot_surrogate(row)
+                                and (row['question_type'] or 'choice') in LEARNING_QUESTION_TYPES and media_available(row['media_json']))
     return rows, members, quizzes, revisions
 
 

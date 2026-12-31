@@ -90,6 +90,18 @@ def _row_value(row, key, default=None):
     return row[key] if key in keys else default
 
 
+def is_hotspot_surrogate(row):
+    """A spatial question's DB-only choice surrogate is not a runnable copy.
+
+    The reserved marker is already used by grading, backup, and readiness.
+    A real one-choice question without the marker is not a surrogate.
+    Accept DB rows or runtime payloads without requiring callers to translate.
+    """
+    kind = _row_value(row, "question_type", _row_value(row, "type", "choice")) or "choice"
+    text = _row_value(row, "question_text", _row_value(row, "question", ""))
+    return kind == "choice" and str(text or "").endswith("[Image hotspot]")
+
+
 def canonical_learning_identity(row):
     """Resolve a question row to durable lineage or the legacy safe fallback."""
     canonical_uid = _row_value(row, "canonical_question_uid")

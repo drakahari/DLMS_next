@@ -9,6 +9,7 @@ from flask import Blueprint, flash, jsonify, redirect, render_template, request,
 
 from dlms.services.attempts import ExamSourceChanged, ExamWorkspaceChanged
 from dlms.services.study_sessions import StudyConflict
+from dlms.services.question_identity import is_hotspot_surrogate
 
 from dlms.services.daily_review import (
     DEFAULT_DUE_QUESTION_BATCH_SIZE,
@@ -234,9 +235,11 @@ def smart_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()
@@ -286,9 +289,11 @@ def adaptive_study_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()
@@ -358,9 +363,11 @@ def concept_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
         topic_name = topic["name"]
     finally:
@@ -480,9 +487,11 @@ def spaced_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()
@@ -534,9 +543,11 @@ def native_spaced_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()

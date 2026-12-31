@@ -7,6 +7,7 @@ from .question_identity import (
     canonical_learning_identity,
     duplicate_content_identity,
     is_generated_question,
+    is_hotspot_surrogate,
 )
 
 
@@ -98,7 +99,7 @@ def build_mixed_quiz_catalog(
         generated = is_generated_question(row)
         if is_generated_source is not _is_generated_review_source:
             generated = is_generated_source(row["source_file"], row["quiz_title"])
-        if registry_item is None or generated:
+        if registry_item is None or generated or is_hotspot_surrogate(row):
             continue
         group["source_rows"].append(row)
         source_group_by_lineage[canonical_learning_identity(row)] = identity

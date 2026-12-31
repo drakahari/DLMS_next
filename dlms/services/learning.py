@@ -14,6 +14,7 @@ from .question_identity import (
     canonical_learning_identity,
     duplicate_content_identity,
     is_generated_question,
+    is_hotspot_surrogate,
     is_generated_quiz,
     legacy_question_identity,
     valid_question_uid,
@@ -306,10 +307,10 @@ def _topic_coverage_identity(row):
 def _learning_intelligence_topics(cur, now=None, *, scope=None, answer_events=None):
     """Build explainable concept-level learning metrics for DLMS-008/009/010.
 
-    Study responses are de-duplicated to the latest response for a question in a
-    study session. Exam responses are de-duplicated to one response per
-    question/attempt. This prevents multi-click Study Mode interactions from
-    overpowering completed exam evidence.
+    Current ordered Study sessions retain their first graded response per
+    question (legacy Study records use the latest). Exam responses are
+    de-duplicated to one verified current response per question/attempt.
+    Repeated Study clicks therefore do not overpower Exam evidence.
     """
     now = now or datetime.now(timezone.utc)
     concept_rows = cur.execute(
@@ -751,6 +752,7 @@ def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_even
         )
 
     groups = {}
+    unsupported_hotspots = 0
     question_to_key = _review_question_keys(cur, question_rows)
     for row in question_rows:
         key = question_to_key[row["id"]]
@@ -760,6 +762,10 @@ def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_even
         if is_generated_question(row):
             continue
         if scope is not None and not scope.allows_source(row):
+            continue
+        # A geometry-free history surrogate cannot be used by Due Questions.
+        if is_hotspot_surrogate(row):
+            unsupported_hotspots += 1
             continue
         group["source_rows"].append(row)
         for concept in concepts_by_question.get(row["id"], []):
@@ -831,6 +837,7 @@ def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_even
         "questions": questions,
         "summary": {
             "eligible_questions": len(questions),
+            "unsupported_hotspots": unsupported_hotspots,
             "due_now": len(due),
             "overdue": len(overdue),
             "upcoming": len(upcoming),
@@ -841,7 +848,7 @@ def _native_spaced_repetition_schedule(cur, now=None, *, scope=None, answer_even
             "intervals": "Consecutive correct responses use 1, 3, 7, 14, then 30 day intervals.",
             "incorrect": "An incorrect response resets the next interval to 1 day.",
             "identity": "Generated practice copies contribute results to their original question but are never scheduled separately.",
-            "new_material": "Unseen questions remain visible as not yet scheduled and enter the schedule after their first recorded answer.",
+            "new_material": "Unseen eligible questions enter the schedule after their first recorded answer. Review image hotspots in their original quizzes; generated reviews cannot reconstruct their target geometry.",
         },
     }
 
@@ -926,7 +933,7 @@ def _learning_intelligence_payload(
             "recency_credit": "Recency credit is 100 within 7 days, 90 within 30 days, 75 within 90 days, 60 within 180 days, and 45 after 180 days; no activity receives 0",
             "minimum_evidence": "Fewer than 3 responses = Not enough data and mastery cannot exceed 59; 3-4 responses cannot exceed 74 mastery",
             "weak_area_rule": "At least 3 responses and mastery below 60 or accuracy below 60",
-            "deduplication": "Latest Study response per question/session and one verified current Exam response per question/attempt",
+            "deduplication": "First graded response in current ordered Study sessions (latest for legacy Study), and one verified current Exam response per question/attempt",
             "trend": "At least 6 responses are required. DLMS compares two adjacent equal windows of 3-5 responses; a change under 15 percentage points is roughly stable.",
             "coverage": "Coverage counts distinct current tagged source questions with recorded answers, not repeat responses or generated copies. Half or fewer answered means limited coverage when source questions remain. Performance scores do not measure breadth or predict readiness.",
             "generated_practice": "Answers in generated practice follow explicit question lineage back to the source question when available. Exam copies must still match the source. Generated practice adds no source-question or quiz coverage.",
@@ -990,7 +997,9 @@ def _learning_profile_payload(
         activity = {
             "completed_attempts": len({event["attempt_id"] for event in completed}),
             "quizzes_studied": len({event["quiz_id"] for event in scoped if event["quiz_id"] is not None}),
-            "last_activity": max((event["occurred_at"] for event in scoped + completed), default=None),
+            # SQLite MAX ignores NULL; scoped aggregation must do the same.
+            "last_activity": max((event["occurred_at"] for event in scoped + completed
+                                  if event["occurred_at"] is not None), default=None),
         }
 
     due_topics = [t for t in review_schedule.get("topics", []) if t.get("review_state") in ("due", "overdue")]
@@ -1180,7 +1189,7 @@ def _review_candidates_for_topics(cur, topics, *, scope=None):
     """ % ",".join("?" for _ in topic_by_id), tuple(topic_by_id)).fetchall()
     grouped = {}
     for row in rows:
-        if is_generated_question(row):
+        if is_generated_question(row) or is_hotspot_surrogate(row):
             continue
         if scope is not None and not scope.allows_source(row):
             continue
@@ -1361,7 +1370,7 @@ def _adaptive_study_candidates(
                 "events": [],
             },
         )
-        if is_generated_question(row):
+        if is_generated_question(row) or is_hotspot_surrogate(row):
             continue
         if scope is not None and not scope.allows_source(row):
             continue

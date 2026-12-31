@@ -264,6 +264,12 @@ def medical_generate_anatomy_quiz(dependencies):
                     {"label": "A", "text": label, "is_correct": True}
                 ],
                 "concepts": concepts,
+                # Match the playable source's explanation and image metadata
+                # exactly, as the general Image Study generator already does.
+                # Target geometry remains exclusively in the runtime card.
+                "explanation": runtime_questions[-1]["explanation"],
+                "media": {key: runtime_questions[-1][key] for key in (
+                    "image_url", "image_alt", "image_edits", "image_source")},
                 "source": {
                     "organization": source.get("organization") or "",
                     "dataset": data.get("title") or dataset_id,

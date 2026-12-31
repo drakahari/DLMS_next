@@ -18,6 +18,7 @@ from flask import (
 )
 
 from dlms.services.quiz_smart_views import normalize_smart_view
+from dlms.services.question_identity import is_hotspot_surrogate
 from dlms.services.quiz_duplicate_view import duplicate_report_view
 
 from .dependencies import QuizLibraryDependencies
@@ -1005,7 +1006,7 @@ def create_mixed_quiz(dependencies):
         questions = []
         for ordinal, question_id in enumerate(selected_ids, start=1):
             payload = dependencies.question_payload_from_db(cur, question_id)
-            if payload is None:
+            if payload is None or is_hotspot_surrogate(payload):
                 context["error"] = "A selected question is no longer available. Review the selection and try again."
                 return render_template("quiz/mixed-builder.html", **context), 400
             payload["number"] = ordinal
