@@ -193,8 +193,9 @@ recommendations.
 
 ## Stop DLMS safely
 
-**Desktop:** close the application window normally, or use **Shutdown DLMS**
-in Local. Follow pending-save, download or transition messages; do not force
+**Desktop:** close the application window normally, or switch to Server mode
+to stop its Local backend. Protected Desktop Local does not use the web
+**Shutdown DLMS** action. Follow pending-save, download or transition messages; do not force
 termination to bypass them. In Server mode, **Keep open** is the safe default
 when Desktop cannot verify remote saves. Closing Desktop does not stop the
 server or delete results it already saved. Reopen the same profile/launcher;

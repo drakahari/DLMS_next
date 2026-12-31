@@ -808,6 +808,11 @@ class ReleasePackageVerificationTests(unittest.TestCase):
                 b"downloads and the platforms tested for that release.",
                 readme,
             )
+            self.assertIn(b"UPGRADING AN EXISTING ORIGINAL PROFILE TO SCHEMA 14", readme)
+            self.assertIn(b"--upgrade-history-offline", readme)
+            self.assertIn(b"portable pre-upgrade backup", readme)
+            self.assertIn(b"Applications limited to schema 13 or earlier cannot open an upgraded profile.", readme.replace(b"\n", b" "))
+            self.assertNotIn(b"Schema 12 cannot be rolled back", readme)
             self.assertNotIn(b"Native qualification is pending", readme)
             self.assertNotIn(b"Public downloads remain at", readme)
 

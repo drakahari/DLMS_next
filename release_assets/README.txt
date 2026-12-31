@@ -30,6 +30,33 @@ Original packages, when built for a target, contain the DLMS application for the
 README.txt, and sample_quiz.txt. In the macOS ZIP, DLMS.app, README.txt, and
 sample_quiz.txt are all directly at the archive root, with no wrapper folder.
 
+UPGRADING AN EXISTING ORIGINAL PROFILE TO SCHEMA 14
+
+Before normal launch, a profile from schema 13 or earlier requires an explicit
+offline upgrade. Stop every previous DLMS service, WSGI worker and other
+application using that exact data root. Verify that they are stopped. The
+upgrade also checks port 9001 but cannot detect other WSGI ports or namespaces.
+
+From the extracted package, after normal OS approval of the verified download,
+run the new executable with --upgrade-history-offline alone. Use the same
+QUIZAPP_DATA_DIR configuration (or the same default data location and account)
+as your previous installation. Examples:
+
+   Linux (use your actual target filename):
+   ./DLMS-3.3.12-fedora44-x86_64 --upgrade-history-offline
+
+   Windows PowerShell:
+   .\DLMS-3.3.12-windows11-x86_64.exe --upgrade-history-offline
+
+   macOS Terminal (from the folder containing DLMS.app):
+   ./DLMS.app/Contents/MacOS/DLMS --upgrade-history-offline
+
+The command verifies and retains a portable pre-upgrade backup, migrates the
+database and exits without starting the server. Start DLMS normally only after
+success. If upgrade fails, preserve the data and recovery evidence; do not
+change schema numbers or bypass the guard. A new, empty profile does not need
+this upgrade.
+
 STARTING DLMS
 
 Linux
@@ -120,8 +147,12 @@ time, estimated credit and user-recorded accepted credit are different. AI
 matching copies only reviewed material for manual paste; it does not renew records.
 
 Restore replaces the workspace with the backup, losing subsequent changes.
-Schema 12 cannot be rolled back by replacing the binary. Keep a verified
-pre-upgrade backup and the compatible older application in a separate profile.
+Schema 14 preserves saved history when individual questions are removed.
+Applications limited to schema 13 or earlier cannot open an upgraded profile.
+Replacing the binary alone does not undo migration. To roll back, stop DLMS,
+preserve the upgraded profile and browser storage separately, and restore a
+verified pre-upgrade backup using a compatible older application in a separate
+supported data root. Restoring that backup loses subsequent changes.
 Clear Saved Results and permanent data removal have no automatic safety backup.
 Permanent removal deletes backups inside the data folder, not the executable.
 See Help > System Tools & Data Management before destructive actions.

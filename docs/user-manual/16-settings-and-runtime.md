@@ -167,7 +167,8 @@ Desktop-managed **Backup & Restore** and **Reset & Remove**. Local Settings
 identifies the affected profile, retains recovery evidence and checks pending
 work. See [Maintenance](17-maintenance-backup-and-data-management.md).
 
-Close the Desktop window normally or use **Shutdown DLMS** in Local. Follow
+Close the Desktop window normally or switch to Server mode to stop its Local
+backend. Protected Desktop Local does not use the web **Shutdown DLMS** action. Follow
 pending-save/transition warnings. In Server mode, **Keep open** is the default
 when remote save state cannot be verified; closing does not delete results
 already saved on the server. Reopen the same profile with its launcher. The
