@@ -418,16 +418,24 @@ class BrowserPresenceIntegrationTests(unittest.TestCase):
 
     def test_shared_presence_client_is_loaded_by_every_complete_html_page(self):
         expected_script = '<script src="/static/nav-normalize.js"></script>'
-        pages = [
-            path
-            for root in (Path(dlms.TEMPLATE_ROOT), Path(dlms.STATIC_ROOT))
-            for path in root.rglob("*.html")
-            if not path.name.startswith("_")
-        ]
+        template_root = Path(dlms.TEMPLATE_ROOT)
+        static_root = Path(dlms.STATIC_ROOT)
+        # A blocked interrupted Study save must not re-enter normal application
+        # context or start the presence/navigation script while recovery is pending.
+        recovery = template_root / "errors" / "study-edit-recovery.html"
+        self.assertTrue(recovery.is_file())
+        standalone = recovery.read_text(encoding="utf-8")
+        self.assertNotRegex(standalone.lower(), r"<script\b|/api/browser-presence|nav-normalize")
+        from jinja2 import meta
+        tree = dlms.app.jinja_env.parse(standalone)
+        self.assertEqual({"message"}, meta.find_undeclared_variables(tree))
+        self.assertEqual([], list(meta.find_referenced_templates(tree)))
         missing = [
-            str(path.relative_to(Path(dlms.RESOURCE_ROOT)))
-            for path in pages
-            if expected_script not in path.read_text(encoding="utf-8")
+            f"{root.name}/{path.relative_to(root).as_posix()}"
+            for root in (template_root, static_root)
+            for path in root.rglob("*.html")
+            if not path.name.startswith("_") and path != recovery
+            and expected_script not in path.read_text(encoding="utf-8")
         ]
         self.assertEqual([], missing)
 

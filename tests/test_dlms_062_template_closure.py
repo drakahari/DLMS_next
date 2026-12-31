@@ -173,7 +173,9 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         templates = sorted(TEMPLATE_ROOT.rglob("*.html"))
         # Includes the issuer-neutral certification tracking, matches, progress and relationship partials.
         # Both PDF review screens share the interpretation switch.
-        self.assertEqual(93, len(templates))
+        # The standalone Study edit recovery notice is a complete error page.
+        self.assertEqual(94, len(templates))
+        self.assertIn(TEMPLATE_ROOT / "errors/study-edit-recovery.html", templates)
         for fragment in ("certifications/_training_edit_impact.html",
                          "settings/_publication-recovery-attention.html",
                          "quiz/_generated-answer-notice.html"):
