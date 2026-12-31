@@ -63,7 +63,14 @@ def serve(app, host, port):
 
 def main(options=None):
     startup, port = options if options is not None else _read_startup()
-    import app as dlms
+    from dlms.persistence.history_upgrade import UpgradeRequired
+    try:
+        import app as dlms
+    except UpgradeRequired as exc:
+        # The shared app's ordinary import raises this typed refusal; match
+        # its direct Original CLI's message and status without a GUI traceback.
+        _dlms_write_cli(f"[DLMS] {exc}", error=True)
+        raise SystemExit(2)
 
     host = startup["host"]
     dlms.start_browser_presence_monitor(host)

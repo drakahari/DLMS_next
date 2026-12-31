@@ -134,13 +134,18 @@ def test_offline_entry_uses_canonical_upgrade_before_flask(tmp_path):
     script = (
         "import runpy,sys; source=sys.argv.pop(1); sys.path.insert(0,source); "
         "port=int(sys.argv.pop(1)); from dlms.persistence import history_upgrade as h; "
-        "h._ORIGINAL_PORT=port; sys.argv=['DLMS','--upgrade-history-offline']; "
+        "h._ORIGINAL_PORT=port; sys.argv=['DLMS',*sys.argv[1:]]; "
         "assert 'flask' not in sys.modules; "
         "runpy.run_path(source+'/tools/macos_original.py',run_name='__main__')"
     )
     env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1",
            "QUIZAPP_DATA_DIR": str(profile), "PATH": os.defpath}
-    result = subprocess.run([sys.executable, "-B", "-c", script, str(source), str(port)],
+    ordinary = subprocess.run([sys.executable, "-B", "-c", script, str(source), str(port), "--no-browser"],
+                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    assert ordinary.returncode == 2
+    assert "--upgrade-history-offline" in ordinary.stderr and "Traceback" not in ordinary.stderr
+    assert hashes(profile) == before
+    result = subprocess.run([sys.executable, "-B", "-c", script, str(source), str(port), "--upgrade-history-offline"],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert "Verified pre-upgrade backup" in result.stdout
