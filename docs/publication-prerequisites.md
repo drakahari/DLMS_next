@@ -26,6 +26,10 @@ preparing a source-only snapshot without bundled dependency binaries:
 - Match notices and applicable corresponding source/build/replacement materials
   to exact shipped Qt/WebEngine, PDFium, Pillow and native OCR/JBIG inputs.
   Required runtime components must not be removed to avoid obligations.
+- Check the vendored SortableJS version, file hash and license notice against
+  `static/vendor/SortableJS-1.15.0-LICENSE.md`, and review available upstream
+  security advisories for that version. The Python dependency audit does not
+  cover this JavaScript or replace native component review.
 - Check library replacement rights against package integrity/update mechanisms.
 - Decide publisher authentication/signing and distribution destination. A
   checksum detects disagreement; it does not authenticate an untrusted source.

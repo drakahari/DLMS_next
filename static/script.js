@@ -2862,11 +2862,43 @@ function startExamTimer() {
 function updateExamPauseUI() {
     const overlay = document.getElementById("pauseOverlay");
     const wrapper = document.getElementById("quizWrapper");
+    // Old saved quiz pages have the same pause overlay but no dialog
+    // semantics. Add its name/description in place, without changing the file.
+    if (overlay) {
+        const title = overlay.querySelector(".pause-overlay-content h2");
+        const description = overlay.querySelector(".pause-overlay-content p");
+        overlay.setAttribute("role", "dialog");
+        if (paused) overlay.setAttribute("aria-modal", "true");
+        else overlay.removeAttribute("aria-modal");
+        if (title) {
+            title.id ||= "pauseOverlayTitle";
+            overlay.setAttribute("aria-labelledby", title.id);
+        }
+        if (description) {
+            description.id ||= "pauseOverlayDescription";
+            overlay.setAttribute("aria-describedby", description.id);
+        }
+        overlay.inert = !paused;
+        overlay.setAttribute("aria-hidden", String(!paused));
+    }
     if (wrapper) wrapper.inert = paused;
+    // The existing skip link sits outside the blurred wrapper.
+    const skip = document.querySelector('.dlms-skip-link');
+    if (skip) skip.inert = paused;
     document.body.classList.toggle("blurred", paused);
     overlay?.classList.toggle("show", paused);
     if (paused) overlay?.querySelector("button")?.focus();
 }
+
+// Resume is deliberately explicit: Escape must not silently restart a timed
+// Exam. This single-button modal also keeps Tab and Shift+Tab on Resume.
+document.addEventListener("keydown", event => {
+    if (!examMode || !paused || event.altKey || event.ctrlKey || event.metaKey || !["Tab", "Escape"].includes(event.key)) return;
+    const resume = document.querySelector("#pauseOverlay.show button");
+    if (!resume) return;
+    event.preventDefault();
+    resume.focus();
+});
 
 function pauseExam() {
     if (!examMode || paused) return;

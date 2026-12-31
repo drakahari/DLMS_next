@@ -20754,3 +20754,95 @@ def test_ai_save_waits_for_action_row_to_stop_moving(browser_stack):
         assert state['observed']
     finally:
         b.click, b.command = click, command
+
+
+def _accessibility_quiz_page(browser_stack, legacy):
+    # Only this disposable fixture is altered; the canonical question JSON
+    # and registered quiz ID are exactly the same as in ordinary Study/Exam.
+    name = browser_stack.metadata["critical_html"]
+    path = browser_stack.data_root / "quizzes" / name
+    logo = browser_stack.data_root / "static" / "logos" / "synthetic-accessibility-logo.png"
+    logo.parent.mkdir(parents=True, exist_ok=True)
+    from PIL import Image
+    Image.new("RGB", (8, 8), "#336699").save(logo)
+    build_quiz_html(name, Path(name).with_suffix(".json").name, str(path),
+                    "DLMS", "Browser Critical Workflow", logo.name,
+                    browser_stack.metadata["critical_id"], 5, normalize_exam_minutes=lambda value: value)
+    if legacy:
+        html = path.read_text(encoding="utf-8")
+        html = html.replace('<html lang="en">', '<html>').replace('class="mode-badge" alt=""', 'class="mode-badge"')
+        html = html.replace('<main id="quizWrapper" class="blur-wrapper">', '<div id="quizWrapper" class="blur-wrapper">').replace('</main>', '</div>')
+        html = re.sub(r'<div id="pauseOverlay" class="pause-overlay"[^>]*>', '<div id="pauseOverlay" class="pause-overlay">', html)
+        html = html.replace(' id="pauseOverlayTitle"', '').replace(' id="pauseOverlayDescription"', '')
+        path.write_text(html, encoding="utf-8")
+    return path, path.read_bytes()
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "saved-legacy"])
+def test_generated_quiz_accessible_landmark_and_skip_link(browser_stack, legacy):
+    """The ordinary quiz entry exposes a main landmark and a real keyboard skip."""
+    page, original = _accessibility_quiz_page(browser_stack, legacy)
+    browser = browser_stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"])
+    browser.activate()
+    browser.wait_for("document.hasFocus()")
+    _wait_for_quiz_mode_controls(browser)
+    structure = browser.evaluate("""({language:document.documentElement.lang,
+        main:!!document.querySelector('#quizWrapper:is(main,[role=main])'),
+        skip:!!document.querySelector('.dlms-skip-link'),
+        logos:[...document.querySelectorAll('img.mode-badge')].map(img=>img.getAttribute('alt'))})""")
+    assert structure == {"language": "en", "main": True, "skip": True, "logos": ["", "", "", ""]}
+    browser.wait_for("[...document.querySelectorAll('img.mode-badge')].every(img=>img.complete && img.naturalWidth===8)")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('.dlms-skip-link')")
+    browser.press_key("\ue007")
+    assert browser.evaluate("document.activeElement.id === 'quizWrapper'")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('.study-mode-btn')")
+    browser.press_key("\ue007")
+    browser.wait_for("!examMode && !!document.querySelector('#quiz:not(.hidden)')")
+    assert browser.evaluate("document.querySelector('.dlms-skip-link').inert === false")
+    assert page.read_bytes() == original
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "saved-legacy"])
+def test_generated_quiz_paused_dialog_semantics_and_keyboard_cycle(browser_stack, legacy):
+    """No Tab or Escape should move focus out or silently restart an Exam."""
+    page, original = _accessibility_quiz_page(browser_stack, legacy)
+    browser = browser_stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"])
+    browser.activate()
+    browser.wait_for("document.hasFocus()")
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".exam-mode-btn")
+    browser.wait_for("examMode && examTimer !== null")
+    browser.click("#pauseBtn")
+    browser.wait_for("paused && document.hasFocus() && document.activeElement.matches('#pauseOverlay button')")
+    assert browser.evaluate("document.querySelector('.dlms-skip-link').inert && document.getElementById('quizWrapper').inert")
+    saved = browser.evaluate("timeRemaining")
+    modal = browser.evaluate("""(() => {const o=document.getElementById('pauseOverlay');
+        return {role:o.getAttribute('role'),modal:o.getAttribute('aria-modal'),
+        name:document.getElementById(o.getAttribute('aria-labelledby'))?.textContent||null,
+        description:document.getElementById(o.getAttribute('aria-describedby'))?.textContent||null}})()""")
+    browser.press_key("\ue004")
+    tab_focused = browser.evaluate("document.hasFocus() && document.activeElement.matches('#pauseOverlay button')")
+    assert modal == {"role": "dialog", "modal": "true", "name": "Exam Paused",
+                     "description": "Your time is frozen. Click Resume to continue."}, (modal, tab_focused)
+    assert tab_focused
+    browser.command("input.performActions", {"context": browser.context, "actions": [{
+        "type":"key", "id":"keyboard", "actions":[{"type":"keyDown","value":"\ue008"},
+            {"type":"keyDown","value":"\ue004"},{"type":"keyUp","value":"\ue004"},
+            {"type":"keyUp","value":"\ue008"}]}]})
+    browser.command("input.releaseActions", {"context":browser.context})
+    assert browser.evaluate("document.hasFocus() && document.activeElement.matches('#pauseOverlay button')")
+    browser.press_key("\ue00c")
+    assert browser.evaluate("paused && document.hasFocus() && document.activeElement.matches('#pauseOverlay button') && !Object.keys(userAnswers).length")
+    assert browser.evaluate("timeRemaining") == saved
+    browser.press_key("\ue007")
+    state = browser.evaluate("({paused,focus:document.activeElement.outerHTML.slice(0,250),hasFocus:document.hasFocus(),inert:document.getElementById('quizWrapper').inert})")
+    assert not state["paused"], state
+    browser.wait_for("!paused && document.activeElement.id === 'pauseBtn'")
+    assert browser.evaluate("!document.getElementById('quizWrapper').inert && !document.querySelector('.dlms-skip-link').inert && !document.getElementById('pauseOverlay').hasAttribute('aria-modal')")
+    assert page.read_bytes() == original

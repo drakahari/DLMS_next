@@ -576,13 +576,13 @@ def build_quiz_html(
     # Optional logo for mode banner (left/right)
     if logo_filename:
         logo_url = html_attribute(f"/user-static/logos/{logo_filename}")
-        mode_logo = f'<img src="{logo_url}" class="mode-badge">'
+        mode_logo = f'<img src="{logo_url}" class="mode-badge" alt="">'
     else:
         mode_logo = ""
 
 
     html = f"""<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -603,16 +603,16 @@ def build_quiz_html(
 <!-- 🔹 Background is handled by /static/style.css importing /dynamic.css -->
 
 <!-- 🔹 Overlay shown when exam is paused -->
-<div id="pauseOverlay" class="pause-overlay">
+<div id="pauseOverlay" class="pause-overlay" role="dialog" aria-labelledby="pauseOverlayTitle" aria-describedby="pauseOverlayDescription" aria-hidden="true" inert>
     <div class="pause-overlay-content">
-        <h2>Exam Paused</h2>
-        <p>Your time is frozen. Click Resume to continue.</p>
+        <h2 id="pauseOverlayTitle">Exam Paused</h2>
+        <p id="pauseOverlayDescription">Your time is frozen. Click Resume to continue.</p>
         <button onclick="resumeExam()">Resume</button>
     </div>
 </div>
 
 <!-- 🔹 Everything that should blur goes inside this wrapper -->
-<div id="quizWrapper" class="blur-wrapper">
+<main id="quizWrapper" class="blur-wrapper">
     <div class="container">
 
         <!-- Readable Centered Banner -->
@@ -756,7 +756,7 @@ def build_quiz_html(
             </a>
         </div>
 </div>
-</div>
+</main>
 
 <!-- 🔹 Tell script.js which quiz + JSON file to load -->
 <script>

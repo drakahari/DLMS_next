@@ -559,6 +559,9 @@ class QuizMutationAtomicityTests(unittest.TestCase):
         ):
             rendered = (Path(dlms.QUIZ_FOLDER) / html_name).read_text(encoding="utf-8")
             self.assertIn(f"window.QUIZ_ID = {quiz_id};", rendered)
+            self.assertIn('<html lang="en">', rendered)
+            self.assertIn('<main id="quizWrapper" class="blur-wrapper">', rendered)
+            self.assertIn('role="dialog" aria-labelledby="pauseOverlayTitle"', rendered)
         self._assert_no_mutation_staging()
 
     def test_rebuild_failure_restores_old_pair_and_continues_other_quizzes(self):

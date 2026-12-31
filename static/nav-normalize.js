@@ -1,6 +1,15 @@
 (() => {
   // Give keyboard users a route past the repeated navigation. A fragment alone
   // scrolls in some browsers without actually moving keyboard focus.
+  // Ordinary saved quiz pages predate these semantic attributes. Upgrade
+  // only their known shell in the browser, without rewriting stored HTML.
+  const quizShell = document.querySelector('#quizWrapper.blur-wrapper');
+  if (quizShell && quizShell.querySelector('#modeSelect') && quizShell.querySelector('#quiz')) {
+    if (!document.documentElement.lang) document.documentElement.lang = 'en';
+    if (!document.querySelector('main, [role="main"]')) quizShell.setAttribute('role', 'main');
+    quizShell.querySelectorAll('.mode-logo-slot img.mode-badge:not([alt]), .active-logo-slot img.mode-badge:not([alt])')
+      .forEach(logo => logo.alt = '');
+  }
   const main = document.querySelector('main, [role="main"]');
   if (main && !document.querySelector('.dlms-skip-link')) {
     if (!main.id) {
@@ -19,6 +28,8 @@
       main.focus({preventScroll: true});
       main.scrollIntoView({block: 'start'});
     });
+    // A quiz recovered directly into a paused Exam must not expose this link.
+    if (main === quizShell && document.body.classList.contains('blurred')) skip.inert = true;
     document.body.prepend(skip);
   }
 

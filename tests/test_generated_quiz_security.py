@@ -175,6 +175,12 @@ class GeneratedQuizSecurityTests(unittest.TestCase):
         self.assertIn('window.QUIZ_ID = "quiz-id-17";', generated)
         self.assertIn('<script src="/static/script.js"></script>', generated)
         self.assertEqual(4, generated.count('class="mode-badge"'))
+        self.assertEqual(4, generated.count('class="mode-badge" alt=""'))
+        self.assertIn('<html lang="en">', generated)
+        self.assertIn('<main id="quizWrapper" class="blur-wrapper">', generated)
+        self.assertIn('</main>', generated)
+        self.assertIn('role="dialog" aria-labelledby="pauseOverlayTitle" aria-describedby="pauseOverlayDescription" aria-hidden="true" inert', generated)
+        self.assertIn('<h2 id="pauseOverlayTitle">Exam Paused</h2>', generated)
         self.assertEqual(
             4,
             generated.count(
