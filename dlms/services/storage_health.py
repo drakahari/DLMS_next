@@ -84,6 +84,7 @@ def storage_snapshot(root, *, max_entries=50000, max_seconds=0.5):
         "data": "Quiz and generated artifacts", "quiz_assets": "Images and appearance",
         "static": "Images and appearance", "uploads": "Uploads and staging",
         "content_pack_staging": "Uploads and staging", ".restore_operations": "Recovery files",
+        ".quiz_publications": "Recovery files",
     }
     # Cap both the filesystem work and elapsed time; a large profile must not stall the settings page.
     deadline = time.monotonic() + max_seconds

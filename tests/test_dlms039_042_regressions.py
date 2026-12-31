@@ -154,7 +154,8 @@ class Dlms039To042RegressionTests(unittest.TestCase):
             "match_left_1_2": "Alpha", "match_right_1_2": "Second",
         }
         response = client.post("/create_short_quiz", data=duplicate_manual, headers={"X-CSRFToken": csrf_token(client)})
-        self.assertEqual(302, response.status_code)
+        self.assertEqual(400, response.status_code)
+        self.assertIn("Duplicate manual", response.get_data(as_text=True))
         self.assertEqual([], dlms.load_registry())
 
         csv_cases = {
@@ -172,7 +173,7 @@ class Dlms039To042RegressionTests(unittest.TestCase):
                     content_type="multipart/form-data",
                     headers={"X-CSRFToken": csrf_token(client)},
                 )
-                self.assertEqual(302, response.status_code)
+                self.assertEqual(400, response.status_code)
         self.assertEqual([], dlms.load_registry())
 
     def test_manual_matching_accepts_case_sensitive_terms_and_edit_validation_rolls_back(self):
@@ -205,7 +206,8 @@ class Dlms039To042RegressionTests(unittest.TestCase):
             },
             headers={"X-CSRFToken": csrf_token(client)},
         )
-        self.assertEqual(302, response.status_code)
+        self.assertEqual(400, response.status_code)
+        self.assertIn(" Alpha ", response.get_data(as_text=True))
         conn = dlms.get_db()
         try:
             persisted = conn.execute("SELECT left_text, right_text FROM matching_pairs WHERE question_id = ? ORDER BY pair_order", (question_id,)).fetchall()

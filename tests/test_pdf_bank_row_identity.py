@@ -212,3 +212,22 @@ def test_terminal_key_like_text_is_not_detached_before_regular_content():
     ]
     stream = [{"text": line, "page": 1} for line in lines]
     assert _pdf_split_terminal_answer_key(stream) == (stream, {}, [])
+
+
+def test_pdf_malformed_review_does_not_publish_or_replace_original_draft():
+    client = dlms.app.test_client()
+    uploaded = _post(client, "/pdf-import/analyze", {
+        "pdf_file": (repeated_question_pdf(), "synthetic-malformed-review.pdf"),
+        "pdf_content_type": "auto", "rights_ok": "1",
+    })
+    review = uploaded.location
+    draft_id = review.rsplit("/", 1)[-1]
+    before = dlms._load_pdf_import_draft(draft_id)
+    for raw in ("[", "[" * 2000 + "]" * 2000,
+                '[{"index":0,"index":1}]', '[{"index":NaN}]'):
+        response = _post(client, f"/pdf-import/save/{draft_id}", {
+            "quiz_title": "Invalid synthetic review", "review_payload": raw,
+        })
+        assert response.location == review
+        assert dlms._load_pdf_import_draft(draft_id) == before, repr(raw[:80])
+        assert "Could not read the submitted question review" in client.get(review).get_data(as_text=True)

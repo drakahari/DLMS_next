@@ -116,7 +116,7 @@ def serve_quiz(dependencies, filename):
     response.cache_control.no_store = True
     return response
 
-def edit_quiz(dependencies, quiz_id):
+def edit_quiz(dependencies, quiz_id, submitted=None):
     APP_VERSION = dependencies.app_version()
     get_db = dependencies.get_db
     load_registry = dependencies.load_registry
@@ -205,7 +205,8 @@ def edit_quiz(dependencies, quiz_id):
         play_url = url_for("quiz.serve_quiz", filename=quiz_file)
     return render_template("quiz/edit.html", quiz=quiz, questions=question_list,
                            exam_minutes=exam_minutes, app_version=APP_VERSION,
-                           readiness=readiness, play_url=play_url)
+                           readiness=readiness, play_url=play_url if submitted is None else None,
+                           submitted=submitted)
 
 def rebuild_all_quiz_html(dependencies):
     confirmation = request.get_json(silent=True) or {}
@@ -480,7 +481,8 @@ def save_edited_quiz(dependencies, quiz_id):
         conn.rollback()
         conn.close()
         flash("; ".join(validation_errors), "error")
-        return redirect(url_for("quiz.edit_quiz", quiz_id=quiz_id))
+        # Keep the unsaved text in this response; the rolled-back quiz stays unchanged.
+        return edit_quiz(dependencies, quiz_id, submitted=request.form), 400
     for warning in validation_warnings:
         flash(warning, "warning")
 
@@ -495,7 +497,7 @@ def save_edited_quiz(dependencies, quiz_id):
     finally:
         conn.close()
 
-    return redirect(f"/edit_quiz/{quiz_id}")
+    return redirect(url_for("quiz.edit_quiz", quiz_id=quiz_id))
 
 def delete_question_from_quiz(dependencies, quiz_id, question_id):
     conn = dependencies.get_db()

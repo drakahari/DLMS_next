@@ -170,7 +170,8 @@ class QuizMutationAtomicityTests(unittest.TestCase):
             data=self._edit_form(valid=False),
             headers=csrf_headers(self.client),
         )
-        self.assertEqual(302, response.status_code)
+        self.assertEqual(400, response.status_code)
+        self.assertIn("Changed question", response.get_data(as_text=True))
         self.assertEqual(before, self._snapshot())
         self._assert_no_mutation_staging()
 
@@ -411,6 +412,25 @@ class QuizMutationAtomicityTests(unittest.TestCase):
         self.assertEqual("Changed question", payload[0]["question"])
         self.assertIn(b"Changed quiz", snapshot["html"])
         self._assert_no_mutation_staging()
+
+    def test_logo_change_with_blank_title_preserves_title(self):
+        from io import BytesIO
+        from PIL import Image
+        content = BytesIO()
+        Image.new("RGB", (20, 20), "navy").save(content, format="PNG")
+        content.seek(0)
+        before = self._snapshot()["db"]["quiz"]
+        form = self._edit_form()
+        form["quiz_title"] = ""
+        form["quiz_logo"] = (content, "synthetic-logo.png")
+        response = self.client.post(f"/edit_quiz/{self.quiz_id}", data=form,
+                                    headers=csrf_headers(self.client))
+        self.assertEqual(302, response.status_code)
+        snapshot = self._snapshot()
+        self.assertEqual(before, snapshot["db"]["quiz"])
+        logo = json.loads(snapshot["registry"])[0]["logo"]
+        self.assertTrue((Path(dlms.LOGO_FOLDER) / logo).is_file())
+        self.assertIn(logo.encode(), snapshot["html"])
 
     def test_rebuild_all_regenerates_choice_matching_and_generated_quiz_pages_only(self):
         matching_id, matching_html = dlms._publish_quiz(

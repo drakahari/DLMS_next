@@ -14,7 +14,8 @@ from dlms.services import storage_health as storage, backups, restore
 
 def test_report_sizes_missing_directories_and_no_mutation(tmp_path):
     files = {"results.db": b"db", "results.db-wal": b"wal", "backups/one.zip": b"archive",
-             "content_packs/demo/image.png": b"image", "quizzes/one.html": b"quiz"}
+             "content_packs/demo/image.png": b"image", "quizzes/one.html": b"quiz",
+             ".quiz_publications/mutation_test/record": b"recovery"}
     for name, value in files.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -25,6 +26,7 @@ def test_report_sizes_missing_directories_and_no_mutation(tmp_path):
     assert groups["Database size"] == 2
     assert groups["Database journals"] == 3
     assert groups["Backups"] == 7
+    assert groups["Recovery files"] == 8
     assert groups["Content / Study Packs"] == 5
     assert not report["partial"]
     assert {p.relative_to(tmp_path).as_posix(): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == files

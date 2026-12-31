@@ -802,8 +802,9 @@ def publish_quiz_edit_request(
     updates = {"exam_minutes": exam_minutes}
     if title:
         updates["title"] = title
-        if logo_filename:
-            updates["logo"] = logo_filename
+    # Logo replacement is independent of whether the title was changed.
+    if logo_filename:
+        updates["logo"] = logo_filename
     try:
         finish_mutation(
             conn,

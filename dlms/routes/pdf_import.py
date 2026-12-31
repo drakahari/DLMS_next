@@ -2031,7 +2031,7 @@ def _pdf_glossary_editor_rows(originals):
             "boundary_confirmed": False,
         } for original in originals], True
     try:
-        submitted = json.loads(raw_payload)
+        submitted = _parse_pdf_review_json(raw_payload)
     except (ValueError, RecursionError):
         submitted = None
 
@@ -2230,16 +2230,35 @@ def _pdf_question_review_edits(original, submitted):
 
 
 # The reviewed choice rows may be reordered or removed. Reassign labels and carry answer keys and feedback along with the surviving rows.
+def _parse_pdf_review_json(raw_payload):
+    # PDF banks can exceed the External AI review size limit; preserve their
+    # existing request budget while sharing the unambiguous JSON key policy.
+    from dlms.services.question_review import _review_unique_object, _review_reject_constant
+    payload = json.loads(raw_payload, object_pairs_hook=_review_unique_object,
+                         parse_constant=_review_reject_constant)
+    # Use the existing review nesting limit without limiting the bank row count.
+    stack = [(payload, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > 14:
+            raise ValueError("Review data is nested too deeply.")
+        if isinstance(value, dict):
+            stack.extend((item, depth + 1) for item in value.values())
+        elif isinstance(value, list):
+            stack.extend((item, depth + 1) for item in value)
+    return payload
+
+
 def _save_pdf_question_draft(dependencies, draft, draft_id, source_draft):
     title = request.form.get("quiz_title", "")
     bank_title = title.strip()
     exam_minutes = dependencies.normalize_exam_minutes(request.form.get("exam_minutes"))
     raw_payload = (request.form.get("review_payload") or "").strip()
     try:
-        submitted_items = json.loads(raw_payload) if raw_payload else None
+        submitted_items = _parse_pdf_review_json(raw_payload) if raw_payload else None
         if raw_payload and not isinstance(submitted_items, list):
             raise ValueError
-    except ValueError:
+    except (ValueError, RecursionError):
         flash("Could not read the submitted question review. Please check the draft.", "error")
         return _pdf_review_redirect(draft_id)
 

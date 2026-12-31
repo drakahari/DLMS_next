@@ -593,13 +593,14 @@ class ExternalAIReviewRouteTests(unittest.TestCase):
         draft_id, review, _raw = self._stage(_question())
         submitted = _submitted_questions(review, confirmed=False)
         submitted[0]["explanation"] = "Edited but not confirmed."
-        response = self._post(draft_id, review, submitted=submitted)
+        response = self._post(draft_id, review, submitted=submitted, exam_minutes="73")
         self.assertEqual(302, response.status_code)
         stored = dlms._load_external_ai_draft(draft_id)
         self.assertEqual(
             "Edited but not confirmed.",
             stored["review_draft"]["questions"][0]["explanation"],
         )
+        self.assertEqual(73, stored["review_draft"]["exam_minutes"])
         self.assertEqual("needs_repair", stored["review_draft"]["validation_state"])
         connection = dlms.get_db()
         try:

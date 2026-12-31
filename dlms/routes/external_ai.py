@@ -293,6 +293,9 @@ def external_ai_publish(dependencies, draft_id):
         flash(str(exc), "error")
         return redirect(url_for("external_ai.external_ai_review", draft_id=draft_id))
 
+    # Keep the entered timer with the repaired draft before any retry redirect.
+    exam_minutes = dependencies.normalize_exam_minutes(request.form.get("exam_minutes"))
+    result["review_draft"]["exam_minutes"] = exam_minutes
     try:
         dependencies.update_review_draft(draft_id, result["review_draft"])
     except Exception as exc:
@@ -311,9 +314,6 @@ def external_ai_publish(dependencies, draft_id):
         )
         return redirect(url_for("external_ai.external_ai_review", draft_id=draft_id))
 
-    exam_minutes = dependencies.normalize_exam_minutes(
-        request.form.get("exam_minutes")
-    )
     try:
         origin = str(review_draft.get("origin") or "external_ai")
         quiz_id, _html_name = dependencies.publish_quiz(
