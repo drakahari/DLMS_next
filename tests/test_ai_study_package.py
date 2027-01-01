@@ -204,6 +204,7 @@ class AIStudyPackageTests(TestCase):
         self.assertIn("Explicitly flag contradictions and unsupported assumptions", text)
         self.assertIn("do not silently change a recorded key or grade", text)
         self.assertIn("at least one fresh scenario", text)
+        self.assertIn("accuracy for the exported missed-question versions only, not the whole subject or certification", text)
         self.assertIn("answer and rationale separately", text)
 
     def test_mixed_quiz_provenance_only_selected_subject(self):

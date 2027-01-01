@@ -5,7 +5,7 @@
 <title>AI Study Package — DLMS</title>
 <link rel="stylesheet" href="/static/style.css"><link rel="icon" href="/static/favicon.ico">
 </head>
-<body class="dashboard-home learning-scope-page">
+<body class="dashboard-home learning-scope-page ai-study-package-page">
 <div class="dashboard-shell">
   <aside class="dashboard-sidebar" id="dashboardSidebar">
     <div class="dashboard-brand"><div class="dashboard-brand-title">DLMS</div><div class="dashboard-brand-subtitle">Training Center</div></div>
@@ -21,15 +21,24 @@
       <div><div class="build-eyebrow">LEARNING INTELLIGENCE</div><h1>AI Study Package</h1><p>Prepare a local document of your recorded missed questions and verified subsequent responses for a tutor of your choice.</p></div>
     </header>
     <nav class="learning-scope-return" aria-label="Return"><a class="build-secondary-link page-return-link" href="/learning-intelligence">← Learning Intelligence</a></nav>
-    <section class="dashboard-panel" aria-labelledby="packageScope">
+    <section class="dashboard-panel ai-study-package-panel" aria-labelledby="packageScope">
       <h2 id="packageScope">Choose one subject</h2>
       <p>Choose a folder you created in Quiz Library. Its current original quizzes are included even if the folder or quiz is hidden. Generated and mixed practice evidence is included only when its original source and version can be verified. No other folder is exported.</p>
-      {% if error %}<p role="alert" class="plan-notice">{{ error }}</p>{% endif %}
+      <div class="ai-study-package-guidance" aria-labelledby="packageInstructions">
+        <h3 id="packageInstructions">How to use your package</h3>
+        <ol>
+          <li>Select your subject folder, optionally enter your exam date and study time, then preview the package.</li>
+          <li>Download the Markdown (.md) file and review its contents before sharing.</li>
+          <li>Start a new chat with an AI tutor of your choice, attach the file and ask it to follow the instructions included in the document. No separate study prompt is needed.</li>
+        </ol>
+        <p>DLMS never opens an AI provider or sends the file automatically. Only share it with a provider you trust.</p>
+      </div>
+      {% if error %}<p role="alert" class="ai-study-package-error">{{ error }}</p>{% endif %}
       {% if folders %}
       <form method="post" action="/ai-study-package" id="aiStudyPackageForm">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="preview">
-        <div class="plan-grid">
+        <div class="ai-study-package-fields">
           <label>Subject folder <select name="folder" required><option value="">Choose a subject folder</option>{% for folder in folders %}<option value="{{ folder.key }}" {% if folder.key == selected %}selected{% endif %}>{{ folder.name }} · {{ folder.members|length }} original quiz{{ '' if folder.members|length == 1 else 'zes' }}{% if folder.hidden %} · Hidden{% endif %}</option>{% endfor %}</select></label>
           <label>Exam date (optional) <input type="date" name="exam_date" value="{{ exam_date }}"></label>
           <label>Study minutes per day (optional) <input type="number" min="1" max="1440" name="minutes" value="{{ minutes }}"></label>
@@ -40,7 +49,7 @@
       {% else %}<p>No user-created subject folders are available. <a href="/library">Create and organize a subject folder in Quiz Library</a>.</p>{% endif %}
     </section>
     {% if report %}
-    <section class="dashboard-panel" id="aiStudyPackagePreview" aria-labelledby="packagePreview">
+    <section class="dashboard-panel ai-study-package-panel" id="aiStudyPackagePreview" aria-labelledby="packagePreview">
       <h2 id="packagePreview">Preview: {{ report.scope.folder }}</h2>
       <p><strong>{{ report.counts.original_quizzes }}</strong> original quizzes in this folder · <strong>{{ report.counts.verified_question_versions }}</strong> verified missed question versions · <strong>{{ report.counts.complete_verified_misses }}</strong> complete verified incorrect responses. Original question content is available for {{ report.counts.versions_with_question_content }} of those versions.</p>
       <p>{{ report.counts.verified_correct_responses_for_missed_versions }} verified correct responses on those same missed versions; {{ report.counts.dated_correct_after_miss_count }} are recorded after an earlier miss with reliable date order. This is evidence of subsequent answers, not mastery.</p>
@@ -57,7 +66,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="download">
         <input type="hidden" name="folder" value="{{ selected }}"><input type="hidden" name="exam_date" value="{{ exam_date }}"><input type="hidden" name="minutes" value="{{ minutes }}"><input type="hidden" name="fingerprint" value="{{ fingerprint }}">
         <button class="build-primary-button" type="submit">Download AI Study Package (.md)</button>
-        <p>One Markdown file ({{ (download_size / 1024)|round(1) }} KiB). Review the downloaded document before manually uploading it to an AI provider you trust. DLMS does not open the provider or send the file. Your stored results and quizzes are unchanged. In Desktop, check the download result in the status area for where the file was saved.</p>
+        <p>One Markdown file ({{ (download_size / 1024)|round(1) }} KiB). Review before manually uploading it. Your stored results and quizzes are unchanged. In Desktop, check the download result in the status area for where the file was saved.</p>
       </form>
       {% endif %}
       <details><summary>What the record can and cannot prove</summary><ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul></details>
