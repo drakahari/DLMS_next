@@ -39,7 +39,10 @@ class SessionMissTests(TestCase):
         self.assertEqual(self.save(self.payload(1, correct=False)).status_code, 200)
         self.assertEqual(self.save(self.payload(2, correct=False)).status_code, 200)
         self.assertEqual(self.save(self.payload(3)).status_code, 200)
-        self.assertTrue(self.finish(3).json["missed_practice_available"])
+        finished = self.finish(3)
+        self.assertTrue(finished.json["missed_practice_available"])
+        self.assertEqual(finished.json["recorded_incorrect_responses"], 2)
+        self.assertEqual(self.finish(3).json["recorded_incorrect_responses"], 2)
         with closing(dlms.get_db()) as db:
             before = {table: db.execute(f"SELECT * FROM {table}").fetchall() for table in
                       ("study_sessions", "study_responses", "learning_events", "study_mistake_passes", "study_mistake_members")}
@@ -58,6 +61,25 @@ class SessionMissTests(TestCase):
         self.assertEqual(self.practice({**self.credentials(), "owner": "other-tab"}).status_code, 409)
         restore.delete_study_history_core(dlms.DB_PATH)
         self.assertEqual(self.practice().status_code, 409)
+
+    def test_first_try_correct_completion_reports_zero_without_generating_practice(self):
+        self.assertEqual(self.save(self.payload(1)).status_code, 200)
+        action = {**self.payload(2), "kind": "ai_open", "selected": None, "wasCorrect": None}
+        self.assertEqual(self.save(action).status_code, 200)
+        finished = self.finish(2)
+        self.assertEqual(finished.status_code, 200, finished.json)
+        self.assertTrue(finished.json["session"]["completed_at"])
+        self.assertEqual(finished.json["recorded_incorrect_responses"], 0)
+        self.assertTrue(finished.json["missed_practice_available"])
+        # The existing Local capability gate is unchanged, even when its
+        # completion response carries the same authoritative factual count.
+        with mock.patch.object(session_misses.study, "inline_question_edit_allowed", return_value=False):
+            local = self.finish(2)
+            self.assertEqual(local.status_code, 200, local.json)
+            self.assertFalse(local.json["missed_practice_available"])
+            self.assertEqual(local.json["recorded_incorrect_responses"], 0)
+        with closing(dlms.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0], 0)
 
     def _correct_missed_card(self, sequence, *, position=0, key=("C",), question="Corrected training question?", explanation="Verified correction"):
         credentials={**self.payload(sequence),"position":position,"carrierFingerprint":self.claim_data["fingerprint"]}
@@ -221,8 +243,13 @@ class SessionMissTests(TestCase):
             data = {**self.payload(seq, selected=selected, correct=correctness),
                     "sessionId": "multi-review", "eventId": f"multi-{seq}"}
             self.assertEqual(self.save(data).status_code, 200)
-        self.assertEqual(self.client.post("/api/study/finish", json={**data, "sequence": 2},
-                                          headers=self.headers).status_code, 200)
+            if seq == 1:
+                incomplete = self.client.post("/api/study/finish", json=data, headers=self.headers)
+                self.assertGreaterEqual(incomplete.status_code, 400)
+                self.assertNotIn("recorded_incorrect_responses", incomplete.json)
+        finished = self.client.post("/api/study/finish", json={**data, "sequence": 2}, headers=self.headers)
+        self.assertEqual(finished.status_code, 200, finished.json)
+        self.assertEqual(finished.json["recorded_incorrect_responses"], 0)
         self.assertEqual(self.practice().json["recorded"], 0)
 
     def test_generated_practice_maps_back_to_exact_original(self):

@@ -605,9 +605,17 @@ async function practiceCompletedStudyMisses() {
         const result = await studyRequest("/api/study/practice-misses", credentials);
         if (credentials !== missedPracticeCredentials || learningSessionId !== credentials.sessionId) return;
         if (!result.url) {
-            studyCompletionMessage = result.recorded
-                ? "No verified missed questions are available. " + result.skipped + " skipped (grading content changed, source unavailable/unverifiable, or unsupported)."
-                : "No complete incorrect answers were saved in this review. Nothing was created.";
+            // A missing/invalid count is not evidence that every answer was
+            // correct. A recorded miss can also have no verifiable live source.
+            if (Number.isSafeInteger(result.recorded) && result.recorded > 0) {
+                studyCompletionMessage = Number.isSafeInteger(result.skipped) && result.skipped >= 0
+                    ? "No verified missed questions are available. " + result.skipped + " skipped (grading content changed, source unavailable/unverifiable, or unsupported)."
+                    : "No verified missed questions are available. The skipped count could not be confirmed.";
+            } else if (result.recorded === 0) {
+                studyCompletionMessage = "No recorded missed-question sources were found. Nothing was created.";
+            } else {
+                studyCompletionMessage = "Missed-question count could not be confirmed. Retry to check this saved review.";
+            }
             return;
         }
         const target = new URL(result.url, location.origin);
@@ -2547,11 +2555,27 @@ async function finishGeneratedPracticeReview() {
             studyCompletionMessage = "Review saved, but this browser could not clear its resume point. Select Finish Review to retry.";
             return false;
         }
+        missedPracticeCredentials = null;
+        const navigationMessage = "You can return to Dashboard or Quiz Library.";
+        studyCompletionMessage = "Review completed. " + navigationMessage;
         if (completion.missed_practice_available === true) {
-            const {answerEncoding, ...credentials} = studyCredentials();
-            missedPracticeCredentials = credentials;
+            // Capability is not a miss count. Only the saved Finish response
+            // can prove zero; client answers may conceal earlier incorrect tries.
+            const recorded = completion.recorded_incorrect_responses;
+            const confirmed = completion.session?.id === sessionId
+                && typeof completion.session.completed_at === "string"
+                && completion.session.completed_at.length > 0
+                && Number.isSafeInteger(recorded) && recorded >= 0;
+            if (confirmed && recorded === 0) {
+                studyCompletionMessage = "Review completed. No missed questions to practice. " + navigationMessage;
+            } else {
+                const {answerEncoding, ...credentials} = studyCredentials();
+                missedPracticeCredentials = credentials;
+                // Older servers can still verify misses when the learner asks.
+                if (!confirmed) studyCompletionMessage = "Review completed. Missed-question count could not be confirmed. "
+                    + "You can check for practice below or return to Dashboard or Quiz Library.";
+            }
         }
-        studyCompletionMessage = "Review completed. You can return to Dashboard or Quiz Library.";
         return true;
     } catch (error) {
         studyCompletionFailed = true;

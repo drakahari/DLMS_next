@@ -44,7 +44,7 @@ class BlueprintClosureTests(unittest.TestCase):
         "history": 14,
         "it": 3,
         "law": 16,
-        "learning": 23,
+        "learning": 24,
         # 3.3.11 added the legacy question identity preview and apply routes.
         "maintenance": 22,
         "medical": 6,
@@ -90,7 +90,7 @@ class BlueprintClosureTests(unittest.TestCase):
         "dlms.routes.history.HistoryRouteDependencies": 10,
         "dlms.routes.it.ITStudyDependencies": 5,
         "dlms.routes.law.LawRouteDependencies": 31,
-        "dlms.routes.learning.LearningRouteDependencies": 24,
+        "dlms.routes.learning.LearningRouteDependencies": 25,
         "dlms.routes.maintenance.MaintenanceRouteDependencies": 28,
         "dlms.routes.medical.MedicalRouteDependencies": 9,
         "dlms.routes.pdf_import.PDFImportRouteDependencies": 56,
@@ -103,7 +103,7 @@ class BlueprintClosureTests(unittest.TestCase):
         "dlms.routes.study.StudyRouteDependencies": 6,
     }
     EXPECTED_ROUTE_SIGNATURE_SHA256 = (
-        "aa434067aaac0edc634a890a43542be45aa06c7e9d16c6643783301b7df6bb22"
+        "e8f3e59b2472b33950618925d3781af5b0cf7270b51d7763e8733347e20bf3b5"
     )
     EXPECTED_CANONICAL_ALIASES = {
         "certifications.certification_form": ("/certifications/new", {}),
@@ -160,13 +160,13 @@ class BlueprintClosureTests(unittest.TestCase):
         rows.sort(key=lambda row: (row["rule"], row["endpoint"], row["methods"]))
         return json.dumps(rows, sort_keys=True, separators=(",", ":"))
 
-    def test_entire_explicit_url_map_matches_the_279_rule_closure_signature(self):
+    def test_entire_explicit_url_map_matches_the_280_rule_closure_signature(self):
         rules = self._explicit_rules()
-        self.assertEqual(279, len(rules))
+        self.assertEqual(280, len(rules))
 
         blueprint_rules = [rule for rule in rules if "." in rule.endpoint]
         app_rules = [rule for rule in rules if "." not in rule.endpoint]
-        self.assertEqual(278, len(blueprint_rules))
+        self.assertEqual(279, len(blueprint_rules))
         self.assertEqual([("/api/shutdown", "shutdown_app")], [
             (rule.rule, rule.endpoint) for rule in app_rules
         ])

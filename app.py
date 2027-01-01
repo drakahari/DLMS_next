@@ -5837,6 +5837,9 @@ def _daily_review_plan(cur, now=None):
             except ValueError as exc:
                 plan["exam_plan_error"] = str(exc)
     plan["regular_study"] = _study_service.regular_continuity(cur, registry, data_folder=DATA_FOLDER, quiz_folder=QUIZ_FOLDER, artifact_names=_quiz_artifact_names)
+    plan["server_saved_study"] = _study_service.server_saved_continuations(
+        cur, registry, plan["regular_study"], hidden_folders=get_hidden_quiz_folders(),
+        data_folder=DATA_FOLDER, quiz_folder=QUIZ_FOLDER, artifact_names=_quiz_artifact_names)
     return plan
 
 
@@ -6828,6 +6831,33 @@ app.register_blueprint(create_exam_plan_blueprint(ExamPlanDependencies(
 )))
 
 
+def _ai_study_package_snapshot(folder_key):
+    """Keep registry and database evidence consistent without writing either."""
+    from dlms.services import ai_study_package as package
+
+    with registry_lock:
+        cfg = load_portal_config()
+        registry = load_registry()
+        folders = get_quiz_folders()
+        conn = get_db()
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("BEGIN")
+            cur = conn.cursor()
+            choices = package.folder_choices(cur, registry, folders, get_hidden_quiz_folders(folders))
+            chosen = next((item for item in choices if item["key"] == folder_key), None)
+            report = None
+            if chosen is not None:
+                report = package.Evidence(cur, chosen, {
+                    "registry": registry, "data_folder": DATA_FOLDER, "quiz_folder": QUIZ_FOLDER,
+                    "artifact_names": _quiz_artifact_names,
+                }).report()
+            prompt = cfg.get("ai_study_package_prompt_template", package.DEFAULT_PROMPT)
+            return choices, report, prompt
+        finally:
+            conn.close()
+
+
 app.register_blueprint(create_learning_blueprint(LearningRouteDependencies(
     static_folder=lambda: app.static_folder,
     static_root=lambda: STATIC_ROOT,
@@ -6886,6 +6916,7 @@ app.register_blueprint(create_learning_blueprint(LearningRouteDependencies(
     question_diagnostics_payload=lambda cur: _question_diagnostics_payload(cur),
     learning_profile_payload=lambda cur: _learning_profile_payload(cur),
     learning_intelligence_payload=lambda cur: _learning_intelligence_payload(cur),
+    ai_study_package_snapshot=_ai_study_package_snapshot,
 )))
 
 

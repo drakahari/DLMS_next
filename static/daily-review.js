@@ -122,8 +122,10 @@
     const unfinished = (plan.items || []).filter(item => item.kind === "unfinished");
     const saved = plan.regular_study;
     const matched = unfinished.find(item => matchingContinuation(saved, item));
-    panel.hidden = !saved && !unfinished.length;
-    const continuing = unfinished.length || (saved && !saved.completed_at && saved.unchanged);
+    const serverSaved = plan.server_saved_study || [];
+    const matchedItems = new Set(matched ? [matched] : []);
+    panel.hidden = !saved && !unfinished.length && !serverSaved.length;
+    const continuing = unfinished.length || serverSaved.length || (saved && !saved.completed_at && saved.unchanged);
     document.getElementById("continueStudyHeading").textContent = continuing ? "Continue studying" : "Last regular quiz";
     regular.hidden = !saved;
     regular.replaceChildren();
@@ -136,7 +138,16 @@
         ? `<a class="daily-review-action${saved.completed_at || !saved.unchanged ? ' daily-review-secondary' : ''}" href="${escapeHtml(saved.url)}">${action}</a>` : "Quiz unavailable";
       regular.innerHTML = `<article data-quiz-id="${escapeHtml(saved.quiz_id)}" class="daily-review-item${matched ? ' daily-review-unfinished' : ''}" ${matched?.needsSave ? 'data-needs-save' : ''} ${!saved.completed_at && saved.unchanged ? 'data-unfinished-study' : ''}><div class="daily-review-copy">${continuing ? '<span>Last regular quiz</span>' : ''}<h3>${escapeHtml(saved.title)}</h3><p>${escapeHtml(state)} · ${saved.reviewed} / ${saved.total} reviewed</p>${integrity ? '<p class="dashboard-save-warning">Earlier saves or complete answers are missing. Check Study History; saved records have not been repaired.</p>' : ''}${matched?.needsSave ? `<p class="dashboard-save-warning">${escapeHtml(matched.reason)} This browser.</p>` : ''}</div><div class="daily-review-item-action">${controls}${!matched ? `<details class="dashboard-study-detail"><summary>Study details</summary>${savedTime}${saved.completed_at ? `<p>Review finished: ${escapeHtml(window.DLMSLocalTime.format(saved.completed_at))}</p>` : ''}</details>` : ''}</div></article>`;
     }
-    document.getElementById("continuationList").innerHTML = unfinished.filter(item => item !== matched).map(item => `<article data-quiz-id="${escapeHtml(item.recovery.quizId)}" class="daily-review-item daily-review-unfinished" ${item.needsSave ? 'data-needs-save' : ''}><div class="daily-review-copy"><span>This browser · ${escapeHtml(item.recovery.mode)}</span><h3>${escapeHtml(item.quizTitle)}</h3><p class="dashboard-resume-checkpoint">${escapeHtml(item.checkpointLabel)}</p>${item.needsSave ? `<p class="dashboard-save-warning">${escapeHtml(item.reason)}</p>` : ''}</div><div class="daily-review-item-action">${recoveryControls(item)}</div></article>`).join('');
+    const serverSection = document.getElementById("serverSavedStudy");
+    serverSection.hidden = !serverSaved.length;
+    document.getElementById("serverSavedStudyList").innerHTML = serverSaved.map(review => {
+      const local = unfinished.find(item => !matchedItems.has(item) && matchingContinuation(review, item));
+      if (local) matchedItems.add(local);
+      const savedTime = `<p>Last response saved: ${escapeHtml(window.DLMSLocalTime.format(review.saved_at))}</p>`;
+      const controls = local ? recoveryControls(local, savedTime) : actionMarkup({url: review.url, label: "Resume Study review"});
+      return `<article data-quiz-id="${escapeHtml(review.quiz_id)}" class="daily-review-item${local ? ' daily-review-unfinished' : ''}" data-unfinished-study ${local?.needsSave ? 'data-needs-save' : ''}><div class="daily-review-copy"><h3>${escapeHtml(review.title)}</h3><p>${review.reviewed} / ${review.total} reviewed</p>${local?.needsSave ? `<p class="dashboard-save-warning">${escapeHtml(local.reason)} This browser.</p>` : ''}</div><div class="daily-review-item-action">${controls}</div></article>`;
+    }).join('');
+    document.getElementById("continuationList").innerHTML = unfinished.filter(item => !matchedItems.has(item)).map(item => `<article data-quiz-id="${escapeHtml(item.recovery.quizId)}" class="daily-review-item daily-review-unfinished" ${item.needsSave ? 'data-needs-save' : ''}><div class="daily-review-copy"><span>This browser · ${escapeHtml(item.recovery.mode)}</span><h3>${escapeHtml(item.quizTitle)}</h3><p class="dashboard-resume-checkpoint">${escapeHtml(item.checkpointLabel)}</p>${item.needsSave ? `<p class="dashboard-save-warning">${escapeHtml(item.reason)}</p>` : ''}</div><div class="daily-review-item-action">${recoveryControls(item)}</div></article>`).join('');
     panel.querySelectorAll('[data-clear-recovery]').forEach(button => {
       button.addEventListener('click', () => clearUnfinishedItem(unfinished.find(item => item.id === button.dataset.clearRecovery)));
     });
@@ -263,7 +274,7 @@
     if (serverPlan) renderDailyReview(mergeBrowserSessions(serverPlan));
     const refreshed = await loadDailyReview({keepCurrent: true});
     announce(result.status === "removed"
-      ? `Browser resume point cleared for “${item.quizTitle}” (${item.recovery.mode}). Saved DLMS history is kept.${serverPlan?.regular_study && String(serverPlan.regular_study.quiz_id) === String(item.recovery.quizId) ? " Saved Study progress remains available under Continue studying." : ""}${refreshed ? "" : " Recommendations could not be refreshed; refresh the page when DLMS is available."}`
+      ? `Browser resume point cleared for “${item.quizTitle}” (${item.recovery.mode}). Saved DLMS history is kept.${[serverPlan?.regular_study, ...(serverPlan?.server_saved_study || [])].some(saved => matchingContinuation(saved, item)) ? " Saved Study progress remains available under Continue studying." : ""}${refreshed ? "" : " Recommendations could not be refreshed; refresh the page when DLMS is available."}`
       : `The unfinished session changed while confirmation was open. Nothing was cleared. Review the updated recommendations before trying again.${refreshed ? "" : " Server recommendations could not be refreshed; refresh the page when DLMS is available."}`);
     const focusTarget = document.querySelector("#continueStudyPanel:not([hidden]) a, #continueStudyPanel:not([hidden]) button")
       || document.getElementById("dailyReviewHeading");

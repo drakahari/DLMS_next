@@ -3,9 +3,11 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
+import hashlib
+from io import BytesIO
 from typing import Any
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, send_from_directory
+from flask import Blueprint, flash, jsonify, redirect, render_template, request, send_file, send_from_directory
 
 from dlms.services.attempts import ExamSourceChanged, ExamWorkspaceChanged
 from dlms.services.study_sessions import StudyConflict
@@ -48,6 +50,7 @@ class LearningRouteDependencies:
     question_diagnostics_payload: Dependency
     learning_profile_payload: Dependency
     learning_intelligence_payload: Dependency
+    ai_study_package_snapshot: Dependency
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -601,6 +604,51 @@ def learning_intelligence_page(dependencies):
     )
 
 
+def ai_study_package(dependencies):
+    """Explicit local preview, then a fresh read-only download of that snapshot."""
+    from dlms.services import ai_study_package as package
+
+    key = request.form.get("folder", "") if request.method == "POST" else ""
+    exam_date = request.form.get("exam_date", "")
+    minutes = request.form.get("minutes", "")
+    report, fingerprint, download_size, error, status = None, None, None, None, 200
+    folders, prompt = [], None
+    if request.method == "POST":
+        action = request.form.get("action")
+        try:
+            if action not in {"preview", "download"}:
+                raise ValueError("Choose Preview package or Download package.")
+            context = package.options(exam_date, minutes)
+            if not key or len(key) > 240:
+                raise ValueError("Choose a current subject folder from the list.")
+            folders, snapshot, prompt = dependencies.ai_study_package_snapshot(key)
+            if snapshot is None:
+                raise ValueError("Choose a current subject folder from the list.")
+            report = snapshot
+            data = package.document(report, prompt, context)
+            fingerprint = hashlib.sha256(data).hexdigest()
+            download_size = len(data)
+            if action == "download":
+                if request.form.get("fingerprint") != fingerprint:
+                    error, status = "The evidence, folder or prompt changed. Review the refreshed preview and download again.", 409
+                else:
+                    response = send_file(BytesIO(data), mimetype="text/markdown", as_attachment=True,
+                                         download_name="DLMS-AI-Study-Package.md", max_age=0)
+                    response.headers["Cache-Control"] = "no-store"
+                    return response
+        except ValueError as exc:
+            error, status = str(exc), 400
+    if not folders:
+        folders, _, _ = dependencies.ai_study_package_snapshot("")
+    response = render_template("learning/ai-study-package.html", folders=folders, selected=key,
+                               report=report, fingerprint=fingerprint, download_size=download_size,
+                               exam_date=exam_date, minutes=minutes, error=error)
+    from flask import make_response
+    response = make_response(response, status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def learning_intelligence_topics_api(dependencies):
     conn = dependencies.get_db()
     cur = conn.cursor()
@@ -740,6 +788,7 @@ def create_learning_blueprint(dependencies):
             learning_intelligence_page,
             ["GET"],
         ),
+        ("/ai-study-package", "ai_study_package", ai_study_package, ["GET", "POST"]),
         (
             "/api/learning-intelligence/topics",
             "learning_intelligence_topics_api",

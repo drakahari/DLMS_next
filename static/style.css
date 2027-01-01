@@ -15177,14 +15177,26 @@ body:not([class]) > .container > .hero-title {
     max-width: 100%;
 }
 
-.library-page .library-hero + .library-summary-grid,
-.library-page .library-summary-grid + .library-toolbar {
+/* Match the new source/keyboard order without changing panel spacing. */
+.library-page .library-hero + .library-toolbar,
+.library-page .library-toolbar + .library-summary-grid,
+.library-page .library-summary-grid + .library-smart-views {
     margin-top: var(--dlms-space-lg);
 }
 
-.library-page .library-summary-grid + .library-smart-views,
-.library-page .library-smart-views + .library-toolbar {
-    margin-top: var(--dlms-space-lg);
+.library-page .library-folder-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.library-page #libraryBulkFolderToggle:disabled {
+    cursor: not-allowed;
+    opacity: .7;
+    transform: none;
 }
 
 .library-page .library-smart-views {
@@ -16232,6 +16244,10 @@ h1, h2, h3 {
 #continueStudyPanel > h2 {font-size:1.1rem; margin:0 0 16px;}
 #continueStudyPanel .daily-review-item {display:block; border:0; border-radius:0; padding:0; margin:0; background:transparent; box-shadow:none;}
 #continuationList:not(:empty) {margin-top:16px;}
+#serverSavedStudy:not([hidden]) {border-top:1px solid var(--theme-border-soft); margin-top:16px; padding-top:16px;}
+#serverSavedStudyHeading {font-size:1rem; margin:0 0 12px;}
+#serverSavedStudyList .daily-review-item + .daily-review-item {border-top:1px solid var(--theme-border-soft); margin-top:16px; padding-top:16px;}
+#serverSavedStudy > p {font-size:1rem; line-height:1.5; margin:12px 0 0; overflow-wrap:anywhere;}
 #regularStudyContinuity:not([hidden]) + #continuationList:not(:empty), #continuationList .daily-review-item + .daily-review-item {border-top:1px solid var(--theme-border-soft); padding-top:16px;}
 #continueStudyPanel .daily-review-copy h3 {font-size:1rem; line-height:1.45; margin:4px 0; overflow-wrap:anywhere;}
 #continueStudyPanel .daily-review-copy p {font-size:1rem; line-height:1.5; margin:6px 0;}

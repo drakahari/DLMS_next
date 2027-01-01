@@ -624,3 +624,8 @@ Nothing you write updates DLMS or renews any credential; I must verify and recor
 
 {{portfolio_context}}
 """
+
+
+DEFAULT_AI_STUDY_PACKAGE_PROMPT = """Act as my certification study tutor. Analyze the supplied factual evidence and identify patterns in the topics and distractors I struggled with. Prioritize high-value areas for review, taking account of repeated misses and subsequent correct answers, distinguishing corrected or assisted responses from independent success where evidence permits. Do not assume an answer was independent, a correction is mastery, or an unobserved topic is weak or mastered.
+
+For the most important concepts, explain in plain language why the correct answer is right and why each distractor is less suitable (when choices and keys are available). Use practical examples and memory aids. Build a structured study guide and a realistic schedule; if I supply my exam date and study time, fit the plan to them. Clearly identify where facts are sparse, historical, partial or unavailable. Do not invent topics, answers, grades, exam objectives or predictions of passing. Ask me for clarification when you need it."""

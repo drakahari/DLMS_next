@@ -19695,6 +19695,94 @@ def test_practice_misses_after_completed_study(browser_stack):
         assert list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,))) == before
 
 
+def test_generated_missed_practice_with_all_correct_hides_empty_action(browser_stack):
+    b, root = browser_stack.browser, browser_stack.data_root
+    _, _, sid = _study_mistakes_browser_source(browser_stack)
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('location.pathname.startsWith("/quizzes/smart_review_") && quizRecoveryReady && !!durableStudySession')
+    generated_sid = b.evaluate('learningSessionId')
+    assert generated_sid != sid
+    with sqlite3.connect(root/'results.db') as db:
+        original = list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,)))
+    for position in range(2):
+        if position:
+            b.click('#nextBtn')
+        # Both generated source questions use A as the correct choice.
+        b.click('#choices .choice[data-index="0"]')
+        b.wait_for('studyLearningEventSaves.size===0')
+    b.click('#finishReviewBtn')
+    b.wait_for('generatedPracticeStatus.completed && document.querySelector(".study-learning-save-message")?.textContent.includes("Review completed")')
+    assert b.evaluate('document.querySelector(".study-learning-save-message").textContent.includes("No missed questions to practice")')
+    assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").hidden && missedPracticeCredentials===null')
+    assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").getClientRects().length===0')
+    assert b.evaluate('!document.querySelector("#finishReviewBtn").disabled')
+    with sqlite3.connect(root/'results.db') as db:
+        assert db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0] == 1
+        assert db.execute('SELECT completed_at FROM study_sessions WHERE id=?', (generated_sid,)).fetchone()[0]
+        assert list(db.execute('SELECT was_correct FROM study_responses WHERE session_id=? ORDER BY sequence', (generated_sid,))) == [(1,), (1,)]
+        assert list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,))) == original
+
+
+def test_finish_unknown_miss_count_is_not_a_positive_empty_state(browser_stack):
+    b = browser_stack.browser
+    _new_regular_study_quiz(browser_stack, 1)
+    b.click('.study-mode-btn')
+    b.wait_for('!!durableStudySession')
+    b.click('#choices .choice[data-index="0"]')
+    b.wait_for('studyLearningEventSaves.size===0')
+    # Lose the first Finish acknowledgement, then model older/malformed
+    # completion responses without changing any actual server-side facts.
+    b.evaluate("""window.originalFinishFetch=fetch;window.finishCountCase="drop";
+      window.fetch=async(u,o)=>{const r=await originalFinishFetch(u,o);
+        if(!String(u).includes('/api/study/finish')||!r.ok)return r;
+        if(finishCountCase==="drop")throw new Error("Lost Finish acknowledgement");
+        const result=await r.json();
+        if(finishCountCase==="missing")delete result.recorded_incorrect_responses;
+        else if(finishCountCase==="null")result.recorded_incorrect_responses=null;
+        else if(finishCountCase==="negative")result.recorded_incorrect_responses=-1;
+        else if(finishCountCase==="fraction")result.recorded_incorrect_responses=0.5;
+        else if(finishCountCase==="string")result.recorded_incorrect_responses="0";
+        return new Response(JSON.stringify(result),{status:r.status,headers:{"Content-Type":"application/json"}});
+      };true""")
+    b.click('#finishReviewBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message")?.textContent.includes("Finish Review was not confirmed")')
+    assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    for case in ("missing", "null", "negative", "fraction", "string", "valid"):
+        b.evaluate(f'window.finishCountCase={json.dumps(case)};true')
+        b.click('#finishReviewBtn')
+        b.wait_for('!studyCompletionInProgress && document.querySelector(".study-learning-save-message").textContent.includes("Review completed")')
+        if case == "valid":
+            assert b.evaluate('document.querySelector(".study-learning-save-message").textContent.includes("No missed questions to practice")')
+            assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").hidden')
+        else:
+            assert b.evaluate('document.querySelector(".study-learning-save-message").textContent.includes("Missed-question count could not be confirmed")')
+            assert b.evaluate('!document.querySelector("#practiceMissedQuestionsBtn").hidden')
+
+
+def test_completed_recorded_misses_with_changed_sources_are_not_zero_misses(browser_stack):
+    b, root = browser_stack.browser, browser_stack.data_root
+    qid, _, _ = _study_mistakes_browser_source(browser_stack)
+    # Change only the disposable sources *after* Finish was acknowledged.
+    with sqlite3.connect(root/'results.db') as db:
+        db.execute("UPDATE questions SET question_text=question_text || ' later change' WHERE quiz_id=?", (qid,))
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message").textContent.includes("2 skipped")')
+    assert b.evaluate('!document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    assert b.evaluate('!document.querySelector(".study-learning-save-message").textContent.includes("No missed questions to practice")')
+    # A missing count in a practice response must not masquerade as zero.
+    b.evaluate("""window.originalPracticeFetch=fetch;
+      window.fetch=async(u,o)=>{const r=await originalPracticeFetch(u,o);
+        if(!String(u).includes('/api/study/practice-misses')||!r.ok)return r;
+        const result=await r.json();delete result.recorded;
+        return new Response(JSON.stringify(result),{status:r.status,headers:{"Content-Type":"application/json"}});
+      };true""")
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message").textContent.includes("Missed-question count could not be confirmed")')
+    assert b.evaluate('!document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    with sqlite3.connect(root/'results.db') as db:
+        assert db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0] == 0
+
+
 def test_session_misses_keep_automatic_groups_across_smart_views(browser_stack):
     b,root=browser_stack.browser,browser_stack.data_root
     qid,source_html,sid=_study_mistakes_browser_source(browser_stack)
@@ -20949,3 +21037,173 @@ def test_review_mark_toggle_still_saves_and_unmarks_registered_question(browser_
     assert _database_value(database, "SELECT count(*) FROM review_marks WHERE marked=1") == 0
     assert _database_value(database, "SELECT count(*) FROM review_mark_actions") == 2
     assert _database_value(database, "SELECT count(*) FROM study_responses") == 0
+
+
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
+    """The early toolbar saves browsing clicks without mutating the library."""
+    browser = browser_stack.browser
+    root = browser_stack.data_root
+    registry_path = root / "config/quizzes.json"
+    portal_path = root / "config/portal.json"
+    registry = [
+        {"id": 1, "title": "Alpha quiz", "html": "alpha.html", "folder": "Alpha"},
+        {"id": 2, "title": "Beta quiz", "html": "beta.html", "folder": "Beta"},
+        {"id": 3, "title": "Archived quiz", "html": "archive.html", "folder": "Archive"},
+        {"id": 4, "title": "Hidden Beta", "html": "hidden.html", "folder": "Beta", "hidden": True},
+        {"id": 5, "title": "Generated review", "html": "generated.html", "folder": "Uncategorized"},
+    ]
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    config = json.loads(portal_path.read_text(encoding="utf-8")) if portal_path.exists() else {}
+    config.update(quiz_folders=["Alpha", "Beta", "Archive", "Uncategorized"], hidden_quiz_folders=["Archive"])
+    portal_path.write_text(json.dumps(config), encoding="utf-8")
+    with sqlite3.connect(root / "results.db") as conn:
+        for quiz in registry:
+            qid = quiz["id"]
+            conn.execute(
+                "INSERT INTO quizzes(id,title,source_file,created_at,generation_kind) VALUES(?,?,?,?,?)",
+                (qid, quiz["title"], quiz["html"], datetime.now(timezone.utc).isoformat(),
+                 "smart_review" if qid == 5 else "source"),
+            )
+            conn.execute("INSERT INTO questions(id,quiz_id,question_number,question_text) VALUES(?,?,1,?)",
+                         (qid, qid, f"Question {qid}?"))
+            conn.executemany("INSERT INTO choices(question_id,choice_order,label,text,is_correct) VALUES(?,?,?,?,?)",
+                             [(qid, 0, "A", "First", 1), (qid, 1, "B", "Second", 0)])
+    original_registry, original_portal = registry_path.read_bytes(), portal_path.read_bytes()
+    with sqlite3.connect(root / "results.db") as conn:
+        original_db = list(conn.iterdump())
+
+    url = browser_stack.base_url + "/library"
+    button = "#libraryBulkFolderToggle"
+    states = """Object.fromEntries([...document.querySelectorAll('.library-folder')].map(f=>
+        [f.dataset.folderName,f.classList.contains('collapsed')]))"""
+    saved = "JSON.parse(localStorage.getItem('dlmsCollapsedLibraryFolders'))"
+    browser.set_viewport(1093, 614)  # 1366x768 at approximately 125% effective CSS width.
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    # Seed an omitted hidden folder and a system group through existing state.
+    browser.evaluate("""localStorage.setItem('dlmsCollapsedLibraryFolders',
+        JSON.stringify(['Archive','__dlms_generated_practice__','Alpha']));true""")
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    assert browser.evaluate("""document.querySelector('.library-toolbar').nextElementSibling
+        .classList.contains('library-summary-grid')""") is True
+    assert browser.evaluate("document.querySelector('#librarySearch').getBoundingClientRect().bottom <= innerHeight") is True
+    assert browser.evaluate(states) == {"Alpha": True, "Beta": False, "Archive": True, "__dlms_generated_practice__": True}
+    # Keyboard order puts the new action directly after New Folder. Invoke the
+    # non-pointer click separately as existing headless Firefox tests do.
+    browser.activate()
+    browser.evaluate("document.querySelector('.library-add-folder > button').focus();true")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.id") == "libraryBulkFolderToggle"
+    browser.evaluate("document.activeElement.click();true")
+    browser.wait_for(f"document.querySelector('{button}').textContent==='Expand folders'")
+    assert browser.evaluate("document.activeElement.id") == "libraryBulkFolderToggle"
+    assert browser.evaluate(states) == {"Alpha": True, "Beta": True, "Archive": True, "__dlms_generated_practice__": True}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    browser.navigate(url)
+    browser.wait_for(f"document.querySelector('{button}').textContent==='Expand folders'")
+    assert browser.evaluate(states)["Beta"] is True
+
+    def search(term):
+        assert browser.evaluate("""(()=>{let e=document.getElementById('librarySearch');e.value="""
+                                + json.dumps(term) + """;e.dispatchEvent(new Event('input',{bubbles:true}));return true})()""") is True
+
+    search("Archived quiz")
+    assert browser.evaluate(f"document.querySelector('{button}').disabled") is True
+    assert browser.evaluate(states)["Archive"] is False
+    assert browser.evaluate("document.querySelector('[data-quiz-id=\"3\"]').getClientRects().length > 0") is True
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    # Even an attempted call does not change stored state while filtering.
+    browser.evaluate("toggleLibraryBulkFolders();true")
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    search("")
+    assert browser.evaluate(states)["Archive"] is True
+    browser.click(button)
+    browser.wait_for(f"document.querySelector('{button}').textContent==='Collapse folders'")
+    assert set(browser.evaluate(saved)) == {"Archive", "__dlms_generated_practice__"}
+    assert browser.evaluate(states) == {"Alpha": False, "Beta": False, "Archive": True, "__dlms_generated_practice__": True}
+    browser.click(".library-folder[data-folder-name=Alpha] .library-folder-toggle-button")
+    assert browser.evaluate(states)["Alpha"] is True  # Individual toggle still works.
+
+    # All/Hidden view acts only on folders in the current visible list.
+    browser.navigate(url + "?view=hidden")
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    browser.click(button)
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    browser.click(button)
+    assert set(browser.evaluate(saved)) == {"Alpha", "__dlms_generated_practice__"}
+    browser.navigate(url + "?view=all")
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    browser.click(button)
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    browser.navigate(url + "?smart=generated-practice")
+    browser.wait_for("document.querySelector('.library-quiz-card[data-quiz-id=\"5\"]')")
+    assert browser.evaluate(f"document.querySelector('{button}')===null") is True
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    # No server data or quiz/history changes from any folder operation.
+    assert registry_path.read_bytes() == original_registry
+    assert portal_path.read_bytes() == original_portal
+    with sqlite3.connect(root / "results.db") as conn:
+        assert list(conn.iterdump()) == original_db
+
+
+def test_ai_study_package_real_folder_preview_download_and_prompt(browser_stack, browser_server):
+    """Actual browser interaction, no external AI service and no real data."""
+    b, base = browser_stack.browser, browser_stack.base_url
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 4)
+    # Create a named folder and move the quiz with the actual Library routes.
+    b.navigate(base+"/library")
+    b.wait_for("window.dlmsCsrfToken")
+    assert b.evaluate("""(async()=>{
+      const form=new URLSearchParams({folder:"Synthetic subject",csrf_token:window.dlmsCsrfToken});
+      return (await fetch('/add_quiz_folder',{method:'POST',body:form})).ok;
+    })()""")
+    assert b.evaluate("""(async()=>{
+      const form=new URLSearchParams({folder:"Synthetic subject",id:"""+json.dumps(str(quiz_id))+""",csrf_token:window.dlmsCsrfToken});
+      return (await fetch('/move_quiz_folder',{method:'POST',body:form})).ok;
+    })()""")
+    b.navigate(base+"/quizzes/"+html)
+    _wait_for_quiz_mode_controls(b,4)
+    b.click(".study-mode-btn")
+    b.wait_for("!!durableStudySession && document.querySelector('#choices .choice')")
+    b.click("#choices .choice[data-index='1']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
+        before=conn.execute("SELECT * FROM study_responses ORDER BY sequence").fetchall()
+        assert len(before)==2
+    b.navigate(base+"/learning-intelligence")
+    b.click('a[href="/ai-study-package"]')
+    b.wait_for("document.getElementById('aiStudyPackageForm') !== null")
+    b.evaluate("document.querySelector('#aiStudyPackageForm select').value='synthetic subject';true")
+    b.command('browsingContext.setViewport', {'context':b.context,'viewport':{'width':390,'height':844}})
+    b.click("#aiStudyPackageForm button[type=submit]")
+    b.wait_for("document.getElementById('aiStudyPackageDownload')!==null")
+    assert b.evaluate("document.getElementById('aiStudyPackagePreview').textContent.includes('1 complete verified incorrect responses')")
+    assert b.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    assert not list(browser_server.work_root.glob("firefox-session-*/downloads/*.md"))
+    b.click("#aiStudyPackageDownload button[type=submit]")
+    deadline=time.monotonic()+20
+    while time.monotonic()<deadline:
+        files=list(browser_server.work_root.glob("firefox-session-*/downloads/DLMS-AI-Study-Package.md"))
+        if files:
+            text=files[0].read_text()
+            try:
+                document=json.loads(text.split("\n```json\n",1)[1].rsplit("\n```",1)[0])
+                break
+            except (ValueError,IndexError):pass
+        time.sleep(.1)
+    else:raise AssertionError("No complete Markdown attachment")
+    assert document["counts"]["verified_question_versions"]==1
+    group=document["verified_missed_question_versions"][0]
+    assert group["miss_count"]==1 and group["correct_response_count"]==1
+    assert group["content"]["correct_labels"]==["A"]
+    with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
+        assert conn.execute("SELECT * FROM study_responses ORDER BY sequence").fetchall()==before
+    b.navigate(base+"/settings/ai")
+    b.wait_for("document.querySelector('#aiStudyPackagePrompt')!==null")
+    b.evaluate("document.getElementById('aiStudyPackagePrompt').value='Temporary template';true")
+    b.click("#resetAIStudyPackagePrompt")
+    assert b.evaluate("document.getElementById('aiStudyPackagePrompt').value.includes('Act as my certification study tutor')")

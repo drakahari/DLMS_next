@@ -611,7 +611,12 @@ def finish(conn, data, **artifact_options):
     row = owned(cur, data)
     artifact(cur, row["quiz_id"], continuation_descriptor(row)[1], **artifact_options)
     session = public_session(cur, row)
-    count = cur.execute("SELECT COUNT(*) FROM study_responses WHERE session_id = ?", (row["id"],)).fetchone()[0]
+    # Count durable graded incorrect responses in the same transaction that
+    # validates and completes this exact Review. A later correct answer does
+    # not erase a miss; partial and assistance records are not incorrect answers.
+    count, recorded_incorrect = cur.execute("""SELECT COUNT(*),
+        COUNT(CASE WHEN kind = 'response' AND was_correct = 0 THEN 1 END)
+        FROM study_responses WHERE session_id = ?""", (row["id"],)).fetchone()
     if (data.get("sequence") != session["sequence"] or count != session["sequence"]
             or not session["sequence_complete"]):
         raise StudyConflict("The saved response sequence is incomplete or differs from this tab. Retry pending saves in the original tab, then select Finish Review. If no saves remain to retry, start a new review; saved history is retained.")
@@ -621,7 +626,7 @@ def finish(conn, data, **artifact_options):
         cur.execute("UPDATE study_sessions SET completed_at = ? WHERE id = ?", (utc_now(), row["id"]))
     result = public_session(cur, cur.execute("SELECT * FROM study_sessions WHERE id = ?", (row["id"],)).fetchone())
     conn.commit()
-    return {"ok": True, "session": result}
+    return {"ok": True, "session": result, "recorded_incorrect_responses": recorded_incorrect}
 
 
 def regular_continuity(cur, registry, *, data_folder, quiz_folder, artifact_names):
@@ -661,3 +666,65 @@ def regular_continuity(cur, registry, *, data_folder, quiz_folder, artifact_name
             "quiz_id": row["quiz_id"], "title": (entry or {}).get("title") or row["title"],
             "reviewed": reviewed, "total": session["total"], "completed_at": row["completed_at"],
             "saved_at": row["last_activity_at"], "url": url, "unchanged": unchanged}
+
+
+def server_saved_continuations(cur, registry, regular, *, hidden_folders, data_folder, quiz_folder, artifact_names):
+    """A small recent resume list, not a history search or a claim of ownership."""
+    from .quiz_mutations import quiz_folder_identity_key
+    from .quiz_readiness import quiz_readiness
+
+    hidden = {quiz_folder_identity_key(folder) for folder in hidden_folders}
+    visible = {entry["id"]: entry for entry in registry
+               if entry.get("id") and not entry.get("hidden")
+               and quiz_folder_identity_key(entry.get("folder")) not in hidden}
+    if not visible:
+        return []
+    # Use the existing quiz/activity index. Inspect only the last eight
+    # sessions per visible quiz for discovery; full older history is separate.
+    candidates = cur.execute("""SELECT id, (
+        SELECT max(last_activity_at) FROM (
+            SELECT last_activity_at, completed_at FROM study_sessions
+            WHERE quiz_id=q.id AND last_activity_at IS NOT NULL
+            ORDER BY last_activity_at DESC LIMIT 8
+        ) WHERE completed_at IS NULL
+        ) AS activity FROM quizzes q
+        WHERE id IN (SELECT value FROM json_each(?))
+        AND activity IS NOT NULL
+        ORDER BY activity DESC, id DESC LIMIT 12""", (json.dumps(list(visible)),)).fetchall()
+    result = []
+    for candidate in candidates:
+        quiz_id = candidate["id"]
+        recent = cur.execute("""SELECT id, completed_at FROM study_sessions
+            WHERE quiz_id=? AND last_activity_at IS NOT NULL
+            ORDER BY last_activity_at DESC, rowid DESC LIMIT 8""", (quiz_id,)).fetchall()
+        readiness = quiz_readiness(cur, quiz_id)
+        for item in recent:
+            if item["completed_at"]:
+                continue
+            try:
+                row, blocked, html = recovery_choice(
+                    cur, quiz_id, requested=item["id"], registry=registry, data_folder=data_folder,
+                    quiz_folder=quiz_folder, artifact_names=artifact_names, readiness=readiness,
+                )
+                if not row or blocked or not html:
+                    continue
+                if regular and row["id"] == regular["session_id"] and regular["unchanged"] and regular["sequence_complete"]:
+                    break
+                session = public_session(cur, row)
+            except (StudyConflict, ValueError, KeyError, TypeError):
+                # An unreadable candidate must not present itself as resumable.
+                # The factual record remains available for inspection in History.
+                continue
+            if not session["sequence_complete"]:
+                continue
+            result.append({
+                "session_id": row["id"], "quiz_id": quiz_id, "fingerprint": row["fingerprint"],
+                "title": visible[quiz_id].get("title") or "Untitled Quiz",
+                "reviewed": session["reviewed"], "total": session["total"],
+                "saved_at": row["last_activity_at"], "completed_at": None, "unchanged": True,
+                "url": "/quizzes/" + quote(html, safe="") + "?resumeStudy=" + quote(row["id"], safe=""),
+            })
+            break
+        if len(result) == 3:
+            break
+    return result

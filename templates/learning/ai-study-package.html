@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Study Package — DLMS</title>
+<link rel="stylesheet" href="/static/style.css"><link rel="icon" href="/static/favicon.ico">
+</head>
+<body class="dashboard-home learning-scope-page">
+<div class="dashboard-shell">
+  <aside class="dashboard-sidebar" id="dashboardSidebar">
+    <div class="dashboard-brand"><div class="dashboard-brand-title">DLMS</div><div class="dashboard-brand-subtitle">Training Center</div></div>
+    <nav class="dashboard-nav" aria-label="Primary navigation">
+      <a class="dashboard-nav-item" href="/">Dashboard</a>
+      <a class="dashboard-nav-item" href="/library">Quiz Library</a>
+      <a class="dashboard-nav-item active" href="/learning-intelligence">Learning Intelligence</a>
+    </nav>
+  </aside>
+  <main class="dashboard-main">
+    <header class="dashboard-header">
+      <button class="dashboard-menu-button" id="menuButton" type="button" aria-label="Toggle navigation" aria-controls="dashboardSidebar" aria-expanded="false">☰</button>
+      <div><div class="build-eyebrow">LEARNING INTELLIGENCE</div><h1>AI Study Package</h1><p>Prepare a local document of your recorded missed questions and verified subsequent responses for a tutor of your choice.</p></div>
+    </header>
+    <nav class="learning-scope-return" aria-label="Return"><a class="build-secondary-link page-return-link" href="/learning-intelligence">← Learning Intelligence</a></nav>
+    <section class="dashboard-panel" aria-labelledby="packageScope">
+      <h2 id="packageScope">Choose one subject</h2>
+      <p>Choose a folder you created in Quiz Library. Its current original quizzes are included even if the folder or quiz is hidden. Generated and mixed practice evidence is included only when its original source and version can be verified. No other folder is exported.</p>
+      {% if error %}<p role="alert" class="plan-notice">{{ error }}</p>{% endif %}
+      {% if folders %}
+      <form method="post" action="/ai-study-package" id="aiStudyPackageForm">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="preview">
+        <div class="plan-grid">
+          <label>Subject folder <select name="folder" required><option value="">Choose a subject folder</option>{% for folder in folders %}<option value="{{ folder.key }}" {% if folder.key == selected %}selected{% endif %}>{{ folder.name }} · {{ folder.members|length }} original quiz{{ '' if folder.members|length == 1 else 'zes' }}{% if folder.hidden %} · Hidden{% endif %}</option>{% endfor %}</select></label>
+          <label>Exam date (optional) <input type="date" name="exam_date" value="{{ exam_date }}"></label>
+          <label>Study minutes per day (optional) <input type="number" min="1" max="1440" name="minutes" value="{{ minutes }}"></label>
+        </div>
+        <p><a href="/settings/ai">Customize or reset the AI Study Package tutor prompt in Settings.</a></p>
+        <button type="submit" class="build-primary-button">Preview package</button>
+      </form>
+      {% else %}<p>No user-created subject folders are available. <a href="/library">Create and organize a subject folder in Quiz Library</a>.</p>{% endif %}
+    </section>
+    {% if report %}
+    <section class="dashboard-panel" id="aiStudyPackagePreview" aria-labelledby="packagePreview">
+      <h2 id="packagePreview">Preview: {{ report.scope.folder }}</h2>
+      <p><strong>{{ report.counts.original_quizzes }}</strong> original quizzes in this folder · <strong>{{ report.counts.verified_question_versions }}</strong> verified missed question versions · <strong>{{ report.counts.complete_verified_misses }}</strong> complete verified incorrect responses. Original question content is available for {{ report.counts.versions_with_question_content }} of those versions.</p>
+      <p>{{ report.counts.verified_correct_responses_for_missed_versions }} verified correct responses on those same missed versions; {{ report.counts.dated_correct_after_miss_count }} are recorded after an earlier miss with reliable date order. This is evidence of subsequent answers, not mastery.</p>
+      <p>{{ report.counts.historical_unlinked_exam_snapshots }} retained historical missed-answer snapshots with no verified version link; these are presented separately, not merged with current question evidence.</p>
+      {% if report.counts.verified_question_versions == 0 and report.counts.historical_unlinked_exam_snapshots == 0 %}<p role="status">No verified missed question versions or usable historical snapshots were found. This does not mean there were no misses or that you have mastered the subject.</p>{% endif %}
+      <h3>Coverage and omissions</h3>
+      <ul>
+      {% set labels = {'partial_or_unanswered':'Partial or unanswered responses excluded', 'media_misses':'Complete recorded media/hotspot misses whose image content cannot be faithfully reproduced', 'media_incorrect_completeness_unknown':'Recorded incorrect media outcomes whose response completeness cannot be verified', 'unverified_study_misses':'Study misses without sufficient verified source/version or response proof', 'unverified_exam_misses':'Exam or saved-attempt misses without sufficient completeness or source/version proof', 'unverified_legacy_study_misses':'Legacy Study misses without a verified grading revision', 'unverified_legacy_attempt_misses':'Legacy incorrect attempt records without a verified grading revision (may overlap historical snapshots)', 'verified_version_missing_content':'Verified historical misses whose original question content is unavailable (included as facts only)'} %}
+      {% for key, count in report.counts.omissions.items() %}<li>{{ labels.get(key, key) }}: <strong>{{ count }}</strong></li>{% else %}<li>No additional identifiable omissions were counted; unlinked or deleted records may still be unavailable.</li>{% endfor %}
+      </ul>
+      <p>The package includes question text, options, answer keys and explanation when verifiable; dates and recorded outcomes, including subsequent corrected answers, are factual history, not a mastery score. Image-dependent content and unverified historical relationships are not guessed.</p>
+      {% if fingerprint %}
+      <form method="post" action="/ai-study-package" id="aiStudyPackageDownload">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="download">
+        <input type="hidden" name="folder" value="{{ selected }}"><input type="hidden" name="exam_date" value="{{ exam_date }}"><input type="hidden" name="minutes" value="{{ minutes }}"><input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+        <button class="build-primary-button" type="submit">Download AI Study Package (.md)</button>
+        <p>One Markdown file ({{ (download_size / 1024)|round(1) }} KiB). Review the downloaded document before manually uploading it to an AI provider you trust. DLMS does not open the provider or send the file. Your stored results and quizzes are unchanged. In Desktop, check the download result in the status area for where the file was saved.</p>
+      </form>
+      {% endif %}
+      <details><summary>What the record can and cannot prove</summary><ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul></details>
+    </section>
+    {% endif %}
+  </main>
+</div>
+<script src="/static/nav-normalize.js"></script>
+<script>document.getElementById('menuButton')?.addEventListener('click', function(){const sidebar=document.getElementById('dashboardSidebar');const open=sidebar?.classList.toggle('open');this.setAttribute('aria-expanded',open?'true':'false')});</script>
+</body>
+</html>

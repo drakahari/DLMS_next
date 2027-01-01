@@ -5,6 +5,7 @@ import os
 
 from dlms.persistence import json_files
 from dlms.themes import normalize_theme
+from dlms.prompts import DEFAULT_AI_STUDY_PACKAGE_PROMPT
 from dlms.services import certification_display
 
 
@@ -58,6 +59,7 @@ def _portal_defaults(
         "ai_custom_url": "",
         "ai_auto_copy_prompt": True,
         "ai_prompt_template": default_ai_feedback_prompt,
+        "ai_study_package_prompt_template": DEFAULT_AI_STUDY_PACKAGE_PROMPT,
         "law_ai_prompt_template": default_law_ai_prompt,
         "study_pack_ai_prompt_template": default_study_content_pack_prompt,
         "medical_study_pack_ai_addendum": default_medical_study_pack_ai_addendum,

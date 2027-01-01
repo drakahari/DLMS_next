@@ -9,7 +9,7 @@ from typing import Any
 from flask import Blueprint, jsonify, redirect, render_template, request
 from dlms.persistence.portal import DASHBOARD_CARD_GROUPS, dashboard_card_defaults
 from dlms.themes import THEME_IDS, theme_groups
-from dlms.prompts import DEFAULT_CERTIFICATION_PROMPT, DEFAULT_PORTFOLIO_PROMPT
+from dlms.prompts import DEFAULT_CERTIFICATION_PROMPT, DEFAULT_PORTFOLIO_PROMPT, DEFAULT_AI_STUDY_PACKAGE_PROMPT
 from dlms.services import certification_display
 
 
@@ -227,6 +227,7 @@ def settings_ai_page(dependencies, *, cfg=None, error=None):
     cfg.setdefault("ai_auto_copy_prompt", True)
     cfg.setdefault("ai_prompt_template", "")
     cfg.setdefault("study_pack_ai_prompt_template", study_prompt)
+    cfg.setdefault("ai_study_package_prompt_template", DEFAULT_AI_STUDY_PACKAGE_PROMPT)
     cfg.setdefault("medical_study_pack_ai_addendum", medical_addendum)
     cfg.setdefault("law_ai_prompt_template", law_prompt)
 
@@ -238,6 +239,7 @@ def settings_ai_page(dependencies, *, cfg=None, error=None):
         portfolio_default_prompt=DEFAULT_PORTFOLIO_PROMPT,
         law_default_prompt=law_prompt,
         study_pack_default_prompt=study_prompt,
+        ai_study_package_default_prompt=DEFAULT_AI_STUDY_PACKAGE_PROMPT,
         medical_study_pack_default_addendum=medical_addendum,
     )
 
@@ -269,20 +271,23 @@ def save_ai_settings(dependencies):
         or dependencies.default_law_ai_prompt()
     )
 
+    cfg["ai_study_package_prompt_template"] = request.form.get(
+        "ai_study_package_prompt_template", cfg.get("ai_study_package_prompt_template", DEFAULT_AI_STUDY_PACKAGE_PROMPT)
+    ).strip() or DEFAULT_AI_STUDY_PACKAGE_PROMPT
     cfg["certification_ai_prompt_template"] = request.form.get("certification_ai_prompt_template", cfg.get("certification_ai_prompt_template", DEFAULT_CERTIFICATION_PROMPT)).strip() or DEFAULT_CERTIFICATION_PROMPT
     cfg["portfolio_ai_prompt_template"] = request.form.get("portfolio_ai_prompt_template", cfg.get("portfolio_ai_prompt_template", DEFAULT_PORTFOLIO_PROMPT)).strip() or DEFAULT_PORTFOLIO_PROMPT
     def failed(message, status):
         retained = dict(cfg)
         for key in ("ai_custom_url", "ai_prompt_template", "study_pack_ai_prompt_template",
                     "medical_study_pack_ai_addendum", "law_ai_prompt_template",
-                    "certification_ai_prompt_template", "portfolio_ai_prompt_template"):
+                    "certification_ai_prompt_template", "portfolio_ai_prompt_template", "ai_study_package_prompt_template"):
             if key in request.form:
                 retained[key] = request.form[key]
         return settings_ai_page(dependencies, cfg=retained, error=message), status
 
     try:
         cfg["ai_custom_url"] = dependencies.validate_custom_ai_url(cfg["ai_custom_url"])
-        for key, label in (("certification_ai_prompt_template", "Certification"), ("portfolio_ai_prompt_template", "Portfolio")):
+        for key, label in (("certification_ai_prompt_template", "Certification"), ("portfolio_ai_prompt_template", "Portfolio"), ("ai_study_package_prompt_template", "AI Study Package")):
             if len(cfg[key]) > 20000:
                 raise ValueError(f"{label} prompt exceeds 20,000 characters.")
     except ValueError as exc:

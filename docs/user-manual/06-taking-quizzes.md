@@ -200,7 +200,9 @@ final question or a save fails, recovery remains available.
 ### Durable resume and another browser
 
 A supported current quiz can also resume acknowledged partial Study progress
-from DLMS. This differs from a browser checkpoint, which can include unsaved
+from DLMS. On the Dashboard, **Continue studying** includes recent verified
+**Server-saved Study** reviews, including generated or mixed practice. Older
+reviews remain in Study History. This differs from a browser checkpoint, which can include unsaved
 responses and an Exam in progress. When both refer to the same Study session,
 DLMS shows one browser **Resume** action: it restores the checkpoint, retries
 pending saves and uses newer acknowledged server answers. A separate **Resume
@@ -224,8 +226,8 @@ installation.
 | Shared from the DLMS host after refresh | Local to one browser profile |
 | --- | --- |
 | Completed Exam Mode attempts and History | Interrupted Study or Exam checkpoint |
-| Successfully saved Study Mode learning activity | **This browser** Resume action |
-| Due Questions counts and scheduling state | Current question position and unsaved recovery details |
+| Successfully saved Study Mode learning activity and acknowledged Study position | **This browser** Resume action |
+| Due Questions counts and scheduling state | Unacknowledged position and unsaved recovery details |
 | Learning Intelligence and other persisted recommendations | Recovery state from a different browser or device |
 
 Two clients can therefore show different unfinished quizzes while correctly
