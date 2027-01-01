@@ -92,10 +92,13 @@ def test_older_server_review_visibility_and_stale_link(browser_stack, mixed):
     if mixed:
         source_id, _, _ = _study_mistakes_browser_source(s)
         b.navigate(s.base_url + '/quiz-composer/study-mistakes?quizzes=' + str(source_id))
-        b.wait_for('document.getElementById("mistakeCounts").textContent.includes("2 eligible questions")')
+        b.wait_for_page_ready('mistakeCounts.textContent.includes("2 eligible questions") && !startMistakePass.disabled')
         b.click('#startMistakePass')
-        b.wait_for('mistakePassSummary.textContent.includes("2 remaining")')
-        b.evaluate("mistakeTitle.value='Older mixed practice';mistakeCount.value=2;true")
+        # Reload after starting the pass restores the draft and checks recovery.
+        # Enter values only once the real create action is enabled.
+        b.wait_for_page_ready('mistakePassSummary.textContent.includes("2 remaining") && !createMistakeMix.disabled')
+        b.evaluate("mistakeTitle.value='Older mixed practice';mistakeCount.value=2;mistakeTitle.dispatchEvent(new Event('input',{bubbles:true}));mistakeCount.dispatchEvent(new Event('input',{bubbles:true}));true")
+        assert b.evaluate('mistakeCreateForm.checkValidity() && !createMistakeMix.disabled')
         b.click('#createMistakeMix')
         b.wait_for('!openMistakeMix.hidden')
         b.click('#openMistakeMix')

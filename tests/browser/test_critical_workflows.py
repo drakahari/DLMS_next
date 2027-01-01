@@ -7495,9 +7495,9 @@ def test_content_pack_detail_and_library_consistency_across_themes(browser_stack
             "bodyColor:getComputedStyle(body).backgroundColor,"
             "titleColor:getComputedStyle(title).color,titleWrap:getComputedStyle(title).overflowWrap,"
             "selectedBorder:getComputedStyle(selected).borderTopColor,"
-            "heroStatsGap:blockGap(hero,stats),statsSmartGap:blockGap(stats,smart),"
-            "smartToolbarGap:blockGap(smart,toolbar),"
-            "toolbarTipGap:blockGap(toolbar,tip),tipFolderGap:blockGap(tip,folder),"
+            "heroToolbarGap:blockGap(hero,toolbar),toolbarStatsGap:blockGap(toolbar,stats),"
+            "statsSmartGap:blockGap(stats,smart),"
+            "smartTipGap:blockGap(smart,tip),tipFolderGap:blockGap(tip,folder),"
             "folderFooterGap:blockGap(document.querySelector('.library-folder:last-child'),footer),"
             "focusVisibleSupported:CSS.supports('selector(:focus-visible)'),"
             "documentContained:document.documentElement.scrollWidth<=document.documentElement.clientWidth+1,"
@@ -7511,10 +7511,12 @@ def test_content_pack_detail_and_library_consistency_across_themes(browser_stack
         assert library["titleColor"] == library["heading"]
         assert library["titleWrap"] == "anywhere"
         assert library["selectedBorder"] == library["accent"]
-        assert library["heroStatsGap"] == 18
+        # The Library toolbar now follows the hero for faster access and
+        # keyboard order. Require the same measured spacing in the new order.
+        assert library["heroToolbarGap"] == 18
+        assert library["toolbarStatsGap"] == 18
         assert library["statsSmartGap"] == 18
-        assert library["smartToolbarGap"] == 18
-        assert 8 <= library["toolbarTipGap"] <= 12
+        assert 8 <= library["smartTipGap"] <= 12
         assert 8 <= library["tipFolderGap"] <= 12
         assert library["folderFooterGap"] == 18
         assert library["focusVisibleSupported"] is True
@@ -7533,15 +7535,15 @@ def test_content_pack_detail_and_library_consistency_across_themes(browser_stack
             "const footer=document.querySelector('.library-footer-actions');"
             "const gap=(before,after)=>Math.round(after.getBoundingClientRect().top-"
             "before.getBoundingClientRect().bottom);"
-            "return {heroStats:gap(hero,stats),statsSmart:gap(stats,smart),"
-            "smartToolbar:gap(smart,toolbar),"
+            "return {heroToolbar:gap(hero,toolbar),toolbarStats:gap(toolbar,stats),"
+            "statsSmart:gap(stats,smart),"
             "folderFooter:gap(folders.at(-1),footer),"
             "contained:document.documentElement.scrollWidth<=document.documentElement.clientWidth+1};})()"
         )
         assert desktop_gaps == {
-            "heroStats": 18,
+            "heroToolbar": 18,
+            "toolbarStats": 18,
             "statsSmart": 18,
-            "smartToolbar": 18,
             "folderFooter": 18,
             "contained": True,
         }
