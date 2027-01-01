@@ -291,6 +291,25 @@ class OCRScreenshotImportTests(unittest.TestCase):
         self.assertIn('name="screenshots"', body)
         self.assertRegex(body, r'name="screenshots"[^>]*disabled')
 
+    def test_draft_identity_does_not_shrink_when_random_bytes_encode_to_punctuation(self):
+        # Twelve bytes can legally encode to a URL-safe token with five
+        # underscores. Removing them used to produce an invalid 11-char task.
+        from base64 import urlsafe_b64encode
+        seed = b"\xff" * 4 + b"\x00" * 8
+        shortened = urlsafe_b64encode(seed).decode("ascii").rstrip("=")
+        self.assertEqual(len(shortened.replace("-", "").replace("_", "")), 11)
+        with mock.patch("dlms.routes.pdf_import.secrets") as random:
+            random.token_urlsafe.return_value = shortened
+            random.token_hex.return_value = seed.hex()
+            response = self.upload([("neutral.png", image_bytes("PNG"))])
+        self.assertEqual(response.status_code, 302)
+        draft_id = self.draft_id(response)
+        self.assertEqual(draft_id, seed.hex())
+        random.token_hex.assert_called_once_with(12)
+        draft = dlms._load_pdf_import_draft(draft_id)
+        self.assertEqual(draft["id"], draft_id)
+        self.assertTrue((self.staging / draft_id / ocr_screenshots.OCR_SCREENSHOT_TASK_MARKER).is_file())
+
     def test_ordered_upload_stages_opaque_reencoded_sources_and_exact_duplicates(self):
         first = image_bytes("PNG", color="white")
         second = image_bytes("JPEG", color="blue")

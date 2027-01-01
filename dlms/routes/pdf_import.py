@@ -40,6 +40,14 @@ PDF_QUESTION_MAX_CHOICES = _question_review_service.QUESTION_REVIEW_MAX_CHOICES
 PDF_CHOICE_LABELS = _question_review_service.QUESTION_REVIEW_LABELS
 
 
+def _new_pdf_import_draft_id():
+    # The OCR staging validators require 12–40 alphanumeric characters.
+    # Encoding all 12 random bytes as hex preserves the 96 bits of randomness
+    # and always produces 24 valid characters, unlike stripping punctuation
+    # from a URL-safe token.
+    return secrets.token_hex(12)
+
+
 @dataclass(frozen=True)
 class PDFImportRouteDependencies:
     """Configured application services required by the Smart PDF workflow."""
@@ -560,7 +568,7 @@ def pdf_import_analyze(dependencies):
         flash("PDF exceeds the 64 MB PDF & Image Import limit.", "error")
         return redirect("/pdf-import")
 
-    draft_id = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:20]
+    draft_id = _new_pdf_import_draft_id()
     source_name = dependencies.secure_filename(upload.filename) or "study.pdf"
     temp_pdf = None
     pdf_ocr_staged = False
@@ -1320,7 +1328,7 @@ def pdf_import_screenshots(dependencies):
         )
         return redirect("/pdf-import")
 
-    draft_id = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:20]
+    draft_id = _new_pdf_import_draft_id()
     try:
         sources = dependencies.stage_ocr_screenshots(uploads, draft_id)
         source_names = [source.get("original_name") for source in sources]
@@ -1581,7 +1589,7 @@ def pdf_import_ocr_matching(dependencies):
         flash("Choose a supported matching direction.", "error")
         return redirect("/pdf-import")
 
-    draft_id = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:20]
+    draft_id = _new_pdf_import_draft_id()
     temp_pdf = None
     source_kind = "user-provided-ocr-matching-images"
     staging_created = False
