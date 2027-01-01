@@ -6,6 +6,9 @@ not a published or platform-qualified release. The target filenames below
 illustrate expected package naming; they are not available download claims.
 See the candidate notes for feature scope.
 
+For published packages only: Check the matching release notes for available
+downloads and the platforms tested for that release.
+
 DLMS is a local-first learning, quiz, study, analytics, and content-import
 application. It runs on your computer and opens its interface in your web
 browser.
