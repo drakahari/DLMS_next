@@ -1,9 +1,11 @@
 """Read-only subject export through real private application entry points."""
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
 from unittest import TestCase
+from unittest.mock import patch
 
 from tests.test_session_misses import SessionMissTests, dlms
 from dlms.services import ai_study_package, restore
@@ -49,11 +51,61 @@ class AIStudyPackageTests(TestCase):
         data = self.download(preview, **fields)
         self.assertEqual(data.status_code, 200, data.get_data(as_text=True))
         self.assertIn("attachment", data.headers["Content-Disposition"])
-        self.assertIn("DLMS-AI-Study-Package.md", data.headers["Content-Disposition"])
+        self.assertRegex(data.headers["Content-Disposition"], r"^attachment; filename=DLMS-AI-Study-Package-[A-Za-z0-9-]+-\d{4}-\d{2}-\d{2}T\d{6}Z\.md$")
         self.assertEqual(data.headers["Cache-Control"], "no-store")
         text = data.get_data(as_text=True)
         data.close()
         return json.loads(text.split("\n```json\n", 1)[1].rsplit("\n```", 1)[0]), text
+
+    def test_descriptive_download_is_bound_to_verified_selection_not_evidence_bytes(self):
+        self.subject(self.quiz_id)
+        preview = self.preview()
+        before = self.state()
+        fake_instant = datetime(2027, 1, 1, 23, 59, 58, tzinfo=timezone.utc)
+        original = ai_study_package.download_filename
+        with patch.object(ai_study_package, "download_filename", side_effect=lambda report: original(report, exported_at=fake_instant)):
+            first = self.download(preview)
+            same_second = self.download(preview)
+            stale = self.download(preview, folder=["cissp", "other subject"])
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.headers["Content-Disposition"], "attachment; filename=DLMS-AI-Study-Package-CISSP-2027-01-01T235958Z.md")
+        self.assertEqual(same_second.headers["Content-Disposition"], first.headers["Content-Disposition"])
+        self.assertEqual(first.data, same_second.data)
+        self.assertEqual(stale.status_code, 409)
+        self.assertNotIn("Content-Disposition", stale.headers)
+        with patch.object(ai_study_package, "download_filename", side_effect=lambda report: original(report, exported_at=fake_instant+timedelta(seconds=1))):
+            later = self.download(preview)
+            multiple = self.download(self.preview(folder=["cissp", "other subject"]), folder=["other subject", "cissp"])
+        self.assertEqual(later.headers["Content-Disposition"], "attachment; filename=DLMS-AI-Study-Package-CISSP-2027-01-01T235959Z.md")
+        self.assertEqual(first.data, later.data)
+        self.assertEqual(multiple.status_code, 200)
+        self.assertEqual(multiple.headers["Content-Disposition"], "attachment; filename=DLMS-AI-Study-Package-CISSP-and-Other-Subject-2027-01-01T235959Z.md")
+        self.assertEqual(multiple.mimetype, "text/markdown")
+        self.assertEqual(self.state(), before)
+        for response in (first, same_second, stale, later, multiple):
+            response.close()
+
+    def test_filename_does_not_emit_unsafe_component_or_unbounded_names(self):
+        instant = datetime(2027, 1, 1, 19, 5, 6, tzinfo=timezone(timedelta(hours=-6)))
+        cases = [
+            (["CISSP Real"], "CISSP-Real"),
+            (["CISSP", "CISM", "ITIL"], "CISSP-and-CISM-and-ITIL"),
+            (["A"*81, "B"*81], "2-subjects"),
+            (["A"*200], "A"*80),
+            (["../CISSP\\Real:<NUL>|?* ."], "CISSP-Real-NUL"),
+            (["CON"], "CON"),
+            (["日本語"], "Subject"),
+            (["\x00\x1f\n ."], "Subject"),
+            ([], "Subject"),
+        ]
+        for names, expected in cases:
+            with self.subTest(names=names):
+                report = {"scope": {"subject_folders": [{"folder": name, "internal_id": "SECRET"} for name in names]}}
+                filename = ai_study_package.download_filename(report, exported_at=instant)
+                self.assertEqual(filename, f"DLMS-AI-Study-Package-{expected}-2027-01-02T010506Z.md")
+                self.assertTrue(filename.isascii())
+                self.assertLessEqual(len(filename.encode("utf-8")), 128)
+                self.assertNotIn("SECRET", filename)
 
     def state(self):
         with closing(dlms.get_db()) as conn:
@@ -422,6 +474,16 @@ class AIStudyPackageTests(TestCase):
         self.assertEqual(report["counts"]["historical_study_current_question_references"],1)
         self.assertEqual(self.state(),before)
         stale=self.preview()
+        # Changing only an unpublished historical selected label preserves
+        # the recorded result and visible document, but invalidates the seal.
+        with closing(dlms.get_db()) as conn,conn:
+            raw=conn.execute("SELECT payload_json FROM study_responses WHERE session_id=?",(old["sessionId"],)).fetchone()[0]
+            payload=json.loads(raw);payload["selected"]=["B"]
+            conn.execute("UPDATE study_responses SET payload_json=? WHERE session_id=?",(json.dumps(payload),old["sessionId"]))
+        self.assertEqual(self.download(stale).status_code,409)
+        with closing(dlms.get_db()) as conn,conn:
+            conn.execute("UPDATE study_responses SET payload_json=? WHERE session_id=?",(raw,old["sessionId"]))
+        stale=self.preview()
         # A different real Study session edits the current card. Reverse the
         # option texts under the existing labels and change the keyed answer.
         update=self.claim(self.quiz_id,"private-current-edit")
@@ -653,7 +715,7 @@ class AIStudyPackageTests(TestCase):
         fields={"folder":["cissp","other subject"]}
         preview=self.preview(**fields)
         self.assertEqual(preview.status_code,200)
-        self.assertIn(b"No verified missed question versions",preview.data)
+        self.assertIn(b"No verified or separately supported historical misses were found",preview.data)
         # Swap two same-title, no-miss quizzes across selected/unselected
         # folders: the visible counts and exported question text are unchanged.
         registry=dlms.load_registry()

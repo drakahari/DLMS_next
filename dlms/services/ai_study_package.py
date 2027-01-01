@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 import hashlib
 import json
+import re
 
 from . import learning, study_sessions as study
 from dlms.prompts import DEFAULT_AI_STUDY_PACKAGE_PROMPT as DEFAULT_PROMPT
@@ -287,6 +288,12 @@ class Evidence:
         self.omissions = Counter()
         self.snapshots = []
         self.historical_study = {}
+        # Bind unexported historical receipt proof to the preview without
+        # exposing its IDs or old selected labels in the Markdown report.
+        self.historical_seal = hashlib.sha256()
+        self.original_canonical_counts = Counter(
+            r["canonical_question_uid"] for r in self.questions.values()
+            if not is_generated_question(r) and valid_question_uid(r["canonical_question_uid"]))
         self.current_cache = {}
         self.artifacts = {}
         self.media_cache = {}
@@ -375,6 +382,8 @@ class Evidence:
                 or "study_edit" in item or item.get("source_id") is not None
                 or item.get("source_revision") is not None or item.get("variant") is not None
                 or row["purpose"] != "regular" or type(row["was_correct"]) is not int
+                or not isinstance(row["fingerprint"], str) or not row["fingerprint"].startswith("sha256:")
+                or not _digest(row["fingerprint"][7:])
                 or row["was_correct"] != 0 or row["quiz_id"] not in self.members):
             return False
         old_keys = {"id", "variant", "source_id", "source_revision"}
@@ -383,7 +392,7 @@ class Evidence:
             return False
         qid, quiz, ordinal = row["question_id"], row["quiz_id"], row["ordinal"]
         if (any(type(value) is not int or value <= 0 for value in (qid, quiz, ordinal, row["sequence"]))
-                or row["live_question_id"] != qid
+                or row["sequence"] > 1000000 or row["live_question_id"] != qid
                 or type(item.get("id")) is not int or item["id"] != qid):
             return False
         payload = _strict_json(row["payload_json"], dict)
@@ -405,13 +414,15 @@ class Evidence:
         question = self.questions.get(qid)
         source = self.source(question["question_uid"]) if question else None
         if (not source or source["id"] != qid or source["quiz_id"] != quiz
-                or is_generated_question(question)):
+                or is_generated_question(question)
+                or self.original_canonical_counts[source["question_uid"]] != 1):
             return False
         metadata = self.cur.execute(
             "SELECT question_type,media_json FROM questions WHERE id=?", (qid,)).fetchone()
         media = _strict_json(metadata["media_json"] or "{}", dict) if metadata else None
         if (not metadata or (metadata["question_type"] or "choice") != "choice" or media is None
-                or set(media) - {"source_number", "composition_sources"}):
+                or set(media) - {"source_number", "composition_sources"}
+                or media.get("composition_sources")):
             return False
         current, content = self.current(qid)
         # A missing/changed artifact cannot establish today's text. The
@@ -421,6 +432,21 @@ class Evidence:
             content = None
         else:
             content = dict(content, state="CURRENT question reference only; historical grading version unavailable")
+        # The downloaded document deliberately omits old selected letters.
+        # Its private seal still notices any historical or current source
+        # revision change between Preview and Download, even on facts-only
+        # items where the visible document would otherwise be identical.
+        try:
+            live_revision = self.revision(qid)
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return False
+        if not _digest(live_revision):
+            return False
+        proof_bytes = study.encode([row["session_id"], row["event_id"], row["sequence"],
+            ordinal, qid, quiz, row["assessment_revision"], row["fingerprint"], row["saved_at"],
+            row["payload_json"], item, source["question_uid"], live_revision]).encode("utf-8")
+        self.historical_seal.update(len(proof_bytes).to_bytes(8, "big"))
+        self.historical_seal.update(proof_bytes)
         subject = self.subject_by_quiz[quiz]
         key = (quiz, source["question_uid"])
         group = self.historical_study.setdefault(key, {
@@ -437,7 +463,7 @@ class Evidence:
         # learning_events projection; no double counting of saved responses.
         last = None
         manifest, strict_manifest, sequence, prior, contiguous = [], None, 0, set(), True
-        query = """SELECT r.*,s.quiz_id,s.assessment_revision,s.manifest_json,s.purpose
+        query = """SELECT r.*,s.quiz_id,s.assessment_revision,s.manifest_json,s.purpose,s.fingerprint
                    FROM study_responses r JOIN study_sessions s ON s.id=r.session_id
                    ORDER BY r.session_id,r.sequence"""
         for r in self.cur.connection.execute(query):
@@ -868,6 +894,28 @@ def options(exam_date, minutes):
             raise ValueError("Study minutes must be between 1 and 1440.")
         minutes = int(minutes)
     return {"exam_date": exam_date or None, "study_minutes_per_day": minutes or None}
+
+
+def download_filename(report, *, exported_at=None):
+    """Name a verified subject selection without changing its sealed evidence."""
+    # Restrict names to portable ASCII components, never a path or Windows
+    # device name. The fixed prefix/suffix also protect reserved basenames.
+    names = [re.sub(r"[^A-Za-z0-9]+", "-", subject["folder"]).strip("-") or "Subject"
+             for subject in report["scope"]["subject_folders"]]
+    limit = 80  # Bound the UTF-8 basename length on every supported platform.
+    if len(names) == 1:
+        slug = names[0][:limit].rstrip("-")
+    elif names:
+        joined = "-and-".join(names)
+        slug = joined if len(joined) <= limit else f"{len(names)}-subjects"
+    else:
+        slug = "Subject"
+    # Time belongs only to the suggested filename, not the preview hash.
+    # Same-second duplicate exports use the existing browser/native collision
+    # protections; a timestamp must not imply that overwriting is safe.
+    instant = exported_at if exported_at is not None else datetime.now(timezone.utc)
+    stamp = instant.astimezone(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+    return f"DLMS-AI-Study-Package-{slug}-{stamp}.md"
 
 
 def document(report, prompt, context):

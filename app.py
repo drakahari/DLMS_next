@@ -13,7 +13,7 @@ from dlms.runtime import (
 )
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.4.0"
+APP_VERSION = "3.4.1"
 
 # Handle the Original command line before importing Flask or touching a
 # profile. Desktop and WSGI import this module and keep normal initialization.
@@ -6833,6 +6833,7 @@ app.register_blueprint(create_exam_plan_blueprint(ExamPlanDependencies(
 
 def _ai_study_package_snapshot(folder_keys):
     """Keep registry and database evidence consistent without writing either."""
+    import hashlib
     from dlms.services import ai_study_package as package
 
     with registry_lock:
@@ -6851,11 +6852,15 @@ def _ai_study_package_snapshot(folder_keys):
             chosen = package.selected_folders(choices, folder_keys)
             report, seal = None, None
             if chosen is not None:
-                seal = package.scope_seal(chosen)
-                report = package.Evidence(cur, chosen, {
+                evidence = package.Evidence(cur, chosen, {
                     "registry": registry, "data_folder": DATA_FOLDER, "quiz_folder": QUIZ_FOLDER,
                     "artifact_names": _quiz_artifact_names,
-                }).report()
+                })
+                report = evidence.report()
+                # A historical receipt may change without changing the visible
+                # document (old selected labels are deliberately not exported).
+                # Bind its private proof to the same read-only preview snapshot.
+                seal = hashlib.sha256(package.scope_seal(chosen) + evidence.historical_seal.digest()).digest()
             prompt = cfg.get("ai_study_package_prompt_template", package.DEFAULT_PROMPT)
             return choices, report, prompt, seal
         finally:

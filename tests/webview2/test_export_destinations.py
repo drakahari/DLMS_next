@@ -27,7 +27,7 @@ def directory(path):
     return path
 
 
-@pytest.mark.parametrize('name', ['quiz.txt', 'Library Reference 日本語.txt', 'quiz.zip', 'quiz.csv', 'quiz.apkg'])
+@pytest.mark.parametrize('name', ['quiz.txt', 'Library Reference 日本語.txt', 'quiz.zip', 'quiz.csv', 'quiz.apkg', 'DLMS-AI-Study-Package-CISSP-Real-2027-01-01T123456Z.md'])
 def test_safe_names_preserve_exact_names(name):
     assert exports.safe_name(name) == name
 

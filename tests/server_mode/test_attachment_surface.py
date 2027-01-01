@@ -178,7 +178,7 @@ def test_foreign_or_retired_request_cannot_claim_private_server_destination(tmp_
     assert request.cancelled and not window.download_results and not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize('name',['../outside.txt','C:/elsewhere/other.txt','texte_日本語.txt'])
+@pytest.mark.parametrize('name',['../outside.txt','C:/elsewhere/other.txt','texte_日本語.txt','DLMS-AI-Study-Package-CISSP-Real-2027-01-01T123456Z.md'])
 def test_download_uses_safe_basename_in_fresh_server_staging(tmp_path,name):
     window,page,calls=qt_download_fixture(tmp_path)
     request=Download(page);request.downloadFileName=lambda:name

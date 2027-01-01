@@ -5,6 +5,7 @@
 > **DLMS 3.4.0** · Original and Desktop. [Choose your package](#downloads) · [What's new](#-what-changed-in-340).
 > The [Releases page](https://github.com/drakahari/DLMS_next/releases) is the authority for available packages; see each release's checksums and notes before installing.
 > These packages come from their release tags, not the protected default branch or unreleased source changes in this checkout.
+> The [3.4.1 private development candidate](docs/releases/3.4.1-candidate.md) is in review; the published downloads above remain 3.4.0.
 
 DLMS is a free, open-source learning workspace for students, certification candidates,
 professionals tracking continuing education, and anyone studying independently.

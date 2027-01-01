@@ -1,5 +1,6 @@
 """Actual isolated Firefox geometry and evidence package presentation."""
 import json
+import re
 import sqlite3
 import time
 
@@ -79,6 +80,12 @@ def test_ai_study_package_geometry_all_themes(browser_stack):
         b.click("#aiStudyPackageForm button[type=submit]")
         b.wait_for_page_ready("document.getElementById('aiStudyPackageDownload')")
         assert b.evaluate("document.getElementById('aiStudyPackagePreview').textContent.includes('1 complete verified incorrect responses') && document.getElementById('packagePreview').textContent.includes('2 subjects')")
+        assert b.evaluate("""(()=>{const scope=document.getElementById('packageVerifiedEvidence'), history=document.getElementById('packageHistoricalEvidence');
+          const count=(root,origin,key)=>Number(root.querySelector(`[data-evidence-origin=${origin}] [data-count=${key}]`).textContent);
+          return count(scope,'original','misses')===1 && count(scope,'original','correct')===1
+                 && count(scope,'generated','misses')===0 && count(scope,'generated','correct')===0
+                 && Number(history.querySelector('[data-count=historical-study]').textContent)===0
+                 && document.querySelectorAll('.ai-study-package-subject-evidence').length===2;})()""")
         assert b.evaluate("!packageSubjectPicker.open && packageSubjectCount.textContent==='2 selected' && packageSubjectNames.textContent.includes('Other empty subject')")
         b.evaluate("document.querySelector('#aiStudyPackagePreview details').open=true;true")
         assert b.evaluate("document.querySelector('#aiStudyPackageForm input[name=exam_date]').value === '2027-03-01' && document.querySelector('#aiStudyPackageForm input[name=minutes]').value === '20'")
@@ -112,12 +119,14 @@ def test_ai_study_package_geometry_all_themes(browser_stack):
                 fields, subjects:[...form.querySelectorAll('.ai-study-package-subject-list label')].map(label=>({fit:fits(label,cards[0]),height:label.getBoundingClientRect().height,checked:label.querySelector('input').checked,contained:label.scrollWidth<=label.clientWidth+1})), buttons:[fits(form.querySelector('button'),cards[0]),fits(preview.querySelector('button'),cards[1])],
                 disclosures:preview.querySelector('details').open && fits(preview.querySelector('details'),cards[1]) &&
                   preview.querySelector('details').scrollWidth<=preview.querySelector('details').clientWidth+1,
+                evidence:[...preview.querySelectorAll('.ai-study-package-origin, .ai-study-package-historical-summary, .ai-study-package-subject-evidence')].map(x=>({fit:fits(x,cards[1]),contained:x.scrollWidth<=x.clientWidth+1,padding:parseFloat(getComputedStyle(x).paddingLeft)})),
                 contained:document.documentElement.scrollWidth<=innerWidth+1 && cards.every(c=>c.scrollWidth<=c.clientWidth+1)};
             })()""")
             assert min(geometry["padding"]) >= 16 and geometry["gap"] >= 16, (theme,width,geometry)
             assert all(f["fit"] and f["height"] >= 44 and f["gap"] >= 4 for f in geometry["fields"]), (theme,width,geometry)
             assert len(geometry["subjects"])==80 and sum(f["checked"] for f in geometry["subjects"])==2 and all(f["fit"] and f["height"]>=44 and f["contained"] for f in geometry["subjects"]), (theme,width,geometry)
             assert all(geometry["buttons"]) and geometry["disclosures"] and geometry["contained"], (theme,width,geometry)
+            assert len(geometry["evidence"])==9 and all(x["fit"] and x["contained"] and x["padding"]>=10 for x in geometry["evidence"]), (theme,width,geometry)
             b.click("#packageSubjectPickerSummary")
         b.click("#packageSubjectPickerSummary")
         colors = _theme_contrast_snapshot(b, {
@@ -126,6 +135,9 @@ def test_ai_study_package_geometry_all_themes(browser_stack):
             "minutes": ".ai-study-package-fields input[type=number]",
             "summary": "#aiStudyPackagePreview summary",
             "guidance": ".ai-study-package-guidance p",
+            "verified": "#packageVerifiedEvidence .ai-study-package-origin span",
+            "historical": "#packageHistoricalEvidence .ai-study-package-historical-summary p",
+            "subject_evidence": ".ai-study-package-subject-evidence h4",
         })
         assert all(c["contrast"] >= 4.5 for c in colors.values()), (theme,colors)
         # Navigate to the final row by the real pointer helper, which scrolls
@@ -178,6 +190,8 @@ def test_ai_study_package_multiple_subject_download_and_selection_change(browser
         b.wait_for("!!durableStudySession && document.querySelector('#choices .choice')")
         b.click("#choices .choice[data-index='1']")
         b.wait_for("studyLearningEventSaves.size===0")
+        b.click("#choices .choice[data-index='0']")
+        b.wait_for("studyLearningEventSaves.size===0")
     with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
         ids=[str(conn.execute("SELECT id FROM questions WHERE quiz_id=? ORDER BY id",(qid,)).fetchone()[0]) for qid in quiz_ids]
     # Use the real Mixed Quiz creation route, then record actual Study
@@ -201,9 +215,11 @@ def test_ai_study_package_multiple_subject_download_and_selection_change(browser
             b.wait_for("index==="+str(position))
         b.click("#choices .choice[data-index='1']")
         b.wait_for("studyLearningEventSaves.size===0")
+        b.click("#choices .choice[data-index='0']")
+        b.wait_for("studyLearningEventSaves.size===0")
     with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
         before=conn.execute("SELECT * FROM study_responses ORDER BY rowid").fetchall()
-        assert len(before)==6
+        assert len(before)==12
         assert conn.execute("SELECT count(*) FROM study_responses WHERE was_correct=0").fetchone()[0]==6
     b.context=b.command("browsingContext.create",{"type":"tab"})["context"]
     b.activate()
@@ -225,6 +241,15 @@ def test_ai_study_package_multiple_subject_download_and_selection_change(browser
     b.wait_for_page_ready("packagePreview.textContent.includes('2 subjects')")
     assert b.evaluate("!aiStudyPackageDownload.querySelector('button').disabled && packagePreviewChanged.hidden && !packageSubjectPicker.open && packageSubjectCount.textContent==='2 selected'")
     assert b.evaluate("new FormData(aiStudyPackageDownload).getAll('folder').length===2")
+    assert b.evaluate("""(()=>{const scope=document.getElementById('packageVerifiedEvidence'), rows=document.querySelectorAll('.ai-study-package-subject-evidence');
+        const count=(root,origin,key)=>Number(root.querySelector(`[data-evidence-origin=${origin}] [data-count=${key}]`).textContent);
+        return rows.length===2 && [...rows].every(row=>count(row,'original','misses')===1 && count(row,'original','correct')===1
+            && count(row,'generated','misses')===1 && count(row,'generated','correct')===1)
+            && count(scope,'original','misses')===2 && count(scope,'generated','misses')===2
+            && count(scope,'original','correct')===2 && count(scope,'generated','correct')===2
+            && count(scope,'original','dated-after-miss')===2 && count(scope,'generated','dated-after-miss')===2
+            && [...document.querySelectorAll('#aiStudyPackageForm input[name=folder]')].length===3;
+        })()""")
     # Actual keyboard-native checkbox toggling; resetting exact selection re-enables preview.
     b.activate()
     b.wait_for("document.hasFocus()")
@@ -244,7 +269,7 @@ def test_ai_study_package_multiple_subject_download_and_selection_change(browser
     b.click("#aiStudyPackageDownload button[type=submit]")
     deadline=time.monotonic()+20
     while time.monotonic()<deadline:
-        files=list(browser_server.work_root.glob("firefox-session-*/downloads/DLMS-AI-Study-Package.md"))
+        files=list(browser_server.work_root.glob("firefox-session-*/downloads/DLMS-AI-Study-Package-First-Alpha-and-Second-Beta-*.md"))
         if files:
             text=files[0].read_text()
             try:
@@ -253,12 +278,141 @@ def test_ai_study_package_multiple_subject_download_and_selection_change(browser
             except (ValueError,IndexError):pass
         time.sleep(.1)
     else:raise AssertionError("No complete Markdown attachment")
+    assert re.fullmatch(r"DLMS-AI-Study-Package-First-Alpha-and-Second-Beta-\d{4}-\d{2}-\d{2}T\d{6}Z\.md", files[0].name)
     assert {s["folder"] for s in doc["scope"]["subject_folders"]}==set(subjects[:2])
     assert doc["counts"]["verified_question_versions"]==2
     assert doc["counts"]["complete_verified_misses"]==4
-    assert all(q["miss_count"]==2 and sum(r["origin"]=="verified generated or mixed copy" for r in q["responses"])==1 for q in doc["verified_missed_question_versions"])
+    assert doc["counts"]["verified_original_misses"]==doc["counts"]["verified_generated_or_mixed_misses"]==2
+    assert doc["counts"]["verified_original_correct_responses"]==doc["counts"]["verified_generated_or_mixed_correct_responses"]==2
+    assert all(q["miss_count"]==2 and sum(r["origin"]=="verified generated or mixed copy" for r in q["responses"])==2 for q in doc["verified_missed_question_versions"])
     assert {q["source_subject_folder"] for q in doc["verified_missed_question_versions"]}==set(subjects[:2])
     assert "Unselected Gamma" not in text and "MIX TITLE NOT EXPORTED" not in text
     assert len(files)==1
     with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
         assert conn.execute("SELECT * FROM study_responses ORDER BY rowid").fetchall()==before
+
+
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+def test_ai_study_package_historical_reports_and_no_misses(browser_stack, browser_server):
+    """A saved old-format durable grade is evidence, not a historical key snapshot."""
+    b, base = browser_stack.browser, browser_stack.base_url
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 2)
+    b.navigate(base + "/library")
+    b.wait_for_page_ready("window.dlmsCsrfToken")
+    for name in ("Older study subject", "Empty subject"):
+        assert b.evaluate("""(async()=>{const body=new URLSearchParams({folder:""" + json.dumps(name) + """,csrf_token:window.dlmsCsrfToken});
+            return (await fetch('/add_quiz_folder',{method:'POST',body})).ok;})()""")
+    assert b.evaluate("""(async()=>{const body=new URLSearchParams({folder:'Older study subject',id:""" + json.dumps(str(quiz_id)) + """,csrf_token:window.dlmsCsrfToken});
+        return (await fetch('/move_quiz_folder',{method:'POST',body})).ok;})()""")
+    b.navigate(base + "/quizzes/" + html)
+    _wait_for_quiz_mode_controls(b, 2)
+    b.click(".study-mode-btn")
+    b.wait_for("!!durableStudySession && document.querySelector('#choices .choice')")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    session_id=b.evaluate("durableStudySession.id")
+    study_context=b.context
+    b.context=b.command("browsingContext.create",{"type":"tab"})["context"]
+    b.activate()
+    preview_context=b.context
+    b.navigate(base + "/ai-study-package")
+    b.wait_for_page_ready("document.getElementById('aiStudyPackageForm')")
+    b.click("#packageSubjectPickerSummary")
+    b.click("input[name=folder][value='older study subject']")
+    b.click("#aiStudyPackageForm button[type=submit]")
+    b.wait_for_page_ready("document.getElementById('aiStudyPackageDownload')")
+    assert b.evaluate("""packageNoMisses.textContent.includes('does not prove')
+        && Number(document.querySelector('#packageHistoricalEvidence [data-count=historical-study]').textContent)===0
+        && !document.getElementById('packageSubjectEvidence')""")
+    # The less-proven legacy projection is explicitly omitted, not silently
+    # promoted to historical durable evidence or interpreted as a perfect result.
+    payload={"quizId":quiz_id,"eventId":"synthetic-legacy-projection",
+             "questionOrdinal":1,"questionType":"choice","selected":["B"],"wasCorrect":False}
+    assert b.evaluate("""(async()=>{const f=document.getElementById('aiStudyPackageForm');
+        const r=await fetch('/api/learning-events/study-response',{method:'POST',
+          headers:{'Content-Type':'application/json','X-CSRFToken':f.elements.csrf_token.value},
+          body:JSON.stringify("""+json.dumps(payload)+""")});return r.status;})()""")==200
+    b.click("#aiStudyPackageForm button[type=submit]")
+    b.wait_for_page_ready("document.getElementById('packageNoUsableEvidence')")
+    assert b.evaluate("""!document.getElementById('packageNoMisses')
+        && packageNoUsableEvidence.textContent.includes('missing evidence does not prove a perfect result')
+        && aiStudyPackagePreview.textContent.includes('Legacy Study misses without a verified grading revision')
+        && aiStudyPackagePreview.textContent.includes('Known recorded dates (UTC)')""")
+    # Record the second response through real Study, then model the historical
+    # durable format (version stamps did not exist). Change ONLY that synthetic
+    # session's manifest item, retaining its original response envelope/grade,
+    # ordinal, IDs, timestamps and assessment revision. The separate legacy
+    # endpoint lacks that durable session proof and is intentionally not used.
+    b.context=study_context
+    b.activate()
+    b.click("#nextBtn")
+    b.wait_for("index===1")
+    b.click("#choices .choice[data-index='1']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    b.click("#finishReviewBtn")
+    b.wait_for("studyCompletionMessage.includes('Review completed') && !studyCompletionInProgress")
+    with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
+        session=conn.execute("SELECT manifest_json,completed_at,purpose FROM study_sessions WHERE id=?",(session_id,)).fetchone()
+        assert session and session[1] and session[2]=="regular"
+        manifest=json.loads(session[0])
+        saved=conn.execute("SELECT ordinal,was_correct,question_id FROM study_responses WHERE session_id=? ORDER BY sequence",(session_id,)).fetchall()
+        assert len(saved)==2 and saved[0][:2]==(1,1) and saved[1][:2]==(2,0)
+        item=manifest[1]
+        assert item["id"]==saved[1][2] and "question_evidence_v1" in item
+        item.pop("question_evidence_v1")
+        assert "source_evidence_v1" not in item
+        assert all(item.get(key) is None for key in ("source_id","source_revision","variant"))
+        conn.execute("UPDATE study_sessions SET manifest_json=? WHERE id=?",(json.dumps(manifest),session_id))
+    b.context=preview_context
+    b.activate()
+    # A stale preview must not silently download, even though its picker did
+    # not change. The stale response refreshes evidence instead.
+    stale = b.evaluate("""(async()=>{const f=document.getElementById('aiStudyPackageDownload');
+        const r=await fetch(f.getAttribute('action'),{method:'POST',body:new URLSearchParams(new FormData(f))});
+        return {status:r.status,attachment:r.headers.get('Content-Disposition')};})()""")
+    assert stale == {"status":409,"attachment":None}
+    b.click("#aiStudyPackageForm button[type=submit]")
+    b.wait_for_page_ready("document.querySelector('#packageHistoricalEvidence [data-count=historical-study]')?.textContent==='1'")
+    assert b.evaluate("""(()=>{const h=document.getElementById('packageHistoricalEvidence');
+        return h.querySelector('[data-count=historical-study]').textContent==='1'
+            && h.querySelector('[data-count=current-references]').textContent==='1'
+            && h.textContent.includes('references only') && h.textContent.includes('not as the old wording')
+            && h.textContent.includes('Recorded dates (UTC)')
+            && !document.getElementById('packageNoMisses')
+            && document.querySelector('#packageVerifiedEvidence [data-count=misses]').textContent==='0';})()""")
+    b.click("#packageSubjectPickerSummary")
+    b.click("input[name=folder][value='empty subject']")
+    assert b.evaluate("aiStudyPackageDownload.querySelector('button').disabled")
+    b.click("#aiStudyPackageForm button[type=submit]")
+    b.wait_for_page_ready("packagePreview.textContent.includes('2 subjects')")
+    b.set_viewport(320, 900)
+    assert b.evaluate("""(()=>{const rows=[...document.querySelectorAll('.ai-study-package-subject-evidence')];
+          const old=rows.find(row=>row.textContent.includes('Older study subject'));
+          const empty=rows.find(row=>row.textContent.includes('Empty subject'));
+          return old.querySelector('[data-count=historical-study]').textContent==='1'
+              && old.querySelector('[data-count=current-references]').textContent==='1'
+              && empty.querySelector('[data-evidence-origin=original] [data-count=misses]').textContent==='0'
+              && document.documentElement.scrollWidth<=innerWidth+1;})()""")
+    with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
+        before=(conn.execute("SELECT * FROM study_responses ORDER BY rowid").fetchall(),
+                conn.execute("SELECT * FROM study_legacy_responses ORDER BY rowid").fetchall())
+    b.click("#aiStudyPackageDownload button[type=submit]")
+    deadline=time.monotonic()+20
+    while time.monotonic()<deadline:
+        files=list(browser_server.work_root.glob("firefox-session-*/downloads/DLMS-AI-Study-Package-Empty-subject-and-Older-study-subject-*.md"))
+        if files:
+            try:
+                text=files[0].read_text()
+                doc=json.loads(text.split("\n```json\n",1)[1].rsplit("\n```",1)[0])
+                break
+            except (ValueError,IndexError):pass
+        time.sleep(.1)
+    else:raise AssertionError("No complete Markdown attachment")
+    assert re.fullmatch(r"DLMS-AI-Study-Package-Empty-subject-and-Older-study-subject-\d{4}-\d{2}-\d{2}T\d{6}Z\.md", files[0].name)
+    assert doc["counts"]["historical_study_misses"]==1
+    assert doc["counts"]["historical_study_current_question_references"]==1
+    assert doc["counts"]["complete_verified_misses"]==0
+    assert doc["historical_study_misses_not_version_linked"]
+    with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
+        assert before==(conn.execute("SELECT * FROM study_responses ORDER BY rowid").fetchall(),
+                        conn.execute("SELECT * FROM study_legacy_responses ORDER BY rowid").fetchall())

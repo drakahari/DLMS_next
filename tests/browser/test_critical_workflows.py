@@ -21238,7 +21238,7 @@ def test_ai_study_package_real_folder_preview_download_and_prompt(browser_stack,
     b.click("#aiStudyPackageDownload button[type=submit]")
     deadline=time.monotonic()+20
     while time.monotonic()<deadline:
-        files=list(browser_server.work_root.glob("firefox-session-*/downloads/DLMS-AI-Study-Package.md"))
+        files=list(browser_server.work_root.glob("firefox-session-*/downloads/DLMS-AI-Study-Package-Synthetic-subject-*.md"))
         if files:
             text=files[0].read_text()
             try:
@@ -21247,10 +21247,25 @@ def test_ai_study_package_real_folder_preview_download_and_prompt(browser_stack,
             except (ValueError,IndexError):pass
         time.sleep(.1)
     else:raise AssertionError("No complete Markdown attachment")
+    assert re.fullmatch(r"DLMS-AI-Study-Package-Synthetic-subject-\d{4}-\d{2}-\d{2}T\d{6}Z\.md", files[0].name)
     assert document["counts"]["verified_question_versions"]==1
     group=document["verified_missed_question_versions"][0]
     assert group["miss_count"]==1 and group["correct_response_count"]==1
     assert group["content"]["correct_labels"]==["A"]
+    # A second click must yield another complete file, not overwrite the
+    # original. Firefox normally numbers the name if both exports share a second.
+    first_file, first_bytes = files[0], files[0].read_bytes()
+    b.click("#aiStudyPackageDownload button[type=submit]")
+    deadline=time.monotonic()+20
+    while time.monotonic()<deadline:
+        repeats=[p for p in browser_server.work_root.glob(
+            "firefox-session-*/downloads/DLMS-AI-Study-Package-Synthetic-subject-*.md")
+            if p != first_file and p.read_bytes()==first_bytes]
+        if repeats:
+            break
+        time.sleep(.1)
+    else:raise AssertionError("Repeated export did not produce a separate exact attachment")
+    assert len(repeats)==1 and first_file.read_bytes()==first_bytes
     with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
         assert conn.execute("SELECT * FROM study_responses ORDER BY sequence").fetchall()==before
     b.navigate(base+"/settings/ai")

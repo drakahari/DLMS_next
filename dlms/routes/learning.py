@@ -633,7 +633,7 @@ def ai_study_package(dependencies):
                     error, status = "The evidence, selected folders or prompt changed. Review the refreshed preview and download again.", 409
                 else:
                     response = send_file(BytesIO(data), mimetype="text/markdown", as_attachment=True,
-                                         download_name="DLMS-AI-Study-Package.md", max_age=0)
+                                         download_name=package.download_filename(report), max_age=0)
                     response.headers["Cache-Control"] = "no-store"
                     return response
         except ValueError as exc:

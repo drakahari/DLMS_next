@@ -16526,6 +16526,44 @@ h1, h2, h3 {
     outline: 3px solid var(--theme-accent);
     outline-offset: 2px;
 }
+/* Keep response-source evidence visible and distinct from historical reports.
+   Use the same theme surface and wrap long subject names rather than clipping
+   values or requiring another horizontally scrolling table on narrow screens. */
+.ai-study-package-page .ai-study-package-evidence-section,
+.ai-study-package-page .ai-study-package-breakdown {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+}
+.ai-study-package-page .ai-study-package-origin-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+    gap: 10px;
+    min-width: 0;
+}
+.ai-study-package-page .ai-study-package-origin,
+.ai-study-package-page .ai-study-package-historical-summary,
+.ai-study-package-page .ai-study-package-subject-evidence {
+    display: grid;
+    gap: 7px;
+    min-width: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--theme-border-soft);
+    border-radius: var(--theme-control-radius, 9px);
+    background: var(--semantic-section-surface);
+    color: var(--theme-page-text);
+    line-height: 1.5;
+}
+.ai-study-package-page .ai-study-package-subject-evidence h4 {
+    margin: 0;
+    font: inherit;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+.ai-study-package-page .ai-study-package-subject-evidence .ai-study-package-origin {
+    padding: 10px 12px;
+}
+.ai-study-package-page .ai-study-package-history-dates { overflow-wrap: anywhere; }
 .ai-study-package-page .ai-study-package-panel details {
     padding: 12px 14px;
     border: 1px solid var(--theme-border-soft);
