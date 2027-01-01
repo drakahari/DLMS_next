@@ -66,6 +66,18 @@ class RepositoryAutomationTests(unittest.TestCase):
             + " ".join(f"{name}=={version}" for name, version in native_pins.items()),
         )
         self.assertIn("python -m pip check", text)
+        prerequisite = next(step for step in job["steps"]
+                            if step.get("name") == "Ensure managed backend native import prerequisites")
+        self.assertEqual(prerequisite["shell"], "bash")
+        self.assertEqual(
+            re.findall(r"missing\+=\(([^)]+)\)", prerequisite["run"]),
+            ["libegl1", "libopengl0"],
+        )
+        self.assertIn("if (( ${#missing[@]} )); then", prerequisite["run"])
+        self.assertIn('sudo apt-get install --no-install-recommends -y "${missing[@]}"', prerequisite["run"])
+        self.assertIn("from PySide6.QtCore import qVersion", prerequisite["run"])
+        self.assertIn("from PySide6.QtWebEngineCore import qWebEngineChromiumVersion, qWebEngineVersion", prerequisite["run"])
+        self.assertNotIn("|| true", prerequisite["run"])
         self.assertIn('tools/run_consolidation_checks.py application', text)
         runner = (ROOT / 'tools/run_consolidation_checks.py').read_text(encoding='utf-8')
         self.assertIn("'-m', 'not browser'", runner)

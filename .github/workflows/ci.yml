@@ -52,6 +52,21 @@ jobs:
       - name: Check installed dependency consistency
         run: python -m pip check
 
+      - name: Ensure managed backend native import prerequisites
+        # Hosted Ubuntu images may omit the exact two graphics loaders used
+        # by the existing Desktop contracts. Do not install if already present.
+        shell: bash
+        run: |
+          loader_cache=$(ldconfig -p)
+          missing=()
+          grep -Fq 'libEGL.so.1 (' <<< "$loader_cache" || missing+=(libegl1)
+          grep -Fq 'libOpenGL.so.0 (' <<< "$loader_cache" || missing+=(libopengl0)
+          if (( ${#missing[@]} )); then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y "${missing[@]}"
+          fi
+          python -c "from PySide6.QtCore import qVersion; from PySide6.QtWebEngineCore import qWebEngineChromiumVersion, qWebEngineVersion; print(qVersion(), qWebEngineVersion(), qWebEngineChromiumVersion())"
+
       - name: Check changed-line whitespace
         shell: bash
         run: |
