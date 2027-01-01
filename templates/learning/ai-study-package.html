@@ -40,12 +40,19 @@
         <input type="hidden" name="action" value="preview">
         <fieldset class="ai-study-package-subjects" aria-describedby="packageSubjectHelp">
           <legend>Subject folders</legend>
-          <p id="packageSubjectHelp">Check at least one folder. Select additional folders if you want to study across subjects.</p>
-          <div class="ai-study-package-subject-list">
-          {% for folder in folders %}
-            <label><input type="checkbox" name="folder" value="{{ folder.key }}" {% if folder.key in selected %}checked{% endif %}><span>{{ folder.name }} · {{ folder.members|length }} original quiz{{ '' if folder.members|length == 1 else 'zes' }}{% if folder.hidden %} · Hidden{% endif %}</span></label>
-          {% endfor %}
-          </div>
+          <p id="packageSubjectHelp">Open the dropdown and check one or more folders.</p>
+          {% set chosen_names = folders | selectattr('key', 'in', selected) | map(attribute='name') | list %}
+          <details class="ai-study-package-subject-picker" id="packageSubjectPicker">
+            <summary id="packageSubjectPickerSummary">
+              <strong id="packageSubjectCount">{% if chosen_names %}{{ chosen_names|length }} selected{% else %}Choose subject folders{% endif %}</strong>
+              <span class="ai-study-package-selected-names" id="packageSubjectNames" {% if not chosen_names %}hidden{% endif %}>{{ chosen_names[:2] | join(', ') }}{% if chosen_names|length > 2 %} + {{ chosen_names|length - 2 }} more{% endif %}</span>
+            </summary>
+            <div class="ai-study-package-subject-list">
+            {% for folder in folders %}
+              <label><input type="checkbox" name="folder" value="{{ folder.key }}" data-folder-name="{{ folder.name }}" {% if folder.key in selected %}checked{% endif %}><span>{{ folder.name }} · {{ folder.members|length }} original quiz{{ '' if folder.members|length == 1 else 'zes' }}{% if folder.hidden %} · Hidden{% endif %}</span></label>
+            {% endfor %}
+            </div>
+          </details>
         </fieldset>
         <div class="ai-study-package-fields">
           <label>Exam date (optional, shared) <input type="date" name="exam_date" value="{{ exam_date }}"></label>
@@ -94,6 +101,20 @@ document.getElementById('menuButton')?.addEventListener('click', function(){cons
 // checks the authenticated request and fresh evidence seal.
 const packageForm = document.getElementById('aiStudyPackageForm');
 const packageDownload = document.getElementById('aiStudyPackageDownload');
+// Keep the native disclosure summary useful even when the long list is
+// closed. The underlying checkboxes remain normal successful form controls.
+if (packageForm) {
+    const count = document.getElementById('packageSubjectCount');
+    const names = document.getElementById('packageSubjectNames');
+    const updateSubjects = () => {
+        const selectedNames = [...packageForm.querySelectorAll('input[name=folder]:checked')].map(input => input.dataset.folderName);
+        count.textContent = selectedNames.length ? selectedNames.length + ' selected' : 'Choose subject folders';
+        names.textContent = selectedNames.slice(0, 2).join(', ') + (selectedNames.length > 2 ? ' + ' + (selectedNames.length - 2) + ' more' : '');
+        names.hidden = !selectedNames.length;
+    };
+    packageForm.addEventListener('change', updateSubjects);
+    updateSubjects();
+}
 if (packageForm && packageDownload) {
     const scope = form => {
         const data = new FormData(form);

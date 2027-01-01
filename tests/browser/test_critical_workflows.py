@@ -21223,6 +21223,7 @@ def test_ai_study_package_real_folder_preview_download_and_prompt(browser_stack,
     b.navigate(base+"/learning-intelligence")
     b.click('a[href="/ai-study-package"]')
     b.wait_for("document.getElementById('aiStudyPackageForm') !== null")
+    b.click("#packageSubjectPickerSummary")
     b.click("#aiStudyPackageForm input[name=folder][value='synthetic subject']")
     b.command('browsingContext.setViewport', {'context':b.context,'viewport':{'width':390,'height':844}})
     b.click("#aiStudyPackageForm button[type=submit]")

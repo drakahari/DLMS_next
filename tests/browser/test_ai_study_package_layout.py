@@ -38,6 +38,14 @@ def test_ai_study_package_geometry_all_themes(browser_stack):
     # and the combined empty-evidence count in every rendered theme.
     assert b.evaluate("""(async()=>{const body=new URLSearchParams({folder:'Other empty subject',csrf_token:window.dlmsCsrfToken});
         return (await fetch('/add_quiz_folder',{method:'POST',body})).ok;})()""")
+    # Populate a deliberately large synthetic configured folder catalog
+    # without eighty unrelated application writes. The other two folders
+    # above were created through the ordinary Library route.
+    portal_path=browser_stack.data_root/"config/portal.json"
+    cfg=json.loads(portal_path.read_text())
+    extra=[f"Archived practice {i:02d} " + "long subject name " * 7 for i in range(1,79)]
+    cfg["quiz_folders"] += [name.strip() for name in extra]
+    portal_path.write_text(json.dumps(cfg))
     b.navigate(base + "/quizzes/" + html)
     _wait_for_quiz_mode_controls(b, 2)
     b.click(".study-mode-btn")
@@ -60,15 +68,30 @@ def test_ai_study_package_geometry_all_themes(browser_stack):
             assert gap >= 16, (theme, width, gap)
         b.click('a[href="/ai-study-package"]')
         b.wait_for_page_ready("document.getElementById('aiStudyPackageForm')")
-        assert b.evaluate("""(()=>{const f=document.getElementById('aiStudyPackageForm');const checks=[...f.querySelectorAll('[name=folder]')];checks.forEach(c=>c.click());
-            f.elements.exam_date.value='2027-03-01';f.elements.minutes.value='20';return checks.length===2 && checks.every(c=>c.checked) && f.checkValidity()})()""")
+        assert b.evaluate("!packageSubjectPicker.open && packageSubjectCount.textContent==='Choose subject folders' && packageSubjectNames.hidden")
+        b.click("#packageSubjectPickerSummary")
+        assert b.evaluate("""(()=>{const f=document.getElementById('aiStudyPackageForm');const checks=[...f.querySelectorAll('[name=folder]')];
+            checks.slice(0,2).forEach(c=>c.click());
+            f.elements.exam_date.value='2027-03-01';f.elements.minutes.value='20';return checks.length===80 && checks.filter(c=>c.checked).length===2 && f.checkValidity()})()""")
+        assert b.evaluate("packageSubjectCount.textContent==='2 selected' && packageSubjectNames.textContent.includes('Other empty subject')")
+        b.click("#packageSubjectPickerSummary")
+        assert b.evaluate("!packageSubjectPicker.open && document.querySelector('.ai-study-package-subject-list').getClientRects().length===0")
         b.click("#aiStudyPackageForm button[type=submit]")
         b.wait_for_page_ready("document.getElementById('aiStudyPackageDownload')")
         assert b.evaluate("document.getElementById('aiStudyPackagePreview').textContent.includes('1 complete verified incorrect responses') && document.getElementById('packagePreview').textContent.includes('2 subjects')")
+        assert b.evaluate("!packageSubjectPicker.open && packageSubjectCount.textContent==='2 selected' && packageSubjectNames.textContent.includes('Other empty subject')")
         b.evaluate("document.querySelector('#aiStudyPackagePreview details').open=true;true")
         assert b.evaluate("document.querySelector('#aiStudyPackageForm input[name=exam_date]').value === '2027-03-01' && document.querySelector('#aiStudyPackageForm input[name=minutes]').value === '20'")
         for width in (1440, 768, 390, 320):
             b.set_viewport(width, 900)
+            compact=b.evaluate("""(()=>{const picker=document.getElementById('packageSubjectPicker'), summary=document.getElementById('packageSubjectPickerSummary'), list=picker.querySelector('.ai-study-package-subject-list');
+                return {closed:!picker.open,height:picker.getBoundingClientRect().height,summaryHeight:summary.getBoundingClientRect().height,hidden:list.getClientRects().length===0,contained:picker.scrollWidth<=picker.clientWidth+1}})()""")
+            assert compact["closed"] and compact["hidden"] and compact["contained"] and 44<=compact["height"]<=100, (theme,width,compact)
+            b.click("#packageSubjectPickerSummary")
+            assert b.evaluate("packageSubjectPicker.open")
+            scroll=b.evaluate("""(()=>{const list=document.querySelector('.ai-study-package-subject-list');
+                return {client:list.clientHeight,scroll:list.scrollHeight,overflow:getComputedStyle(list).overflowY}})()""")
+            assert 100<=scroll["client"]<=320 and scroll["scroll"]>scroll["client"] and scroll["overflow"]=="auto", (theme,width,scroll)
             # Global hover animation intentionally scales buttons by 3%.
             # Measure normal layout rather than a pointer left over the CTA.
             b.command('input.performActions', {'context': b.context, 'actions': [
@@ -93,8 +116,10 @@ def test_ai_study_package_geometry_all_themes(browser_stack):
             })()""")
             assert min(geometry["padding"]) >= 16 and geometry["gap"] >= 16, (theme,width,geometry)
             assert all(f["fit"] and f["height"] >= 44 and f["gap"] >= 4 for f in geometry["fields"]), (theme,width,geometry)
-            assert len(geometry["subjects"])==2 and all(f["fit"] and f["height"]>=44 and f["checked"] and f["contained"] for f in geometry["subjects"]), (theme,width,geometry)
+            assert len(geometry["subjects"])==80 and sum(f["checked"] for f in geometry["subjects"])==2 and all(f["fit"] and f["height"]>=44 and f["contained"] for f in geometry["subjects"]), (theme,width,geometry)
             assert all(geometry["buttons"]) and geometry["disclosures"] and geometry["contained"], (theme,width,geometry)
+            b.click("#packageSubjectPickerSummary")
+        b.click("#packageSubjectPickerSummary")
         colors = _theme_contrast_snapshot(b, {
             "subject": ".ai-study-package-subject-list label span",
             "date": ".ai-study-package-fields input[type=date]",
@@ -103,7 +128,16 @@ def test_ai_study_package_geometry_all_themes(browser_stack):
             "guidance": ".ai-study-package-guidance p",
         })
         assert all(c["contrast"] >= 4.5 for c in colors.values()), (theme,colors)
-        print("PASS", theme, "CTA and package 1440/768/390/320")
+        # Navigate to the final row by the real pointer helper, which scrolls
+        # the independently bounded list. Selection updates the closed summary
+        # and stale-preview lock; reverting the checkbox restores the preview.
+        b.click(".ai-study-package-subject-list label:last-child input")
+        assert b.evaluate("document.querySelector('.ai-study-package-subject-list').scrollTop>0 && packageSubjectCount.textContent==='3 selected' && packageSubjectNames.textContent.includes('+ 1 more') && aiStudyPackageDownload.querySelector('button').disabled")
+        b.click(".ai-study-package-subject-list label:last-child input")
+        assert b.evaluate("packageSubjectCount.textContent==='2 selected' && !aiStudyPackageDownload.querySelector('button').disabled")
+        b.click("#packageSubjectPickerSummary")
+        assert b.evaluate("!packageSubjectPicker.open && packageSubjectCount.textContent==='2 selected'")
+        print("PASS", theme, "CTA and compact 80-folder picker 1440/768/390/320")
     # An invalid optional field is rejected by the actual server even if a
     # client bypasses native validation. Ensure its error card is contained.
     b.evaluate("""(()=>{const f=document.getElementById('aiStudyPackageForm');f.elements.minutes.value='1441';f.submit();return true})()""")
@@ -177,26 +211,36 @@ def test_ai_study_package_multiple_subject_download_and_selection_change(browser
     b.wait_for_page_ready("document.getElementById('aiStudyPackageForm')")
     b.set_viewport(390,900)
     # Select one normal folder using actual click, preview one subject.
+    assert b.evaluate("!packageSubjectPicker.open && packageSubjectCount.textContent==='Choose subject folders'")
+    b.click("#packageSubjectPickerSummary")
     b.click("input[name=folder][value='first alpha']")
     b.click("#aiStudyPackageForm button[type=submit]")
     b.wait_for_page_ready("document.getElementById('aiStudyPackageDownload')")
-    assert b.evaluate("packagePreview.textContent.includes('First Alpha')")
+    assert b.evaluate("packagePreview.textContent.includes('First Alpha') && !packageSubjectPicker.open && packageSubjectCount.textContent==='1 selected' && packageSubjectNames.textContent==='First Alpha'")
+    b.click("#packageSubjectPickerSummary")
     # Add second subject and confirm stale download cannot be taken by mistake.
     b.click("input[type=checkbox][name=folder][value='second beta']")
     assert b.evaluate("aiStudyPackageDownload.querySelector('button').disabled && !packagePreviewChanged.hidden")
     b.click("#aiStudyPackageForm button[type=submit]")
     b.wait_for_page_ready("packagePreview.textContent.includes('2 subjects')")
-    assert b.evaluate("!aiStudyPackageDownload.querySelector('button').disabled && packagePreviewChanged.hidden")
+    assert b.evaluate("!aiStudyPackageDownload.querySelector('button').disabled && packagePreviewChanged.hidden && !packageSubjectPicker.open && packageSubjectCount.textContent==='2 selected'")
     assert b.evaluate("new FormData(aiStudyPackageDownload).getAll('folder').length===2")
     # Actual keyboard-native checkbox toggling; resetting exact selection re-enables preview.
     b.activate()
     b.wait_for("document.hasFocus()")
+    b.evaluate("packageSubjectPickerSummary.focus();true")
+    assert b.evaluate("document.activeElement===packageSubjectPickerSummary")
+    b.press_key("\ue00d")
+    assert b.evaluate("packageSubjectPicker.open")
     b.evaluate("document.querySelector('input[type=checkbox][value=\"second beta\"]').focus();true")
     assert b.evaluate("document.activeElement.value === 'second beta'")
     b.press_key("\ue00d")
     assert b.evaluate("aiStudyPackageDownload.querySelector('button').disabled")
     b.press_key("\ue00d")
-    assert b.evaluate("!aiStudyPackageDownload.querySelector('button').disabled")
+    assert b.evaluate("!aiStudyPackageDownload.querySelector('button').disabled && packageSubjectCount.textContent==='2 selected'")
+    b.evaluate("packageSubjectPickerSummary.focus();true")
+    b.press_key("\ue00d")
+    assert b.evaluate("!packageSubjectPicker.open")
     b.click("#aiStudyPackageDownload button[type=submit]")
     deadline=time.monotonic()+20
     while time.monotonic()<deadline:

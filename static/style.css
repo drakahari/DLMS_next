@@ -16435,26 +16435,43 @@ h1, h2, h3 {
     background: var(--semantic-section-surface);
 }
 .ai-study-package-page .ai-study-package-panel form { display: grid; gap: 14px; margin: 0; min-width: 0; }
-/* Native checkboxes work with pointer, touch and keyboard without modifier
-   keys. The scrollable list keeps large Libraries from crowding the form. */
+/* A native disclosure keeps the picker compact until needed. Checkboxes
+   remain normal form controls, usable without modifier keys or custom focus
+   management. The opened list scrolls independently for large Libraries. */
 .ai-study-package-page .ai-study-package-subjects {
     display: grid;
     gap: 10px;
     min-width: 0;
     margin: 0;
-    padding: 12px 14px;
-    border: 1px solid var(--theme-border-soft);
-    border-radius: var(--theme-control-radius, 9px);
+    padding: 0;
+    border: 0;
 }
-.ai-study-package-page .ai-study-package-subjects legend { font-weight: 600; padding-inline: 4px; }
+.ai-study-package-page .ai-study-package-subjects legend { font-weight: 600; padding: 0 0 6px; }
+.ai-study-package-page .ai-study-package-panel .ai-study-package-subject-picker { padding: 0; min-width: 0; }
+.ai-study-package-page .ai-study-package-subject-picker summary {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 10px 14px;
+}
+.ai-study-package-page .ai-study-package-selected-names:not([hidden]) {
+    display: block;
+    margin-top: 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: normal;
+}
 .ai-study-package-page .ai-study-package-subject-list {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
-    gap: 8px;
-    max-height: 20rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    box-sizing: border-box;
+    max-height: min(20rem, 320px, 48vh);
     overflow-y: auto;
-    padding: 4px;
+    padding: 8px 12px 12px;
+    border-top: 1px solid var(--theme-border-soft);
 }
+.ai-study-package-page .ai-study-package-subject-picker:not([open]) .ai-study-package-subject-list { display: none; }
 .ai-study-package-page .ai-study-package-subject-list label {
     display: flex;
     align-items: start;
