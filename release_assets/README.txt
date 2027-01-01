@@ -1,25 +1,28 @@
-DLMS 3.3.13
+DLMS 3.4.0
 ==========
 
-Package guide for Original DLMS. Check the matching release notes for available
-downloads and the platforms tested for that release.
+Package guide for Original DLMS. This 3.4.0 source candidate is private and
+not a published or platform-qualified release. The target filenames below
+illustrate expected package naming; they are not available download claims.
+See the candidate notes for feature scope.
 
 DLMS is a local-first learning, quiz, study, analytics, and content-import
 application. It runs on your computer and opens its interface in your web
 browser.
 
-Verify the exact filename and SHA-256 against the matching GitHub release.
+For private testing, verify the supplied exact filename and SHA-256 receipt.
+For a published package, verify against its matching GitHub release.
 Keep the corresponding source and platform notices with the package.
 Back up your data before upgrading. Test using a disposable profile.
 
 CHOOSE THE PACKAGE FOR YOUR SYSTEM
 
-- Fedora 44: DLMS-3.3.13-fedora44-x86_64.tar.gz
-- Fedora 45: DLMS-3.3.13-fedora45-x86_64.tar.gz
-- Ubuntu 24.04: DLMS-3.3.13-ubuntu24.04-x86_64.tar.gz
-- Ubuntu 26.04: DLMS-3.3.13-ubuntu26.04-x86_64.tar.gz
-- Windows 11: DLMS-3.3.13-windows11-x86_64.zip
-- macOS Apple Silicon: DLMS-3.3.13-macos-arm64.zip
+- Fedora 44: DLMS-3.4.0-fedora44-x86_64.tar.gz
+- Fedora 45: DLMS-3.4.0-fedora45-x86_64.tar.gz
+- Ubuntu 24.04: DLMS-3.4.0-ubuntu24.04-x86_64.tar.gz
+- Ubuntu 26.04: DLMS-3.4.0-ubuntu26.04-x86_64.tar.gz
+- Windows 11: DLMS-3.4.0-windows11-x86_64.zip
+- macOS Apple Silicon: DLMS-3.4.0-macos-arm64.zip
 
 Linux packages target their named distributions. Check the matching release
 notes for tested configurations; one package is not universal across distributions.
@@ -32,7 +35,7 @@ sample_quiz.txt are all directly at the archive root, with no wrapper folder.
 
 UPGRADING AN EXISTING ORIGINAL PROFILE TO SCHEMA 14
 
-DLMS 3.3.13 retains schema 14. A working schema 14 profile does not require
+DLMS 3.4.0 retains schema 14. A working schema 14 profile does not require
 a new migration; keep your normal backup before updating.
 
 Before normal launch, a profile from schema 13 or earlier requires an explicit
@@ -46,10 +49,10 @@ QUIZAPP_DATA_DIR configuration (or the same default data location and account)
 as your previous installation. Examples:
 
    Linux (use your actual target filename):
-   ./DLMS-3.3.13-fedora44-x86_64 --upgrade-history-offline
+   ./DLMS-3.4.0-fedora44-x86_64 --upgrade-history-offline
 
    Windows PowerShell:
-   .\DLMS-3.3.13-windows11-x86_64.exe --upgrade-history-offline
+   .\DLMS-3.4.0-windows11-x86_64.exe --upgrade-history-offline
 
    macOS Terminal (from the folder containing DLMS.app):
    ./DLMS.app/Contents/MacOS/DLMS --upgrade-history-offline
@@ -68,18 +71,18 @@ Linux
 2. Open a terminal in the extracted package folder.
 3. Run the executable, for example:
 
-   ./DLMS-3.3.13-fedora44-x86_64
+   ./DLMS-3.4.0-fedora44-x86_64
 
 The executable permission is preserved by the archive. If another transfer
 method removed it, restore it with:
 
-   chmod +x DLMS-3.3.13-<platform>-x86_64
+   chmod +x DLMS-3.4.0-<platform>-x86_64
 
 Windows 11
 
 1. Extract the ZIP package.
 2. Open the extracted package folder.
-3. Double-click DLMS-3.3.13-windows11-x86_64.exe.
+3. Double-click DLMS-3.4.0-windows11-x86_64.exe.
 
 Windows may display Microsoft Defender SmartScreen for an unsigned download.
 Verify the package SHA-256 checksum and that the file came from the official
@@ -92,7 +95,7 @@ macOS Apple Silicon
    to Applications.
 3. Open DLMS.app from Finder or Applications.
 
-DLMS 3.3.13 is not notarized, so macOS may require approval in System Settings >
+No notarization is claimed for this candidate. macOS may require approval in System Settings >
 Privacy & Security. Use Open Anyway only when macOS offers it for this app,
 after verifying the package SHA-256 checksum and the official download source.
 Follow the displayed confirmation. Stop for malware, damage, unavailable approval,

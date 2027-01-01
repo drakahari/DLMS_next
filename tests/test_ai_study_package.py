@@ -199,6 +199,12 @@ class AIStudyPackageTests(TestCase):
         r=self.client.post("/settings/ai/save",headers=self.headers,data={"ai_study_package_prompt_template":""})
         self.assertEqual(r.status_code,302)
         self.assertEqual(dlms.load_portal_config()["ai_study_package_prompt_template"],ai_study_package.DEFAULT_PROMPT)
+        _, text = self.export()
+        self.assertIn("Distinguish facts in the question stem", text)
+        self.assertIn("Explicitly flag contradictions and unsupported assumptions", text)
+        self.assertIn("do not silently change a recorded key or grade", text)
+        self.assertIn("at least one fresh scenario", text)
+        self.assertIn("answer and rationale separately", text)
 
     def test_mixed_quiz_provenance_only_selected_subject(self):
         self.subject(self.quiz_id)
