@@ -15,8 +15,8 @@ python app.py
 ```
 
 On Windows activate with `.venv\Scripts\activate`. Compatible dependency ranges
-are in `requirements.txt`. The 3.3.6 candidate inherits the 3.3.3 runtime
-pins in `requirements-lock.txt`. Dependency review remains open. Use a
+are in `requirements.txt`. The 3.4.0 release retains the 3.3.13 runtime
+pins in `requirements-lock.txt`. Dependency advisories must be monitored; source or packaging changes require separate qualification. Use a
 disposable profile with synthetic data. Source OCR needs the local dependencies
 in [OCR packaging](OCR_PACKAGING.md); packaged apps already carry their OCR runtime.
 
@@ -50,12 +50,12 @@ or TLS and must not be exposed directly to the public Internet. See
 Use [Native Release Verification](RELEASE_VERIFICATION.md) and
 [OCR packaging](OCR_PACKAGING.md) for maintained tools and prerequisites. Historic
 3.3.0 target examples there remain historical; they are not current download claims.
-For an authorized build after the [candidate checks](releases/3.3.6-candidate.md),
+For an authorized build after the [release verification](RELEASE_VERIFICATION.md),
 select the actual platform and exact source.
 
 ```sh
 python -m pip install -r requirements-build.txt
-python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.3.6
+python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.4.0
 ```
 
 Build natively in isolated paths. For Mac diagnosis, the native

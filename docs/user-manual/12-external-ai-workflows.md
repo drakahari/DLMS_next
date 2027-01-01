@@ -16,6 +16,7 @@ may have its own access rules and privacy terms.
 | --- | --- | --- | --- |
 | **External AI Quiz Builder — Choice questions** | A structured quiz prompt | JSON text | A normal choice quiz after validation and Review & Repair |
 | **External AI Quiz Builder — Matching / terminology** | A structured matching prompt | JSON text | A normal matching quiz after validation and Review & Repair |
+| **AI Study Package** | One reviewed Markdown file of verified recorded misses and subsequent responses from selected subjects | No required import | A private, evidence-bounded tutor conversation |
 | **AI Study Pack Builder** | A pack request and format contract | A downloadable Study Pack ZIP | A validated Content Pack installed for use under Study Packs |
 | **AI explanation helper** | A prompt about one or more questions | Nothing is imported automatically | An external conversation for additional explanation |
 | **Law Case Review prompt/import** | A requested case-study packet outline | Structured case-packet text | A saved import and, after preview, a Case Review |
@@ -36,6 +37,46 @@ bad pairings, malformed structure, or unsafe fields. DLMS validates structure
 and prevents unsupported content from being published blindly, but validation
 cannot prove educational accuracy. Compare important material with trustworthy
 sources and use Review & Repair deliberately.
+
+## Prepare an AI Study Package
+
+The **AI Study Package** is different from an AI Study Pack Builder request or
+quiz-generation prompt. It is a read-only export of recorded learning evidence
+for a tutor, not a new quiz or a grade report.
+
+1. Open **Learning Intelligence → Prepare AI Study Package**.
+2. Open **Choose subject folders** and check one or more user-created subject
+   folders. The dropdown shows the selected count and names; scroll inside it
+   for a long list. Generated or Completed Generated Practice are not subjects.
+3. Optionally enter a shared exam date and total daily study minutes.
+4. Choose **Preview package**. Read the exact subjects, evidence counts,
+   limitations and omissions. A change to the selection or evidence requires
+   a fresh preview.
+5. Choose **Download AI Study Package (.md)**. In Desktop, follow the native
+   Save As result; choose a permitted destination outside managed app data.
+   Review the file before sharing.
+6. Start a new chat with your chosen AI, attach the file, and ask it to follow
+   the included tutor instructions. No separate prompt is required.
+
+DLMS includes supported original quizzes in the selected folders, even when
+hidden or excluded from Learning Scope. Verified generated and mixed practice
+follow their original source/version rather than their generated group. It
+retains distinct verified versions and separates recorded complete incorrect
+answers from later correct responses, historical snapshots and omissions.
+Unanswered or partial responses are not graded misses. Media-dependent content,
+unverified or unavailable evidence may be omitted or reported separately.
+Accuracy in the package is about the exported missed-question evidence, not a
+whole-subject score, certification prediction, or proof of mastery.
+
+In **Settings → AI Integration**, the **AI Study Package prompt** can be customized.
+Use **Reset to Default AI Study Package Prompt** to restore this field and save
+AI settings when ready. Custom instructions do not remove the evidence boundaries.
+
+The package is plain text and may contain question text, choices, answer keys,
+explanations and learning records. DLMS neither calls an AI provider nor
+automatically uploads the file. Do not share sensitive, licensed or personal
+content without permission. The export does not modify stored questions,
+grades, answers or study history. Treat tutor advice as guidance to verify.
 
 ## Build choice questions from structured text
 

@@ -9,14 +9,14 @@ manual.
 ## Current native package targets
 
 Use [Choose your DLMS](../choose-your-dlms.md#downloads-stable-original-and-desktop)
-for stable **Original DLMS 3.3.3** and **DLMS Desktop 3.3.3** downloads and
+for stable **Original DLMS 3.4.0** and **DLMS Desktop 3.4.0** downloads and
 tested configurations. Original opens in a browser; Desktop opens a dedicated
 window. Their packages, launch procedures, and data locations are not
 interchangeable.
 
 For browser-edition installation commands, see
 [Installation and First Launch](02-installation-and-first-launch.md). Follow the
-specific Desktop release instructions for its AppImage, manager bundle, Windows
+specific Desktop release instructions for its AppImage, Windows
 installer or Mac DMG. A Linux build target does not prove universal distribution
 compatibility, and native acceptance on one OS does not qualify another.
 

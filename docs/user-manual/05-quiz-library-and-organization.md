@@ -73,7 +73,9 @@ in another folder.
 
 Select a folder header or its disclosure control to collapse or expand the
 section. The down-pointing indicator means expanded; the right-pointing
-indicator means collapsed.
+indicator means collapsed. Use **Collapse folders** or **Expand folders** to
+change the eligible rendered folders together; this changes only their display,
+not their contents or visibility. Search and folder tools appear before the quiz list.
 
 ### Hide a folder or quiz
 

@@ -42,7 +42,11 @@ No prior session, incomplete response, or assistance-only action is counted.
 If over 100 are eligible, DLMS refuses rather than silently truncating the set;
 use the broader Study mistakes composer for smaller selections. The saved
 original review, Learning Scope preferences and existing composition passes
-remain unchanged. Desktop Local does not offer this action.
+remain unchanged. When saved completion confirms zero complete graded misses,
+DLMS shows **No missed questions to practice** instead of an empty practice
+action. Unanswered or partial responses are not incorrect grades; unavailable
+source evidence is not treated as perfect performance. Desktop Local does not
+offer this action.
 
 ## Start with Study next
 

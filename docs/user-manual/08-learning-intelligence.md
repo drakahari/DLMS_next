@@ -16,6 +16,18 @@ Use this area when you want to answer questions such as:
 Learning Intelligence is a guide for choosing study work. Its indicators are
 not course grades, diagnoses, or permanent judgments about what you know.
 
+## Prepare a study package for an AI tutor
+
+Use **Prepare AI Study Package** to turn verified recorded missed responses from
+one or more selected original subject folders into one local Markdown file.
+A later correct response is useful evidence, not proof of mastery. Folder
+visibility and Learning Scope do not change this explicit export selection.
+For the compact dropdown, preview, tutor prompt and privacy steps see
+[Prepare an AI Study Package](12-external-ai-workflows.md#prepare-an-ai-study-package).
+
+Use **Collapse concepts** or **Expand concepts** to change the Concept performance
+section's visibility without changing its saved evidence or filters.
+
 ## Choose your Learning Scope
 
 **Learning Scope** answers “What am I actively studying now?” All folders,
