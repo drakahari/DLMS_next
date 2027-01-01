@@ -4,7 +4,8 @@
 
 Security reports are accepted for the latest published DLMS release and the
 current development branch. The [Releases page](https://github.com/drakahari/DLMS_next/releases)
-identifies the latest stable release, [3.3.7](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7).
+identifies the latest stable release. At private 3.4.0 preparation, the published
+reference release is [3.3.13](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.13).
 Development and unreleased candidate source are not published packages; the
 protected default branch is not the authority for download availability.
 Older releases do not routinely receive separate fixes; a correction may be
@@ -12,7 +13,7 @@ provided only in the next release.
 
 | Version | Status |
 | --- | --- |
-| 3.3.7 (latest published release) | Security reports accepted |
+| Latest published release | Security reports accepted |
 | Current development branch | Development source; reports accepted |
 | Older releases | Not routinely supported |
 

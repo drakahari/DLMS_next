@@ -2,11 +2,11 @@
 
 DLMS has two supported interface choices. Browser-based DLMS is **not
 server-only**. Desktop is **not a replacement requirement** for existing users.
-Both editions can run locally. **Original DLMS 3.3.7 and DLMS Desktop 3.3.7**
+Both editions can run locally. **Original DLMS 3.3.13 and DLMS Desktop 3.3.13**
 are available as stable downloads for Windows, macOS, and Linux.
 
-The links below are the published 3.3.7 downloads. The
-[earlier candidate notes](releases/3.3.6-candidate.md) are a preparation record,
+The links below are the published 3.3.13 downloads. The
+[3.4.0 candidate notes](releases/3.4.0-candidate.md) are a preparation record,
 not the published release or a promise that later source edits are included.
 
 ## Start with your use case
@@ -32,10 +32,10 @@ for your platform. Desktop is optional, not a replacement for Original.
 
 | Edition | Current release, checksums and companions |
 | --- | --- |
-| Original 3.3.7 | [Fedora 44, Ubuntu 24.04/26.04, Windows 11, and Apple Silicon Mac packages](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) |
-| Desktop 3.3.7 — Linux | [x86-64 AppImage and separate managed package](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-linux) |
-| Desktop 3.3.7 — Windows | [Windows 11 x86-64 installer](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-windows) |
-| Desktop 3.3.7 — Mac | [Apple Silicon DMG](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-macos) |
+| Original 3.3.13 | [Fedora 44/45, Ubuntu 24.04/26.04, Windows 11, and Apple Silicon Mac packages](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.13) |
+| Desktop 3.3.13 — Linux | [x86-64 AppImage](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.13-linux) |
+| Desktop 3.3.13 — Windows | [Windows 11 x86-64 installer](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.13-windows) |
+| Desktop 3.3.13 — Mac | [Apple Silicon DMG](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.13-macos) |
 
 Ordinary users need their app download, not Python, build tools or all source archives.
 Retain the matching notices, source, and replacement materials when redistributing.
@@ -49,22 +49,22 @@ Normal AppImage mounting requires FUSE. Save the AppImage somewhere you will kee
 then make it executable and open it:
 
 ```sh
-chmod u+x DLMS-Desktop-3.3.7-linux-x86_64.AppImage
-./DLMS-Desktop-3.3.7-linux-x86_64.AppImage
+chmod u+x DLMS-Desktop-3.3.13-linux-x86_64.AppImage
+./DLMS-Desktop-3.3.13-linux-x86_64.AppImage
 ```
 
 If FUSE is unavailable, use the supported extracted launcher instead:
 
 ```sh
-./DLMS-Desktop-3.3.7-linux-x86_64.AppImage --appimage-extract
+./DLMS-Desktop-3.3.13-linux-x86_64.AppImage --appimage-extract
 ./squashfs-root/AppRun
 ```
 
 Extract into a fresh directory. Keep Chromium sandboxing enabled and do not run as
-root. See the [Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-linux)
+root. See the [Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.13-linux)
 for the tested setups; one tested configuration does not qualify every distribution.
 
-The separate managed `.tar.zst` payload uses a different launcher/profile contract.
+The 3.3.13 Linux Desktop release is AppImage-only. Earlier managed `.tar.zst` payloads use a different launcher/profile contract.
 It is not a drop-in replacement for an AppImage, or permission to overwrite an
 existing managed installation. Preserve its data root and launcher when planning an update.
 
@@ -78,13 +78,13 @@ Download the current release's Setup.exe, check its SHA-256, close any existing
 Desktop session, and use the per-user installer. Its Start menu shortcut is the
 normal launcher; no manual Local profile creation is needed. Keep OS protections
 enabled and stop if policy blocks the unsigned installer. See the
-[Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-windows)
+[Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.13-windows)
 for verification scope.
 
 ### Install and open Desktop on Mac
 
 Apple Silicon only. Open the DMG, copy **DLMS Desktop.app** to Applications, and
-open the copied app in Finder. See the [Mac release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.7-macos)
+open the copied app in Finder. See the [Mac release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.13-macos)
 for verification scope, including the first-download warning.
 
 The app is ad hoc signed, without Developer ID or notarization. Use only the
@@ -161,15 +161,15 @@ a previous executable alone does not guarantee rollback.
 
 <a id="331-server-compatibility-and-upgrade-boundary"></a>
 
-## 3.3.7 server compatibility and upgrade boundary
+## 3.3.13 server compatibility and upgrade boundary
 
-For the 3.3.7 application behavior in Server mode, use a matching
-[Original DLMS 3.3.7 server](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) or its
-[shared application source](https://github.com/drakahari/DLMS_next/tree/v3.3.7).
+For the 3.3.13 application behavior in Server mode, use a matching
+[Original DLMS 3.3.13 server](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.13) or its
+[shared application source](https://github.com/drakahari/DLMS_next/tree/v3.3.13).
 Updating Desktop Local does not update a remote server. Older servers retain
 their own application behavior.
 
 Preserve a verified backup and the previous application before updating. Replacing
 an executable alone does not undo a data migration. See the
-[stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.7) for changes and limits, and
+[stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.13) for changes and limits, and
 [historical 3.3.1 guidance](releases/3.3.1.md) for that release’s compatibility.

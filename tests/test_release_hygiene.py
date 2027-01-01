@@ -22,21 +22,21 @@ class ReleaseDocumentationTests(unittest.TestCase):
         # These exact public package identities do not depend on the source
         # version string or on historical layout entries for earlier assets.
         guide = (ROOT / "docs/choose-your-dlms.md").read_text(encoding="utf-8")
-        self.assertIn("Latest published downloads: **DLMS 3.3.7** for Original and Desktop.", readme)
+        self.assertIn("Published reference downloads: **DLMS 3.3.13** for Original and Desktop.", readme)
         self.assertIn("not the protected default branch or unreleased source changes", readme)
         self.assertIn("not the published release or a promise that later source edits are included", guide)
-        self.assertIn("Original DLMS 3.3.7 stable", readme)
-        self.assertIn("DLMS Desktop 3.3.7 stable", readme)
+        self.assertIn("Original DLMS 3.3.13 stable", readme)
+        self.assertIn("DLMS Desktop 3.3.13 stable", readme)
         assets = {
-            "v3.3.7": (
-                "DLMS-3.3.7-fedora44-x86_64.tar.gz", "DLMS-3.3.7-ubuntu24.04-x86_64.tar.gz",
-                "DLMS-3.3.7-ubuntu26.04-x86_64.tar.gz", "DLMS-3.3.7-windows11-x86_64.zip",
-                "DLMS-3.3.7-macos-arm64.zip",
+            "v3.3.13": (
+                "DLMS-3.3.13-fedora44-x86_64.tar.gz", "DLMS-3.3.13-fedora45-x86_64.tar.gz", "DLMS-3.3.13-ubuntu24.04-x86_64.tar.gz",
+                "DLMS-3.3.13-ubuntu26.04-x86_64.tar.gz", "DLMS-3.3.13-windows11-x86_64.zip",
+                "DLMS-3.3.13-macos-arm64.zip",
             ),
-            "desktop-v3.3.7-windows": ("DLMS-Desktop-WebView2-Windows-x86_64-windows-337-stable1-Setup.exe",),
-            "desktop-v3.3.7-macos": ("DLMS-Desktop-3.3.7-macos-arm64.dmg",),
-            "desktop-v3.3.7-linux": (
-                "DLMS-Desktop-3.3.7-linux-x86_64.AppImage", "DLMS-Desktop-3.3.7-managed-linux-x86_64.tar.zst",
+            "desktop-v3.3.13-windows": ("DLMS-Desktop-WebView2-Windows-x86_64-windows-3313-stable1-Setup.exe",),
+            "desktop-v3.3.13-macos": ("DLMS-Desktop-3.3.13-macos-arm64.dmg",),
+            "desktop-v3.3.13-linux": (
+                "DLMS-Desktop-3.3.13-linux-x86_64.AppImage",
             ),
         }
         downloads = readme.split("## ⬇️ Download Original DLMS", 1)[1].split("## 🛠️ What changed in", 1)[0]
@@ -123,9 +123,9 @@ class ReleaseDocumentationTests(unittest.TestCase):
         )
         self.assertNotIn("develop/3.3.0", security)
         self.assertNotIn("currently 3.3.0", security)
-        self.assertIn("3.3.7 (latest published release) | Security reports accepted", security)
+        self.assertIn("Latest published release | Security reports accepted", security)
         self.assertIn("Current development branch | Development source; reports accepted", security)
-        self.assertIn("releases/tag/v3.3.7", security)
+        self.assertIn("releases/tag/v3.3.13", security)
         self.assertNotIn("Pre-release; reports accepted", security)
         self.assertTrue((ROOT / "docs/releases/3.2.2.md").is_file())
 
@@ -227,7 +227,7 @@ class ReleaseDocumentationTests(unittest.TestCase):
         ):
             with self.subTest(artifact_name=artifact_name):
                 self.assertIn(artifact_name, procedure)
-        appimage_name = "DLMS-Desktop-3.3.7-linux-x86_64.AppImage"
+        appimage_name = "DLMS-Desktop-3.3.13-linux-x86_64.AppImage",
         self.assertIn(appimage_name, readme)
         self.assertNotIn("DLMS-3.2.2-linux-x86_64.AppImage", readme)
         self.assertNotIn("DLMS-3.3.1-linux-x86_64.AppImage", readme)
@@ -262,7 +262,7 @@ class ReleaseDocumentationTests(unittest.TestCase):
         for name in final_packages:
             with self.subTest(name=name):
                 if "omarchy" not in name:
-                    self.assertIn(name.replace("3.3.0", "3.3.7"), readme)
+                    self.assertIn(name.replace("3.3.0", "3.3.13"), readme)
                 self.assertIn(name, procedure)
                 if "omarchy" not in name:
                     self.assertIn(name.replace("3.3.0", "3.4.0"), package_readme)
@@ -356,7 +356,7 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertIn("console=False", spec)
         self.assertIn('codesign_identity=None', spec)
 
-        self.assertIn("DLMS-3.3.7-macos-arm64.zip", readme)
+        self.assertIn("DLMS-3.3.13-macos-arm64.zip", readme)
         self.assertIn("https://github.com/drakahari/DLMS_next#downloads", getting_started)
         self.assertIn("Apple Silicon ZIP for Original DLMS", getting_started)
         self.assertNotIn("DLMS-3.2.2-macos-arm64.zip", getting_started)
