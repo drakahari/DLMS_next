@@ -2564,11 +2564,12 @@ def _restore_operation_checkpoint(_stage, _journal):
     return _restore_service.restore_operation_checkpoint(_stage, _journal)
 
 
-def _write_restore_operation_journal(path, journal):
+def _write_restore_operation_journal(path, journal, *, initial=False):
     return _restore_service.write_restore_operation_journal(
         path,
         journal,
         fsync_directory=_fsync_quiz_publication_directory,
+        initial=initial,
     )
 
 
@@ -6151,6 +6152,7 @@ def make_safe_anki_deck_name(name, fallback="DLMS Anki Deck"):
 def _load_anki_study_export_selection(quiz_id, question_numbers):
     conn = get_db()
     cur = conn.cursor()
+    cur.execute("BEGIN")  # Use one saved-question snapshot across all selected cards.
 
     quiz_row = cur.execute(
         """
@@ -6167,7 +6169,7 @@ def _load_anki_study_export_selection(quiz_id, question_numbers):
 
     questions = cur.execute(
         """
-        SELECT id, question_number, question_text
+        SELECT id, question_number, question_text, question_type, matching_direction
         FROM questions
         WHERE quiz_id = ?
         ORDER BY question_number, id
@@ -6182,6 +6184,10 @@ def _load_anki_study_export_selection(quiz_id, question_numbers):
             continue
 
         question = questions[question_index]
+        if question["question_type"] == "matching":
+            front, back = _anki_service.matching_anki_text(cur, question)
+            deck_rows.append({"front": front, "back": back})
+            continue
         choices = cur.execute(
             """
             SELECT label, text, is_correct

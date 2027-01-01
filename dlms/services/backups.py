@@ -384,6 +384,11 @@ def validate_dlms_backup(
                 raise ValueError(f"Backup contains a symbolic link: {normalized}")
             if unix_type not in {0, 0o040000, 0o100000}:
                 raise ValueError(f"Backup contains an unsupported special file: {normalized}")
+            # DLMS produces Deflate ZIPs; Stored is also portable. Refuse other
+            # methods before any decompression (including CRC verification),
+            # because supported Python runtimes differ in bounded decoding.
+            if info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+                raise ValueError("Backup contains an unsupported compression method")
             if normalized.startswith(backup_data_prefix):
                 rel = normalized[len(backup_data_prefix):]
                 if rel:
@@ -738,8 +743,10 @@ def validate_restored_assets(
         root = os.path.join(staged_data_root, *relative_root.split("/"))
         if not os.path.isdir(root):
             continue
-        for current_root, dirs, filenames in os.walk(root, followlinks=False):
-            dirs[:] = [name for name in dirs if name != "_temp"]
+        # Only static/logos/_temp is excluded by the portable archive path
+        # policy. A nested directory with the same name is ordinary saved
+        # content and must pass the same image validation as its siblings.
+        for current_root, _dirs, filenames in os.walk(root, followlinks=False):
             for filename in filenames:
                 path = os.path.join(current_root, filename)
                 relative_path = os.path.relpath(path, staged_data_root).replace("\\", "/")

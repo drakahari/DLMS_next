@@ -115,7 +115,16 @@ def parse_questions(source, *, parse_log=None, debug_log=None, issues=None, allo
                 if not key:
                     block_issues.append("Unrecognized answer declaration. Use Correct Answer: A or Correct Answers: A, B.")
                     continue
-                letters = list(dict.fromkeys(re.findall(r"[A-Z]", key.group(1).upper())))
+                key_text = key.group(1)
+                # A single letter is case-insensitive, and separators make
+                # multiple labels explicit. Preserve uppercase compact keys
+                # (AC), but do not turn a mixed/lowercase word (Bad) into
+                # several correct choices just because those labels exist.
+                if len(key_text) > 1 and "," not in key_text and not key_text.isupper():
+                    block_issues.append("Ambiguous compact answer key. Use uppercase letters such as AC "
+                                        "or comma-separated letters such as A, C for multiple answers.")
+                    continue
+                letters = list(dict.fromkeys(re.findall(r"[A-Z]", key_text.upper())))
                 if correct_letters and set(correct_letters) != set(letters):
                     block_issues.append("Conflicting answer keys. Leave one correct key or make all declarations agree.")
                 elif not correct_letters:

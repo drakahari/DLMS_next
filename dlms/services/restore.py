@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import time
 from datetime import datetime
@@ -440,19 +441,88 @@ def restore_operation_checkpoint(_stage, _journal):
     return None
 
 
-def write_restore_operation_journal(path, journal, *, fsync_directory):
+def _same_restore_journal_entry(expected, current, kind):
+    # An unknown inode, a link/reparse point, or a changed entry cannot prove ownership.
+    return (
+        bool(expected.st_ino)
+        and stat.S_IFMT(current.st_mode) == kind
+        and expected.st_mode == current.st_mode
+        and os.path.samestat(expected, current)
+        and getattr(expected, "st_birthtime_ns", None) == getattr(current, "st_birthtime_ns", None)
+        and not (getattr(current, "st_file_attributes", 0)
+                 & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    )
+
+
+def _cleanup_failed_initial_restore_journal(path, temp_path, root_stat, temp_stat, fsync_directory):
+    root = os.path.dirname(path)
+    try:
+        # The exclusive restore/profile locks are still held. Never remove an existing
+        # canonical journal, another operation's files, or an unproven temporary entry.
+        if not _same_restore_journal_entry(root_stat, os.lstat(root), stat.S_IFDIR):
+            return False
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            pass
+        else:
+            return False
+        if os.listdir(root) != [os.path.basename(temp_path)]:
+            return False
+        current = os.lstat(temp_path)
+        if (
+            temp_stat.st_nlink != 1 or current.st_nlink != 1
+            or not _same_restore_journal_entry(temp_stat, current, stat.S_IFREG)
+        ):
+            return False
+        os.unlink(temp_path)
+        fsync_directory(root)
+        return True
+    except OSError:
+        return False
+
+
+def write_restore_operation_journal(path, journal, *, fsync_directory, initial=False):
     temp_path = path + ".tmp"
-    with open(temp_path, "w", encoding="utf-8") as handle:
-        json.dump(journal, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    with open(temp_path, "r", encoding="utf-8") as handle:
-        validated = json.load(handle)
-    if not isinstance(validated, dict):
-        raise ValueError("Restore operation journal must contain an object")
-    os.replace(temp_path, path)
-    fsync_directory(os.path.dirname(path))
+    root_stat = os.lstat(os.path.dirname(path)) if initial else None
+    temp_stat = None
+    identity_fd = None
+    try:
+        # Only initial creation can safely abandon its own unsealed temp on a handled
+        # failure. Exclusive creation proves it did not overwrite a prior entry.
+        with open(temp_path, "x" if initial else "w", encoding="utf-8") as handle:
+            if initial:
+                # On POSIX, pin the inode through cleanup so an unlinked/recreated
+                # name cannot acquire its former identity. Windows closes the file
+                # before replace/unlink; compare its file ID and creation time.
+                if os.name == "posix":
+                    identity_fd = os.dup(handle.fileno())
+                temp_stat = os.fstat(handle.fileno())
+            json.dump(journal, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        with open(temp_path, "r", encoding="utf-8") as handle:
+            validated = json.load(handle)
+        if not isinstance(validated, dict):
+            raise ValueError("Restore operation journal must contain an object")
+        os.replace(temp_path, path)
+        fsync_directory(os.path.dirname(path))
+    except Exception as exc:
+        if initial and temp_stat is not None:
+            # Do not catch abrupt process termination; its evidence remains for startup
+            # recovery. Do not delete a sealed journal even if its final sync failed.
+            if not _cleanup_failed_initial_restore_journal(
+                path, temp_path, root_stat, temp_stat, fsync_directory,
+            ):
+                from dlms.services.storage_health import is_low_space_error
+                raise RestoreFailure(
+                    str(exc), "operation_pending", 409, low_space=is_low_space_error(exc),
+                ) from exc
+        raise
+    finally:
+        if identity_fd is not None:
+            os.close(identity_fd)
 
 
 def update_restore_operation_journal(path, journal, state, *, states, write_journal, now=datetime.now):
@@ -599,7 +669,7 @@ def new_restore_operation(
             },
         }
         journal_path = os.path.join(root, f"restore_{operation_id}.json")
-        write_journal(journal_path, journal)
+        write_journal(journal_path, journal, initial=True)
         checkpoint("safety_backup_created", journal)
         return journal_path, journal
 

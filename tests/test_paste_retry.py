@@ -113,6 +113,58 @@ def test_rejected_paste_can_be_corrected_without_saving_any_draft(profile, use_p
     no_paste_artifacts()
 
 
+@pytest.mark.parametrize("mode", ["paste", "preview-paste", "upload"])
+@pytest.mark.parametrize("ambiguous", ["Bad", "bad"])
+def test_ambiguous_compact_answer_key_is_never_published(profile, mode, ambiguous):
+    client = profile.client
+    before = inventory()
+    registry_before = dlms.load_registry()
+    # One valid question before the ambiguous one proves the entire import
+    # is refused rather than silently storing a partial quiz.
+    source = ("1. Pick one.\nA. First\nB. Second\nCorrect Answer: b\n"
+              "2. Synthetic question?\nA. First\nB. Second\nC. Third\nD. Fourth\n"
+              f"Correct Answer: {ambiguous}")
+    title = "Synthetic answer-key retry"
+
+    def submit(text):
+        data = {"quiz_title": title, "quiz_text": text, "exam_minutes": "37"}
+        if mode == "preview-paste":
+            preview = client.post("/preview_paste", data=data, headers=profile.headers)
+            assert preview.status_code == 200
+            data = PasteForm(preview.text, "/process_paste").fields
+        if mode == "upload":
+            return client.post("/process", data={"quiz_title": title,
+                "file": (BytesIO(text.encode()), "synthetic.txt")}, headers=profile.headers)
+        return client.post("/process_paste", data=data, headers=profile.headers)
+
+    rejected = submit(source)
+    assert rejected.status_code == 400
+    assert "Ambiguous compact answer key" in rejected.text
+    assert "A, C" in rejected.text
+    assert inventory() == before
+    assert dlms.load_registry() == registry_before
+    if mode != "upload":
+        assert rejected.headers.get("Cache-Control") == "no-store"
+        assert "No quiz was saved." in rejected.text
+        no_paste_artifacts()
+
+    # Explicit uppercase compact and comma-delimited keys are accepted on
+    # the same route, with the user's corrected key preserved exactly.
+    for corrected, expected in (("AC", ["A", "C"]), ("b, a, d", ["B", "A", "D"])):
+        accepted = submit(source.replace(f"Correct Answer: {ambiguous}", "Correct Answer: " + corrected))
+        assert accepted.status_code == 302 and accepted.location == "/library"
+        newest = inventory()[-1][0]
+        entry = next(x for x in dlms.load_registry() if x["id"] == newest)
+        questions = json.loads((Path(dlms.DATA_FOLDER) / Path(entry["html"]).with_suffix(".json").name).read_text())
+        assert [q["correct"] for q in questions] == [["B"], expected]
+        with closing(dlms.get_db()) as conn:
+            saved = [row[0] for row in conn.execute(
+                "SELECT c.label FROM choices c JOIN questions q ON q.id=c.question_id "
+                "WHERE q.quiz_id=? AND q.question_number=2 AND c.is_correct=1",
+                (newest,))]
+        assert set(saved) == set(expected)
+
+
 def test_oversize_recovery_does_not_echo_input_and_upload_keeps_diagnostics(profile, monkeypatch):
     from dlms.routes.quiz import authoring
 

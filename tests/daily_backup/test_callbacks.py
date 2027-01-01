@@ -75,3 +75,44 @@ def test_open_folder_is_explicit_local_only(tmp_path,monkeypatch):
     DesktopWindow._open_backup_folder(w);assert not calls
     w.mode='local';DesktopWindow._open_backup_folder(w)
     assert [Path(path) for path in calls]==[tmp_path]
+
+
+def test_qt_backup_chooser_close_defers_and_discards_selected_destination(tmp_path, monkeypatch):
+    # A modal selection can return a real path even after a queued close.
+    # Do not let that selection begin a backup before the deferred close.
+    from desktop import shell, browser_lifetime
+    from PySide6.QtGui import QCloseEvent
+    chosen = str(tmp_path / 'backup.zip')
+    scheduled, messages, submissions = [], [], []
+    owner = SimpleNamespace(_browser_dialog_depth=0, _close_after_dialog=False,
+        _close_complete=False, _close_active=False, _browser_operation_depth=0,
+        _settings_action_busy=False, _retirement_wait_active=False,
+        _backup_creating=False, _settings_generation=1,
+        _active_outputs=lambda: [], _settings_ready=lambda kind: True,
+        _documents_folder=lambda: tmp_path, _begin_feedback=lambda kind: 1,
+        _feedback=lambda *args: messages.append(args),
+        open_backup_folder=SimpleNamespace(hide=lambda: None),
+        settings_buttons={'create_backup': SimpleNamespace(setFocus=lambda *_: None)},
+        statusBar=lambda: SimpleNamespace(showMessage=messages.append),
+        view=SimpleNamespace(page=lambda: SimpleNamespace(
+            runJavaScript=lambda *args: submissions.append(args))),
+        close=lambda: scheduled.append('closed'))
+    owner._choose_backup_destination = lambda: DesktopWindow._choose_backup_destination(owner)
+    monkeypatch.setattr(browser_lifetime.QTimer, 'singleShot',
+        lambda delay, callback: scheduled.append((delay, callback)))
+    def choose(*args, **kwargs):
+        assert owner._browser_dialog_depth == 1 and owner._backup_creating
+        event = QCloseEvent()
+        DesktopWindow.closeEvent(owner, event)
+        assert not event.isAccepted()
+        assert owner._close_after_dialog and not scheduled
+        return chosen, ''
+    monkeypatch.setattr(shell.QFileDialog, 'getSaveFileName', choose)
+    DesktopWindow._create_settings_backup(owner)
+    assert not owner._backup_creating and not owner._close_after_dialog
+    assert owner._browser_dialog_depth == 0 and not submissions
+    assert not (tmp_path / 'backup.zip').exists()
+    assert 'canceled; no backup requested' in messages[-1][1]
+    assert len(scheduled) == 1 and scheduled[0][0] == 0
+    scheduled[0][1]()
+    assert scheduled[-1] == 'closed'

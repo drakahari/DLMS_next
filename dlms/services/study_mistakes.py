@@ -219,10 +219,13 @@ def pass_report(cur, selected_scope, current):
     live = {q['question_id']: q['revision'] for q in current['eligible']}
     members = [dict(r) for r in cur.execute('SELECT * FROM study_mistake_members WHERE pass_id=? ORDER BY position', (row['id'],))]
     remaining = [m for m in members if not m['used_by'] and not m['reserved_by'] and live.get(m['question_id']) == m['revision']]
+    # The ordered members are a fixed snapshot for this report. Index
+    # their revisions once so larger passes do not rebuild it for each live question.
+    member_revisions = {m['question_id']: m['revision'] for m in members}
     return dict(id=row['id'], total=len(members), used=sum(bool(m['used_by']) for m in members),
                 reserved=sum(bool(m['reserved_by']) for m in members), remaining=len(remaining),
                 unavailable=sum(not m['used_by'] and live.get(m['question_id']) != m['revision'] for m in members),
-                new=sum(revision != {m['question_id']: m['revision'] for m in members}.get(qid) for qid, revision in live.items()), members=remaining)
+                new=sum(revision != member_revisions.get(qid) for qid, revision in live.items()), members=remaining)
 
 
 def require_epoch(cur, generation):

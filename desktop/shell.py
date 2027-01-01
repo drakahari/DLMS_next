@@ -1931,10 +1931,15 @@ class DesktopWindow(QMainWindow):
         page.runJavaScript(script, submitted)
 
     def _choose_backup_destination(self):
-        return QFileDialog.getSaveFileName(
-            self, "Save Local DLMS backup", str(self._documents_folder() /
-                time.strftime("DLMS-backup-%Y%m%d-%H%M%S.zip")), "DLMS backups (*.zip)",
-            options=QFileDialog.Option.DontConfirmOverwrite)
+        # Keep the window and backend alive until the native modal chooser
+        # unwinds. A close requested inside it takes priority over starting a
+        # new backup, even if the chooser returns a selected filename.
+        with browser_dialog(self):
+            result = QFileDialog.getSaveFileName(
+                self, "Save Local DLMS backup", str(self._documents_folder() /
+                    time.strftime("DLMS-backup-%Y%m%d-%H%M%S.zip")), "DLMS backups (*.zip)",
+                options=QFileDialog.Option.DontConfirmOverwrite)
+            return ("", "") if self._close_after_dialog else result
 
     def _activate_settings_action(self, action: str):
         # A queued native click must be checked again after navigation or worker start.

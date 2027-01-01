@@ -222,6 +222,8 @@ class BackupBrowserContentRouteTests(unittest.TestCase):
         active_data=None,
         include_hidden_folders=True,
         include_law=False,
+        asset_members=None,
+        compression=zipfile.ZIP_DEFLATED,
     ):
         self.archive_number += 1
         payload = self.root / f"payload-{self.archive_number}"
@@ -329,6 +331,11 @@ class BackupBrowserContentRouteTests(unittest.TestCase):
         if active_data:
             (payload / "data" / active_data).write_text(malicious, encoding="utf-8")
 
+        for relative, data in (asset_members or {}).items():
+            member = payload / relative
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_bytes(data)
+
         files = sorted(path for path in payload.rglob("*") if path.is_file())
         manifest = {
             "schema_version": dlms.DLMS_BACKUP_SCHEMA_VERSION,
@@ -340,7 +347,7 @@ class BackupBrowserContentRouteTests(unittest.TestCase):
             "summary": {},
         }
         archive_path = self.root / f"crafted-{self.archive_number}.zip"
-        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(archive_path, "w", compression) as archive:
             archive.writestr(dlms.DLMS_BACKUP_MANIFEST, json.dumps(manifest))
             for path in files:
                 archive.write(
@@ -405,6 +412,96 @@ class BackupBrowserContentRouteTests(unittest.TestCase):
         served = self.client.get("/data/restored-active.html")
         self.assertEqual(415, served.status_code)
         self.assertNotIn(self.ATTACK_MARKER.encode(), served.data)
+
+    def test_nested_temp_assets_are_validated_before_restore(self):
+        roots = ("static/bg", "static/logos", "quiz_assets", "image_builder_drafts")
+        for root in roots:
+            with self.subTest(root=root):
+                # An ordinary nested directory name is not a validation exemption.
+                relative = root + "/nested/_temp/invalid.png"
+                backup = self._archive(asset_members={relative: b"not an image"})
+                response = self._stage(backup)
+                self.assertEqual(400, response.status_code)
+                self.assertIn("Backup rejected", response.get_data(as_text=True))
+                self.assertEqual([], list(Path(dlms.BACKUP_RESTORE_STAGING_FOLDER).iterdir()))
+                self.assertEqual('{"state":"original"}', self.live_sentinel.read_text())
+                self.assertFalse((self.live / relative).exists())
+
+        # Confirmation rechecks the actual archive rather than trusting an earlier
+        # preview. This benign invalid fixture must not create a backup or apply.
+        valid = self._stage(self._archive())
+        self.assertEqual(200, valid.status_code)
+        token = self._restore_token(valid)
+        shutil.copy2(backup, Path(dlms.BACKUP_RESTORE_STAGING_FOLDER, token, "restore.zip"))
+        with mock.patch.object(dlms, "_create_dlms_backup") as safety, mock.patch.object(
+            dlms, "_apply_restored_data"
+        ) as apply:
+            response = self.client.post(
+                f"/settings/backup/restore/confirm/{token}",
+                headers=csrf_headers(self.client, "/settings/backup"),
+            )
+        self.assertEqual(400, response.status_code)
+        safety.assert_not_called()
+        apply.assert_not_called()
+        self.assertEqual('{"state":"original"}', self.live_sentinel.read_text())
+
+    def test_valid_nested_temp_assets_and_stored_backup_restore(self):
+        from io import BytesIO
+        png = BytesIO()
+        Image.new("RGB", (2, 2), "green").save(png, format="PNG")
+        assets = {root + "/nested/_temp/safe.png": png.getvalue()
+                  for root in ("static/bg", "static/logos", "quiz_assets", "image_builder_drafts")}
+        backup = self._archive(asset_members=assets, compression=zipfile.ZIP_STORED)
+        response = self._stage(backup)
+        self.assertEqual(200, response.status_code)
+        token = self._restore_token(response)
+        self.assertFalse(any((self.live / path).exists() for path in assets))
+        response = self.client.post(
+            f"/settings/backup/restore/confirm/{token}",
+            headers=csrf_headers(self.client, "/settings/backup"),
+        )
+        self.assertEqual(200, response.status_code)
+        for path, data in assets.items():
+            self.assertEqual((self.live / path).read_bytes(), data)
+        # A normal new DLMS backup still omits the actual transient logo
+        # directory but retains legitimate nested image assets.
+        transient = self.live / "static/logos/_temp/transient.png"
+        transient.parent.mkdir(parents=True, exist_ok=True)
+        transient.write_bytes(png.getvalue())
+        new_backup, _manifest = dlms._create_dlms_backup()
+        with zipfile.ZipFile(new_backup) as archive:
+            names = set(archive.namelist())
+            self.assertNotIn(dlms.DLMS_BACKUP_DATA_PREFIX + "static/logos/_temp/transient.png", names)
+            for path in assets:
+                self.assertIn(dlms.DLMS_BACKUP_DATA_PREFIX + path, names)
+        dlms._validate_dlms_backup(new_backup)
+
+    def test_nonportable_compression_rejected_before_stage_and_confirm(self):
+        backup = self._archive(compression=zipfile.ZIP_BZIP2)
+        with mock.patch.object(zipfile.ZipFile, "testzip") as crc:
+            response = self._stage(backup)
+        self.assertEqual(400, response.status_code)
+        self.assertIn("Backup rejected", response.get_data(as_text=True))
+        crc.assert_not_called()
+        self.assertEqual([], list(Path(dlms.BACKUP_RESTORE_STAGING_FOLDER).iterdir()))
+        self.assertEqual('{"state":"original"}', self.live_sentinel.read_text())
+
+        response = self._stage(self._archive())
+        self.assertEqual(200, response.status_code)
+        token = self._restore_token(response)
+        shutil.copy2(backup, Path(dlms.BACKUP_RESTORE_STAGING_FOLDER, token, "restore.zip"))
+        with mock.patch.object(zipfile.ZipFile, "testzip") as crc, mock.patch.object(
+            dlms, "_create_dlms_backup"
+        ) as safety, mock.patch.object(dlms, "_apply_restored_data") as apply:
+            response = self.client.post(
+                f"/settings/backup/restore/confirm/{token}",
+                headers=csrf_headers(self.client, "/settings/backup"),
+            )
+        self.assertEqual(400, response.status_code)
+        crc.assert_not_called()
+        safety.assert_not_called()
+        apply.assert_not_called()
+        self.assertEqual('{"state":"original"}', self.live_sentinel.read_text())
 
     def test_valid_data_restores_and_unsafe_optional_ai_url_is_normalized(self):
         stage_response = self._stage(self._archive(ai_custom_url="/data/restored_quiz.json"))

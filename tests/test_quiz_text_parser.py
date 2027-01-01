@@ -56,6 +56,31 @@ Suggested Answer - b
             dlms.parse_questions(source),
         )
 
+    def test_ambiguous_compact_answer_key_requires_uppercase_or_explicit_delimiters(self):
+        base = "1. Synthetic question?\nA. First\nB. Second\nC. Third\nD. Fourth\n"
+        for ambiguous in ("Bad", "bad", "Ac", "aC"):
+            with self.subTest(ambiguous=ambiguous):
+                issues = []
+                questions = dlms.parse_questions(base + "Correct Answer: " + ambiguous, issues=issues)
+                self.assertEqual([], questions)
+                self.assertEqual(1, len(issues))
+                self.assertIn("Ambiguous compact answer key", " ".join(issues[0]["reasons"]))
+        # Single lowercase labels, uppercase compact labels, comma-separated
+        # labels of either case and optional trailing punctuation stay valid.
+        # BAD is intentionally ambiguous as English; uppercase is the legacy
+        # explicit compact-label convention, not something to guess at.
+        for declared, expected in (
+            ("AC", ["A", "C"]), ("b", ["B"]), ("a, c", ["A", "C"]),
+            ("B, a, D", ["B", "A", "D"]), ("BAD", ["B", "A", "D"]),
+            ("AC.", ["A", "C"]),
+        ):
+            with self.subTest(declared=declared):
+                issues = []
+                rows = dlms.parse_questions(base + "Suggested Answer: " + declared, issues=issues)
+                self.assertEqual([], issues)
+                self.assertEqual(expected, rows[0]["correct"])
+                self.assertEqual(set(expected), {c["label"] for c in rows[0]["choices"] if c["is_correct"]})
+
     def test_conflicting_key_is_rejected_and_comma_list_is_not_truncated(self):
         source = """Question 1 Marker behavior
 A. One
