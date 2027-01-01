@@ -1,14 +1,16 @@
 name: CI
 
 on:
-  push:
   pull_request:
+    # Keep the protected status available for every PR targeting main.
+    # No path filters: docs-only changes need the same required check.
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:

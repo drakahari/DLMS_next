@@ -12,8 +12,6 @@ on:
           - consolidation-followup
           - timeout-investigation
           - ai-investigation
-  schedule:
-    - cron: "23 8 * * 1"
 
 permissions:
   contents: read

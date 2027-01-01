@@ -11,7 +11,7 @@ DLMS data directory.
 
 ## Check the edition, mode and destination first
 
-**Desktop Local (Linux Qt preview):** Settings → Backup & Restore and Settings →
+**Desktop Local (Linux Qt package):** Settings → Backup & Restore and Settings →
 Reset & Remove are native managed pages. Check the visible profile before any
 action; expand its location details if needed. Use the Desktop instructions
 below. Native confirmations, pending-save checks and recovery are part of the

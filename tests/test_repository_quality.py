@@ -20,11 +20,18 @@ def _workflow(name: str) -> tuple[dict, str]:
 
 
 class RepositoryAutomationTests(unittest.TestCase):
-    def test_ci_is_a_least_privilege_push_and_pull_request_gate(self):
+    def test_ci_is_a_least_privilege_main_pull_request_gate(self):
         workflow, text = _workflow("ci.yml")
 
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        self.assertEqual(set(workflow["on"]), {"push", "pull_request"})
+        self.assertEqual(workflow["on"], {"pull_request": {"branches": ["main"]}})
+        self.assertEqual(set(workflow["jobs"]), {"non-browser-tests"})
+        job = workflow["jobs"]["non-browser-tests"]
+        self.assertEqual(job["name"], "Non-browser tests (Python 3.14)")
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "true")
+        self.assertIn("github.event.pull_request.number", workflow["concurrency"]["group"])
+        self.assertNotIn("actions/upload-artifact", text)
         self.assertIn("requirements-test.txt", text)
         self.assertIn("requirements-build.txt", text)
         install_step = next(
@@ -49,11 +56,11 @@ class RepositoryAutomationTests(unittest.TestCase):
         self.assertIn("git status --porcelain --untracked-files=all", text)
         self.assertNotRegex(text, re.compile(r"(?im)^\s*run:.*pyinstaller"))
 
-    def test_firefox_gate_is_scheduled_and_manual_not_a_pull_request_gate(self):
+    def test_firefox_gate_is_manual_not_a_pull_request_gate(self):
         workflow, text = _workflow("firefox.yml")
 
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        self.assertEqual(set(workflow["on"]), {"workflow_dispatch", "schedule"})
+        self.assertEqual(set(workflow["on"]), {"workflow_dispatch"})
         self.assertIn("firefox --version", text)
         self.assertIn("DLMS_RUN_BROWSER_TESTS", text)
         self.assertIn("tests/browser/test_critical_workflows.py", text)
@@ -83,11 +90,11 @@ class RepositoryAutomationTests(unittest.TestCase):
         self.assertNotIn("MOZ_WEBRENDER=0", text)
         self.assertIn('sudo apt-get install --no-install-recommends -y xvfb xauth', text)
 
-    def test_dependency_audit_is_bounded_scheduled_and_manual(self):
+    def test_dependency_audit_is_bounded_and_manual(self):
         workflow, text = _workflow("dependency-audit.yml")
 
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        self.assertEqual(set(workflow["on"]), {"workflow_dispatch", "schedule"})
+        self.assertEqual(set(workflow["on"]), {"workflow_dispatch"})
         self.assertIn("python -m pip install -r requirements-audit.txt", text)
         self.assertIn("--requirement requirements-build.txt", text)
         self.assertIn("--requirement requirements-test.txt", text)
@@ -97,6 +104,17 @@ class RepositoryAutomationTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertRegex(audit_requirements, r"(?m)^pip-audit==\d+\.\d+\.\d+$")
+
+    def test_desktop_contracts_are_manual_and_do_not_publish(self):
+        workflow, text = _workflow("desktop-contracts.yml")
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(set(workflow["on"]), {"workflow_dispatch"})
+        self.assertEqual(set(workflow["jobs"]), {"linux-contracts", "windows-adapters"})
+        self.assertIn("tools/run_consolidation_checks.py desktop-linux", text)
+        self.assertIn("tools/run_consolidation_checks.py windows-portable", text)
+        self.assertIn("tests.windows.ci_adapter_contracts", text)
+        self.assertNotIn("actions/upload-artifact", text)
+        self.assertNotIn("continue-on-error", text)
 
     def test_dependabot_covers_python_and_workflow_dependencies(self):
         document = yaml.safe_load(

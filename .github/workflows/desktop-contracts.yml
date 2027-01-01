@@ -1,21 +1,6 @@
 name: Desktop contracts (no publishing)
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'desktop/**'
-      - 'desktop_assets/**'
-      - 'windows_webview2/**'
-      - 'app.py'
-      - 'dlms/**'
-      - 'templates/**'
-      - 'static/**'
-      - 'init.sql'
-      - 'requirements*.txt'
-      - 'tools/run_consolidation_checks.py'
-      - 'tests/**'
-      - 'package_*/**'
-      - '.github/workflows/desktop-contracts.yml'
 permissions:
   contents: read
 jobs:

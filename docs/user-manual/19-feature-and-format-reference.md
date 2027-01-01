@@ -155,11 +155,11 @@ For privacy implications, see [Privacy and Data Handling](appendix-privacy-and-d
 
 ## Native packages
 
-Browser-based DLMS 3.3.0 is the stable release. Desktop is published separately
-as platform previews; its native window, data locations and installation format
-differ. Use [Choose your DLMS](../choose-your-dlms.md#downloads-stable-original-and-desktop-previews)
-for the current download matrix and explicit qualification limits. A package's
-existence does not mean every workflow or OS version has been qualified.
+DLMS Original runs in a browser. DLMS Desktop runs in its own window and has
+separate installation formats and data locations. Both have stable packages.
+Use [Choose your DLMS](../choose-your-dlms.md#downloads-stable-original-and-desktop)
+for the current download matrix and what was tested on each platform. A package's
+existence does not mean every workflow or OS version has been tested.
 
 Installation and runtime differences are summarized in
 [Platform and Runtime Notes](appendix-platform-and-runtime-notes.md).

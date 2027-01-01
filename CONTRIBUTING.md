@@ -65,10 +65,15 @@ Each browser test owns its data root, server, Firefox profile, process, and BiDi
 context. Do not replace deterministic readiness checks with retries or fixed
 sleeps. Ensure task-owned Firefox and test-server processes are stopped after a
 failed or interrupted run. See [`tests/browser/README.md`](tests/browser/README.md)
-for the harness contract. The hosted Firefox gate runs weekly and on demand;
-ordinary pull requests use the faster non-browser gate by default.
+for the harness contract. The hosted Firefox gate and Desktop contract matrix
+run only when deliberately dispatched. Automatic GitHub Actions validation is
+one standard Ubuntu job for pull requests targeting protected `main`, including
+documentation-only pull requests. It cancels superseded runs for the same pull
+request and does not run on tag pushes, branch pushes, or scheduled timers.
+Keep local release qualification; hosted checks do not replace actual native
+package acceptance.
 
-The scheduled dependency audit checks the locked runtime, build, test and
+The manually dispatched dependency audit checks the locked runtime, build, test and
 Desktop producer inputs. To reproduce it locally, install
 `requirements-audit.txt` in an isolated environment and run
 `python -m pip_audit --requirement` against `requirements-lock.txt`,
