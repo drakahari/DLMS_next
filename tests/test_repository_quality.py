@@ -40,10 +40,30 @@ class RepositoryAutomationTests(unittest.TestCase):
             if step.get("name")
             == "Install locked runtime, test, and release-tooling dependencies"
         )
+        # The application gate launches the actual managed Desktop backend,
+        # including its Qt/WebEngine version reporting. Require exactly the
+        # existing native pin set, not a whole producer lock or new versions.
+        native_pins = {
+            "waitress": "3.0.2",
+            "PySide6": "6.11.2",
+            "PySide6_Addons": "6.11.2",
+            "PySide6_Essentials": "6.11.2",
+            "shiboken6": "6.11.2",
+        }
+        for lock in (
+            "package_fedora/requirements-build-lock.txt",
+            "package_macos/requirements-lock.txt",
+        ):
+            with self.subTest(lock=lock):
+                lines = (ROOT / lock).read_text(encoding="utf-8").splitlines()
+                for name, version in native_pins.items():
+                    pins = [line.strip() for line in lines
+                            if line.strip().lower().startswith(name.lower() + "==")]
+                    self.assertEqual(pins, [f"{name}=={version}"])
         self.assertEqual(
             install_step["run"],
-            "python -m pip install -r requirements-test.txt "
-            "-r requirements-build.txt",
+            "python -m pip install -r requirements-test.txt -r requirements-build.txt "
+            + " ".join(f"{name}=={version}" for name, version in native_pins.items()),
         )
         self.assertIn("python -m pip check", text)
         self.assertIn('tools/run_consolidation_checks.py application', text)
