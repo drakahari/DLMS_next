@@ -174,7 +174,9 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         # Includes the issuer-neutral certification tracking, matches, progress and relationship partials.
         # Both PDF review screens share the interpretation switch.
         # The standalone Study edit recovery notice is a complete error page.
-        self.assertEqual(94, len(templates))
+        # AI Study Package adds one rendered form, not a generated/static quiz page.
+        self.assertEqual(95, len(templates))
+        self.assertIn(TEMPLATE_ROOT / "learning/ai-study-package.html", templates)
         self.assertIn(TEMPLATE_ROOT / "errors/study-edit-recovery.html", templates)
         for fragment in ("certifications/_training_edit_impact.html",
                          "settings/_publication-recovery-attention.html",

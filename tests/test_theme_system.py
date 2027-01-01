@@ -1098,8 +1098,11 @@ class ThemeSystemTests(unittest.TestCase):
         self.assertIn("margin-top: var(--dlms-space-lg)", detail_spacing.group(1))
 
         library_spacing = re.search(
-            r"\.library-page \.library-hero \+ \.library-summary-grid,"
-            r"[\s\S]*?\.library-page \.library-summary-grid \+ \.library-toolbar "
+            # Toolbar comes first in the new source/keyboard order; all
+            # adjacent panels retain the same semantic spacing.
+            r"\.library-page \.library-hero \+ \.library-toolbar,\s*"
+            r"\.library-page \.library-toolbar \+ \.library-summary-grid,\s*"
+            r"\.library-page \.library-summary-grid \+ \.library-smart-views "
             r"\{([^}]*)\}",
             rules,
         )

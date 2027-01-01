@@ -416,8 +416,10 @@ class NavigationLayoutTests(unittest.TestCase):
         self.assertIn("flex:0 0 auto", action.group(1))
         self.assertIn("max-width:100%", action.group(1))
         self.assertIn("white-space:normal", action.group(1))
-        # Six existing controls, two fallback links and two saved-review actions.
-        self.assertEqual(page.count('class="build-secondary-link"'), 10)
+        # Six existing controls, two fallback links, two saved-review actions,
+        # and the explicit AI Study Package export link.
+        self.assertEqual(page.count('class="build-secondary-link"'), 11)
+        self.assertIn('<a class="build-secondary-link" href="/ai-study-package">Prepare AI Study Package</a>', page)
         alternatives = re.search(r'<div id="liSmartReviewAlternatives"[^>]*hidden>(.*?)</div>', page, re.S)
         self.assertIsNotNone(alternatives)
         self.assertIn('class="build-secondary-link" href="/library">Practice from Quiz Library', alternatives[1])
