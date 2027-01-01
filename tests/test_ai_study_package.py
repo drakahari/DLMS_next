@@ -530,6 +530,89 @@ class AIStudyPackageTests(TestCase):
         self.assertNotIn(original["uid"],text)
         self.assertIn("never infer historical selections",text)
 
+    def test_historical_same_assessment_rejects_provable_grade_or_completeness_contradictions(self):
+        quiz, _ = self.publish("Historical multiple answer", [self.choice(multi=True)], kind=None)
+        self.subject(quiz)
+        old = self.claim(quiz, "historical-contradiction")
+        self.answer(old, 1, ["A", "C"], False)
+        self.historical_manifest(old["sessionId"])
+        sid = old["sessionId"]
+        # The normalized old receipt's original complete incorrect selection
+        # is supported. Corruptions that can be disproved by the independently
+        # verified identical assessment must be omitted, not counted.
+        with closing(dlms.get_db()) as conn:
+            raw = conn.execute("SELECT payload_json FROM study_responses WHERE session_id=?", (sid,)).fetchone()[0]
+            revision = ai_study_package.study.assessment_revision(conn.cursor(), quiz)
+        self.assertEqual(revision, old["assessmentRevision"])
+        report, _ = self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"], 1)
+        for labels in (["A", "B"], ["A"], ["A", "Z"], ["A", "B", "C"]):
+            with self.subTest(labels=labels):
+                payload = json.loads(raw)
+                payload["selected"] = labels
+                with closing(dlms.get_db()) as conn, conn:
+                    conn.execute("UPDATE study_responses SET payload_json=? WHERE session_id=?", (json.dumps(payload), sid))
+                before = self.state()
+                report, text = self.export()
+                self.assertEqual(report["counts"]["historical_study_misses"], 0)
+                self.assertEqual(report["counts"]["complete_verified_misses"], 0)
+                self.assertEqual(report["counts"]["omissions"]["unverified_study_misses"], 1)
+                self.assertNotIn(sid, text)
+                self.assertEqual(before, self.state())
+
+        # Do not regrade an older recorded result against changed content.
+        # Restore the genuine incorrect receipt and use a real edit that
+        # makes its recorded selection correct in the new assessment.
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("UPDATE study_responses SET payload_json=? WHERE session_id=?", (raw, sid))
+        newer = self.claim(quiz, "historical-contradiction-new")
+        response = self.answer(newer, 1, ["A", "C"], False)
+        credentials = response | {"position": 0, "carrierFingerprint": newer["fingerprint"]}
+        opened = self.client.post("/api/study/question-edit", json=credentials, headers=self.headers)
+        self.assertEqual(opened.status_code, 200, opened.json)
+        original = opened.json["question"]
+        edited = self.client.post("/api/study/question-edit", json=credentials | {
+            "editId": "historical-contradiction-correction", "questionUid": original["uid"],
+            "expectedRevision": original["revision"],
+            "correction": {"question": original["question"], "choices": original["choices"],
+                           "correct": ["A", "C"], "explanation": "Current correction only."}},
+            headers=self.headers)
+        self.assertEqual(edited.status_code, 200, edited.json)
+        with closing(dlms.get_db()) as conn:
+            self.assertNotEqual(ai_study_package.study.assessment_revision(conn.cursor(), quiz), revision)
+        before = self.state()
+        report, text = self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"], 1)
+        historical = report["historical_study_misses_not_version_linked"][0]
+        self.assertEqual(historical["current_question_reference"]["correct_labels"], ["A", "C"])
+        self.assertNotIn("selected", historical["recorded_misses"][0])
+        self.assertEqual(before, self.state())
+
+    def test_historical_assessment_digest_is_cached_per_quiz_and_deep_json_omitted(self):
+        self.subject(self.quiz_id)
+        for n in range(2):
+            claim = self.claim(self.quiz_id, f"historical-cache-{n}")
+            self.answer(claim, 1, ["C"], False)
+            self.historical_manifest(claim["sessionId"])
+        # A preview traverses multiple historical sessions but computes the
+        # full assessment digest only once per original quiz.
+        with patch.object(ai_study_package.study, "assessment_revision",
+                          wraps=ai_study_package.study.assessment_revision) as revision:
+            self.export()
+            self.assertEqual(revision.call_count, 2)  # preview + download
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("UPDATE study_sessions SET manifest_json=? WHERE id=?",
+                         ("[" * 2000 + "0" + "]" * 2000, "historical-cache-0"))
+            conn.execute("UPDATE study_responses SET payload_json=? WHERE session_id=?",
+                         ('{"selected":' + "[" * 2000 + "0" + "]" * 2000 + '}', "historical-cache-1"))
+        before = self.state()
+        report, text = self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"], 0)
+        self.assertEqual(report["counts"]["complete_verified_misses"], 0)
+        self.assertTrue(report["counts"]["omissions"])
+        self.assertNotIn("historical-cache-", text)
+        self.assertEqual(before, self.state())
+
     def test_historical_proof_fails_closed_and_never_reconstructs_missing_content(self):
         self.subject(self.quiz_id)
         claim=self.claim(self.quiz_id,"old-failure-tests")

@@ -259,7 +259,7 @@ class PackagingIdentityTests(unittest.TestCase):
         identity = dict(application_base=head, clean_unmodified_build=True,
                         source_state='Clean committed maintenance source',
                         packaging_patch=dict(changed_files=[], sha256=hashlib.sha256(b'').hexdigest()))
-        for label in ('8.7.6', '8.7.6 RC2', '3.3.10', '3.3.11', '3.3.12', '3.3.13', '3.4.0'):
+        for label in ('8.7.6', '8.7.6 RC2', '3.3.10', '3.3.11', '3.3.12', '3.3.13', '3.4.0', '3.4.1'):
             with self.subTest(label=label), patch.object(materials, 'verified_source', return_value=(identity, b'')), \
                     patch('desktop.build_info.application_version', return_value=label):
                 self._check_materials(identity, b'')

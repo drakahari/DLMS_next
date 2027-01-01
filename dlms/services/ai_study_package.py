@@ -85,7 +85,7 @@ def _object(value):
     try:
         result = json.loads(value)
         return result if isinstance(result, dict) else {}
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return {}
 
 
@@ -298,6 +298,7 @@ class Evidence:
         self.artifacts = {}
         self.media_cache = {}
         self.revisions = {}
+        self.historical_assessment_revisions = {}
         self.omission_dates = defaultdict(list)
 
 
@@ -337,7 +338,7 @@ class Evidence:
                 payload = learning._question_payload_from_db(self.cur, qid) if proof else None
                 content = _text_content(payload, state="Verified current grading content; current explanation")
                 self.current_cache[qid] = (proof, content) if proof and content else (None, None)
-            except (ValueError, TypeError, IndexError, KeyError, AttributeError, OSError):
+            except (ValueError, TypeError, IndexError, KeyError, AttributeError, OSError, RecursionError):
                 self.current_cache[qid] = (None, None)
         return self.current_cache[qid]
 
@@ -427,10 +428,27 @@ class Evidence:
         current, content = self.current(qid)
         # A missing/changed artifact cannot establish today's text. The
         # recorded outcome is still attributable to the live original row.
+        assessment = None
         if (not current or current["uid"] != source["question_uid"]
                 or current["quiz_id"] != quiz or current["generated"] or not content):
             content = None
         else:
+            # The old whole-assessment digest is not per-question version
+            # proof. When it exactly agrees with today's independently
+            # verified original, however, an impossible recorded grade or
+            # incomplete selection cannot be accepted as a historical miss.
+            # Never compare old responses to a changed assessment's key.
+            # Read the entire current assessment at most once per quiz.
+            if quiz not in self.historical_assessment_revisions:
+                try:
+                    self.historical_assessment_revisions[quiz] = study.assessment_revision(self.cur, quiz)
+                except (ValueError, TypeError, OverflowError, RecursionError):
+                    self.historical_assessment_revisions[quiz] = None
+            assessment = self.historical_assessment_revisions[quiz]
+            if assessment == row["assessment_revision"] and (
+                    not _complete("choice", payload["selected"], None, content)
+                    or not _agrees_with_recorded_grade("choice", payload["selected"], content, False)):
+                return False
             content = dict(content, state="CURRENT question reference only; historical grading version unavailable")
         # The downloaded document deliberately omits old selected letters.
         # Its private seal still notices any historical or current source
@@ -444,7 +462,7 @@ class Evidence:
             return False
         proof_bytes = study.encode([row["session_id"], row["event_id"], row["sequence"],
             ordinal, qid, quiz, row["assessment_revision"], row["fingerprint"], row["saved_at"],
-            row["payload_json"], item, source["question_uid"], live_revision]).encode("utf-8")
+            row["payload_json"], item, source["question_uid"], live_revision, assessment]).encode("utf-8")
         self.historical_seal.update(len(proof_bytes).to_bytes(8, "big"))
         self.historical_seal.update(proof_bytes)
         subject = self.subject_by_quiz[quiz]
@@ -473,7 +491,7 @@ class Evidence:
                     manifest = json.loads(r["manifest_json"])
                     if not isinstance(manifest, list):
                         manifest = []
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     manifest = []
                 strict_manifest = _strict_json(r["manifest_json"], list)
                 # The old ordinal must unambiguously identify a single row,
