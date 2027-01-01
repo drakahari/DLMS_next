@@ -389,6 +389,8 @@
 <script id="libraryFolderIdentityData" type="application/json">{{ collapsible_group_names|default(folder_names, true)|tojson }}</script>
 <script>
 const collapsedLibraryFoldersStorageKey = "dlmsCollapsedLibraryFolders";
+// Completed practice defaults to collapsed until the learner explicitly opens it.
+const completedPracticeExpandedStorageKey = "dlmsCompletedGeneratedPracticeExpanded";
 const pendingLibraryFolderMutationStorageKey = "dlmsPendingLibraryFolderMutation";
 const activeLibrarySmartView = document.body.dataset.librarySmartView || "";
 
@@ -407,6 +409,17 @@ function getCollapsedLibraryFolders() {
 function saveCollapsedLibraryFolders(folders) {
     try { localStorage.setItem(collapsedLibraryFoldersStorageKey, JSON.stringify(folders)); }
     catch { /* Collapsing still works when browser storage is unavailable. */ }
+}
+
+function completedPracticeIsExpanded() {
+    try { return localStorage.getItem(completedPracticeExpandedStorageKey) === "true"; }
+    catch { return false; }
+}
+
+function saveCompletedPracticeExpansion(folders, collapsed) {
+    if (!folders.some(folder => folder.dataset.defaultCollapsed === "true")) return;
+    try { localStorage.setItem(completedPracticeExpandedStorageKey, String(!collapsed)); }
+    catch { /* The current disclosure still works without storage. */ }
 }
 
 function getCanonicalLibraryFolderMap() {
@@ -556,6 +569,7 @@ function toggleLibraryFolder(event, header) {
     const collapsedFolders = getCollapsedLibraryFolders();
     const isCollapsed = folder.classList.contains("collapsed");
     setLibraryFolderCollapsed(folder, !isCollapsed);
+    saveCompletedPracticeExpansion([folder], !isCollapsed);
     saveCollapsedLibraryFolders(
         isCollapsed
             ? collapsedFolders.filter(
@@ -566,13 +580,13 @@ function toggleLibraryFolder(event, header) {
     updateLibraryBulkFolderControl();
 }
 
-// Bulk organization is intentionally limited to real folders present in the
-// current unfiltered view. Hidden search-only and system practice groups keep
-// their own manual/default state; no backend order or membership is changed.
+// Bulk disclosure covers every group in the current unfiltered view, including
+// both automatic practice groups. Hidden search-only groups remain outside
+// the scope; no backend order or membership is changed.
 function libraryBulkFolders() {
     if (activeLibrarySmartView) return [];
     return [...document.querySelectorAll(
-        "#quizList > .library-folder:not(.library-view-search-only):not(.library-folder-system)"
+        "#quizList > .library-folder:not(.library-view-search-only)"
     )];
 }
 
@@ -591,7 +605,7 @@ function updateLibraryBulkFolderControl() {
         : allCollapsed ? "Expand folders" : "Collapse folders";
     button.title = searching
         ? "Clear search to change folder expansion."
-        : (allCollapsed ? "Expand" : "Collapse") + " ordinary folders in this view";
+        : (allCollapsed ? "Expand" : "Collapse") + " folders and practice groups in this view";
 }
 
 function toggleLibraryBulkFolders() {
@@ -600,12 +614,13 @@ function toggleLibraryBulkFolders() {
     const collapse = !folders.every(folder => folder.classList.contains("collapsed"));
     const names = folders.map(folder => folder.dataset.folderName);
     const identities = new Set(names.map(normalizeLibraryFolderIdentity));
-    // Retain saved states for every omitted folder, including hidden folders
-    // and system practice groups. Save the selected scope in one write.
+    // Retain saved states for groups omitted by the current visibility filter.
+    // Save ordinary collapse states and the completed group's explicit preference.
     const unchanged = getCollapsedLibraryFolders().filter(
         name => !identities.has(normalizeLibraryFolderIdentity(name))
     );
     folders.forEach(folder => setLibraryFolderCollapsed(folder, collapse));
+    saveCompletedPracticeExpansion(folders, collapse);
     saveCollapsedLibraryFolders(collapse ? [...unchanged, ...names] : unchanged);
     updateLibraryBulkFolderControl();
     libraryReorderStatus(`${collapse ? "Collapsed" : "Expanded"} ${folders.length} folders in this view.`);
@@ -930,9 +945,13 @@ document.addEventListener("DOMContentLoaded", function() {
     trackLibraryFolderMutations();
     document.querySelectorAll(".library-folder").forEach(folder => {
         const folderName = folder.getAttribute("data-folder-name");
-        if (folderName && (libraryFolderIsCollapsed(collapsedFolders, folderName) || folder.dataset.defaultCollapsed === "true")) {
-            setLibraryFolderCollapsed(folder, true);
-        }
+        if (!folderName) return;
+        // Completed practice starts collapsed, but an explicit expansion survives
+        // navigation exactly like the disclosure state of every other group.
+        const collapsed = folder.dataset.defaultCollapsed === "true"
+            ? !completedPracticeIsExpanded()
+            : libraryFolderIsCollapsed(collapsedFolders, folderName);
+        setLibraryFolderCollapsed(folder, collapsed);
     });
 
     const search = document.getElementById("librarySearch");

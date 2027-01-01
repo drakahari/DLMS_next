@@ -19828,7 +19828,10 @@ def test_session_misses_keep_automatic_groups_across_smart_views(browser_stack):
             b.click('.library-folder-completed-practice .library-folder-toggle-button')
             assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='false'
         else:
-            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='false'
+            expected = 'false' if not view else 'true'
+            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')==expected
+            if expected == 'true':
+                b.click('.library-folder-completed-practice .library-folder-toggle-button')
         b.click('.library-folder-completed-practice .library-folder-toggle-button')
         assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='true'
         assert b.evaluate('[...document.querySelectorAll(".library-folder-system")].every(f=>f.dataset.folderDraggable==="false"&&!f.querySelector(".library-reorder-controls"))')
@@ -19838,7 +19841,8 @@ def test_session_misses_keep_automatic_groups_across_smart_views(browser_stack):
     # A filtered view with no generated cards must preserve the browser's
     # earlier collapsed active group state, not prune its virtual identity.
     b.navigate(base+'/library?view=visible&smart=generated-practice')
-    b.wait_for('document.querySelector(".library-folder-completed-practice").classList.contains("collapsed")')
+    b.wait_for('!document.querySelector(".library-folder-completed-practice").classList.contains("collapsed")')
+    b.click('.library-folder-completed-practice .library-folder-toggle-button')
     b.click('[data-generated-practice-group=true] .library-folder-toggle-button')
     assert b.evaluate('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
     collapsed_before=b.evaluate('getCollapsedLibraryFolders()')
@@ -21054,7 +21058,24 @@ def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
         {"id": 3, "title": "Archived quiz", "html": "archive.html", "folder": "Archive"},
         {"id": 4, "title": "Hidden Beta", "html": "hidden.html", "folder": "Beta", "hidden": True},
         {"id": 5, "title": "Generated review", "html": "generated.html", "folder": "Uncategorized"},
+        {"id": 6, "title": "Completed review", "html": "completed.html", "folder": "Uncategorized",
+         "generated_practice_completion": {"mode": "Study", "reference": "test-completion",
+                                           "completed_at": "2026-12-31T12:00:00Z"}},
+        {"id": 7, "title": "Hidden generated review", "html": "hidden-generated.html", "folder": "Uncategorized", "hidden": True},
+        {"id": 8, "title": "Hidden completed review", "html": "hidden-completed.html", "folder": "Uncategorized",
+         "hidden": True, "generated_practice_completion": {"mode": "Exam", "reference": "test-hidden-completion",
+                                                            "completed_at": "2026-12-31T12:00:00Z"}},
     ]
+    url = browser_stack.base_url + "/library"
+    button = "#libraryBulkFolderToggle"
+    # An empty library and a single eligible folder need no bulk action.
+    browser.navigate(url)
+    browser.wait_for("document.readyState==='complete'")
+    assert browser.evaluate(f"!document.querySelector('{button}') || document.querySelector('{button}').disabled")
+    registry_path.write_text(json.dumps(registry[:1]), encoding="utf-8")
+    browser.navigate(url)
+    browser.wait_for("document.querySelector('.library-folder[data-folder-name=Alpha]')")
+    assert browser.evaluate(f"document.querySelector('{button}').disabled")
     registry_path.write_text(json.dumps(registry), encoding="utf-8")
     config = json.loads(portal_path.read_text(encoding="utf-8")) if portal_path.exists() else {}
     config.update(quiz_folders=["Alpha", "Beta", "Archive", "Uncategorized"], hidden_quiz_folders=["Archive"])
@@ -21065,7 +21086,7 @@ def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
             conn.execute(
                 "INSERT INTO quizzes(id,title,source_file,created_at,generation_kind) VALUES(?,?,?,?,?)",
                 (qid, quiz["title"], quiz["html"], datetime.now(timezone.utc).isoformat(),
-                 "smart_review" if qid == 5 else "source"),
+                 "smart_review" if qid >= 5 else "source"),
             )
             conn.execute("INSERT INTO questions(id,quiz_id,question_number,question_text) VALUES(?,?,1,?)",
                          (qid, qid, f"Question {qid}?"))
@@ -21075,8 +21096,9 @@ def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
     with sqlite3.connect(root / "results.db") as conn:
         original_db = list(conn.iterdump())
 
-    url = browser_stack.base_url + "/library"
-    button = "#libraryBulkFolderToggle"
+    generated = "__dlms_generated_practice__"
+    completed = "__dlms_completed_generated_practice__"
+    expanded = "localStorage.getItem('dlmsCompletedGeneratedPracticeExpanded')"
     states = """Object.fromEntries([...document.querySelectorAll('.library-folder')].map(f=>
         [f.dataset.folderName,f.classList.contains('collapsed')]))"""
     saved = "JSON.parse(localStorage.getItem('dlmsCollapsedLibraryFolders'))"
@@ -21091,7 +21113,8 @@ def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
     assert browser.evaluate("""document.querySelector('.library-toolbar').nextElementSibling
         .classList.contains('library-summary-grid')""") is True
     assert browser.evaluate("document.querySelector('#librarySearch').getBoundingClientRect().bottom <= innerHeight") is True
-    assert browser.evaluate(states) == {"Alpha": True, "Beta": False, "Archive": True, "__dlms_generated_practice__": True}
+    assert browser.evaluate(states) == {"Alpha": True, "Beta": False, "Archive": True, generated: True, completed: True}
+    assert browser.evaluate(expanded) is None  # Existing default is still collapsed.
     # Keyboard order puts the new action directly after New Folder. Invoke the
     # non-pointer click separately as existing headless Firefox tests do.
     browser.activate()
@@ -21101,8 +21124,8 @@ def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
     browser.evaluate("document.activeElement.click();true")
     browser.wait_for(f"document.querySelector('{button}').textContent==='Expand folders'")
     assert browser.evaluate("document.activeElement.id") == "libraryBulkFolderToggle"
-    assert browser.evaluate(states) == {"Alpha": True, "Beta": True, "Archive": True, "__dlms_generated_practice__": True}
-    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    assert browser.evaluate(states) == {"Alpha": True, "Beta": True, "Archive": True, generated: True, completed: True}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
     browser.navigate(url)
     browser.wait_for(f"document.querySelector('{button}').textContent==='Expand folders'")
     assert browser.evaluate(states)["Beta"] is True
@@ -21111,20 +21134,38 @@ def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
         assert browser.evaluate("""(()=>{let e=document.getElementById('librarySearch');e.value="""
                                 + json.dumps(term) + """;e.dispatchEvent(new Event('input',{bubbles:true}));return true})()""") is True
 
+    search("Completed review")
+    assert browser.evaluate(states)[completed] is False
+    assert browser.evaluate(f"document.querySelector('{button}').disabled")
+    assert browser.evaluate(expanded) == "false"
+    search("")
+    assert browser.evaluate(states)[completed] is True
     search("Archived quiz")
     assert browser.evaluate(f"document.querySelector('{button}').disabled") is True
     assert browser.evaluate(states)["Archive"] is False
     assert browser.evaluate("document.querySelector('[data-quiz-id=\"3\"]').getClientRects().length > 0") is True
-    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
     # Even an attempted call does not change stored state while filtering.
     browser.evaluate("toggleLibraryBulkFolders();true")
-    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
     search("")
     assert browser.evaluate(states)["Archive"] is True
     browser.click(button)
     browser.wait_for(f"document.querySelector('{button}').textContent==='Collapse folders'")
-    assert set(browser.evaluate(saved)) == {"Archive", "__dlms_generated_practice__"}
-    assert browser.evaluate(states) == {"Alpha": False, "Beta": False, "Archive": True, "__dlms_generated_practice__": True}
+    assert set(browser.evaluate(saved)) == {"Archive"}
+    assert browser.evaluate(states) == {"Alpha": False, "Beta": False, "Archive": True, generated: False, completed: False}
+    assert browser.evaluate(expanded) == "true"
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    assert browser.evaluate(states)[completed] is False
+    assert browser.evaluate(states)[generated] is False
+    browser.click(".library-folder-completed-practice .library-folder-toggle-button")
+    assert browser.evaluate(states)[completed] is True and browser.evaluate(states)[generated] is False
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    assert browser.evaluate(states)[completed] is True
+    browser.click(".library-folder-completed-practice .library-folder-toggle-button")
+    assert browser.evaluate(states)[completed] is False
     browser.click(".library-folder[data-folder-name=Alpha] .library-folder-toggle-button")
     assert browser.evaluate(states)["Alpha"] is True  # Individual toggle still works.
 
@@ -21132,17 +21173,20 @@ def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
     browser.navigate(url + "?view=hidden")
     browser.wait_for(f"!document.querySelector('{button}').disabled")
     browser.click(button)
-    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
     browser.click(button)
-    assert set(browser.evaluate(saved)) == {"Alpha", "__dlms_generated_practice__"}
+    assert set(browser.evaluate(saved)) == {"Alpha"}
+    assert browser.evaluate(expanded) == "true"
+    assert browser.evaluate(states)[completed] is False and browser.evaluate(states)[generated] is False
     browser.navigate(url + "?view=all")
     browser.wait_for(f"!document.querySelector('{button}').disabled")
     browser.click(button)
-    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
+    assert browser.evaluate(expanded) == "false"
     browser.navigate(url + "?smart=generated-practice")
     browser.wait_for("document.querySelector('.library-quiz-card[data-quiz-id=\"5\"]')")
     assert browser.evaluate(f"document.querySelector('{button}')===null") is True
-    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", "__dlms_generated_practice__"}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
     # No server data or quiz/history changes from any folder operation.
     assert registry_path.read_bytes() == original_registry
     assert portal_path.read_bytes() == original_portal

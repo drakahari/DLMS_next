@@ -417,8 +417,10 @@ class NavigationLayoutTests(unittest.TestCase):
         self.assertIn("max-width:100%", action.group(1))
         self.assertIn("white-space:normal", action.group(1))
         # Six existing controls, two fallback links, two saved-review actions,
-        # and the explicit AI Study Package export link.
-        self.assertEqual(page.count('class="build-secondary-link"'), 11)
+        # the explicit AI Study Package export link and concept disclosure.
+        self.assertEqual(page.count('class="build-secondary-link"'), 12)
+        self.assertIn('id="liConceptToggle" type="button" aria-expanded="true" aria-controls="liConceptBody"', page)
+        self.assertIn('id="liConceptBody" role="region" aria-labelledby="liConceptTitle"', page)
         self.assertIn('<a class="build-secondary-link" href="/ai-study-package">Prepare AI Study Package</a>', page)
         alternatives = re.search(r'<div id="liSmartReviewAlternatives"[^>]*hidden>(.*?)</div>', page, re.S)
         self.assertIsNotNone(alternatives)

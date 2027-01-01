@@ -67,9 +67,14 @@
 
 <section class="dashboard-panel learning-intelligence-panel">
   <div class="learning-intelligence-panel-head">
-    <div><div class="build-eyebrow">CROSS-QUIZ PERFORMANCE</div><h2>Concept performance</h2><p>Coverage spans tagged source quizzes. Study responses are de-duplicated by session/question so repeated clicks do not inflate evidence.</p></div>
-    <button class="build-secondary-link" id="liModelButton" type="button">How mastery works</button>
+    <div><div class="build-eyebrow">CROSS-QUIZ PERFORMANCE</div><h2 id="liConceptTitle">Concept performance</h2></div>
+    <button class="build-secondary-link" id="liConceptToggle" type="button" aria-expanded="true" aria-controls="liConceptBody">Collapse concepts</button>
   </div>
+  <div id="liConceptBody" role="region" aria-labelledby="liConceptTitle">
+    <div class="learning-intelligence-panel-head">
+      <p>Coverage spans tagged source quizzes. Study responses are de-duplicated by session/question so repeated clicks do not inflate evidence.</p>
+      <button class="build-secondary-link" id="liModelButton" type="button">How mastery works</button>
+    </div>
   <div class="learning-intelligence-toolbar" id="liToolbar">
     <div class="learning-intelligence-filters" role="group" aria-label="Topic filters">
       <button type="button" class="active" data-li-filter="all" aria-pressed="true">All</button>
@@ -93,6 +98,7 @@
       <thead><tr><th scope="col">Concept</th><th scope="col">Coverage</th><th scope="col">Results</th><th scope="col">Accuracy</th><th scope="col">Trend</th><th scope="col">Mastery</th><th scope="col">Practice</th></tr></thead>
       <tbody id="liRows"></tbody>
     </table>
+  </div>
   </div>
 </section>
 
@@ -264,6 +270,16 @@ fetch('/api/learning-intelligence/topics').then(r=>r.json()).then(data=>{
   </details>`;
  render();renderWeak();
 }).catch(()=>{const loading=document.getElementById('liLoading');loading.setAttribute('role','alert');loading.setAttribute('aria-live','assertive');loading.textContent='Learning intelligence could not be loaded.';});
+// Keep the loaded table, search and filters intact while hiding the concept
+// panel so the practice and weak-area sections below are easier to reach.
+const conceptToggle=document.getElementById('liConceptToggle');
+const conceptBody=document.getElementById('liConceptBody');
+conceptToggle.addEventListener('click',()=>{
+ const collapse=!conceptBody.hidden;
+ conceptBody.hidden=collapse;
+ conceptToggle.setAttribute('aria-expanded',String(!collapse));
+ conceptToggle.textContent=collapse?'Expand concepts':'Collapse concepts';
+});
 document.querySelectorAll('[data-li-filter]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-li-filter]').forEach(x=>{const selected=x===b;x.classList.toggle('active',selected);x.setAttribute('aria-pressed',String(selected));});state.filter=b.dataset.liFilter;render();}));
 document.getElementById('liSearch').addEventListener('input',render);
 document.getElementById('liToggleZeroEvidence').addEventListener('click',e=>{state.showZeroEvidence=!state.showZeroEvidence;e.currentTarget.setAttribute('aria-expanded',String(state.showZeroEvidence));e.currentTarget.textContent=state.showZeroEvidence?'Hide preserved tagged concepts':`View ${state.topics.length} preserved tagged concept${state.topics.length===1?'':'s'}`;render();});

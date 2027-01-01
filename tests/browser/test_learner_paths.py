@@ -84,3 +84,56 @@ def test_smart_review_no_evidence_keeps_topic_controls(browser_stack):
     b.wait_for("!!document.querySelector('#liRows tr:first-child a[data-dlms-quick-start=study]:not([hidden])')")
     b.click('#liRows tr:first-child a[data-dlms-quick-start=study]')
     b.wait_for("location.pathname.startsWith('/quizzes/') && typeof durableStudySession !== 'undefined' && !!durableStudySession && !examMode")
+
+
+def test_concept_disclosure_preserves_filters_and_reveals_practice(browser_stack):
+    b = browser_stack.browser
+    b.navigate(browser_stack.base_url + "/learning-intelligence")
+    b.wait_for("document.getElementById('liLoading').hidden && window.dlmsCsrfToken")
+    if b.evaluate("!document.getElementById('liToggleZeroEvidence').hidden"):
+        b.click("#liToggleZeroEvidence")
+    b.click('[data-li-filter="insufficient"]')
+    b.evaluate("""
+      const search=document.getElementById('liSearch');
+      search.value='browser-concept'; search.dispatchEvent(new Event('input',{bubbles:true})); true
+    """)
+    for width in (1440, 420):
+        b.set_viewport(width, 900)
+        b.activate()
+        b.wait_for_page_ready()
+        b.evaluate("document.querySelector('a[href=\"/ai-study-package\"]').focus();true")
+        b.press_key(chr(0xE004))
+        assert b.evaluate("document.activeElement.id") == "liConceptToggle"
+        before = b.evaluate("document.querySelector('.adaptive-study-panel').getBoundingClientRect().top+scrollY")
+        rows = b.evaluate("document.getElementById('liRows').innerHTML")
+        # The documented headless BiDi limitation does not synthesize a native
+        # button click without window focus. Test actual Tab order and pointer
+        # activation there; when Firefox has native window focus use Enter/Space.
+        native_display = b.evaluate("document.hasFocus()")
+        if native_display:
+            b.press_key(chr(0xE007))
+        else:
+            b.click("#liConceptToggle")
+        b.wait_for("document.getElementById('liConceptBody').hidden")
+        assert b.evaluate("""
+          document.activeElement.id==='liConceptToggle' &&
+          document.getElementById('liConceptToggle').getAttribute('aria-expanded')==='false' &&
+          !document.getElementById('liToolbar').getClientRects().length &&
+          !document.getElementById('liModelButton').getClientRects().length &&
+          document.getElementById('liConceptTitle').getClientRects().length>0 &&
+          document.getElementById('liAdaptiveStudyButton').getClientRects().length>0 &&
+          document.documentElement.scrollWidth<=innerWidth+1
+        """)
+        assert b.evaluate("document.querySelector('.adaptive-study-panel').getBoundingClientRect().top+scrollY") < before
+        if native_display:
+            b.press_key(" ")
+        else:
+            b.click("#liConceptToggle")
+        b.wait_for("!document.getElementById('liConceptBody').hidden")
+        assert b.evaluate("""
+          document.activeElement.id==='liConceptToggle' &&
+          document.getElementById('liConceptToggle').getAttribute('aria-expanded')==='true' &&
+          document.querySelector('[data-li-filter=insufficient]').getAttribute('aria-pressed')==='true' &&
+          document.getElementById('liSearch').value==='browser-concept'
+        """)
+        assert b.evaluate("document.getElementById('liRows').innerHTML") == rows
