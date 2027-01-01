@@ -59,7 +59,7 @@
         {% if messages %}
         <div class="content-pack-flashes">
             {% for category, message in messages %}
-            <div class="flash {{ category }}" {% if category == 'error' %}role="alert"{% else %}role="status" aria-live="polite"{% endif %}>{{ message }}</div>
+            <div class="flash {{ category }}" {% if category == 'error' %}role="alert"{% else %}role="status" aria-live="polite"{% endif %}{% if category == 'success' %} data-pack-delete-result tabindex="-1"{% endif %}>{{ message }}</div>
             {% endfor %}
         </div>
         {% endif %}
@@ -160,7 +160,7 @@
                                 {% if pack.protected %}
                                 <span class="content-pack-action disabled">Delete</span>
                                 {% else %}
-                                <button type="button" class="content-pack-action danger" onclick='openDeletePack({{ pack.folder|tojson }},{{ pack.name|tojson }})'>Delete</button>
+                                <button type="button" class="content-pack-action danger" onclick='openDeletePack(this,{{ pack.folder|tojson }},{{ pack.name|tojson }})'>Delete</button>
                                 {% endif %}
                                 </div>
                                 </details>
@@ -186,8 +186,8 @@
     </main>
 </div>
 
-<div class="content-pack-delete-backdrop" id="deletePackDialog" hidden>
-    <div class="content-pack-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="deletePackTitle">
+<dialog class="content-pack-delete-backdrop" id="deletePackDialog" hidden role="dialog" aria-modal="true" aria-labelledby="deletePackTitle" aria-describedby="deletePackMessage">
+    <div class="content-pack-delete-dialog">
         <span class="medical-eyebrow">REMOVE STUDY CONTENT</span>
         <h2 id="deletePackTitle">Delete Study Pack?</h2>
         <p id="deletePackMessage"></p>
@@ -202,12 +202,12 @@
                 <span>I understand the installed source pack will be removed.</span>
             </label>
             <div class="content-pack-delete-actions">
-                <button type="button" class="medical-ai-secondary-button" onclick="closeDeletePack()">Cancel</button>
+                <button type="button" id="deletePackCancel" class="medical-ai-secondary-button" autofocus>Cancel</button>
                 <button type="submit" class="content-pack-delete-button">Delete Study Pack</button>
             </div>
         </form>
     </div>
-</div>
+</dialog>
 
 <script>
 const packTable=document.querySelector('.content-pack-manager .content-pack-table');
@@ -244,6 +244,14 @@ if(packTable){
     search.addEventListener('input',()=>updatePackView(true));
     packTable.addEventListener('keydown',event=>{
         const more=event.target.closest('.pack-more');
+        const deleteButton=event.target.closest('button.content-pack-action.danger');
+        if(deleteButton && !event.repeat && (event.key==='Enter' || event.key===' ')){
+            // Firefox can still have focus on the returned opener while
+            // suppressing its native activation after closing a dialog.
+            event.preventDefault();
+            deleteButton.click();
+            return;
+        }
         if(event.key==='Escape' && compact.checked && more?.open){
             more.open=false;
             more.querySelector('summary').focus();
@@ -251,7 +259,7 @@ if(packTable){
         }
     });
     document.addEventListener('click',event=>{
-        if(!compact.checked) return;
+        if(!compact.checked || event.target.closest('#deletePackDialog')) return;
         for(const more of packTable.querySelectorAll('.pack-more[open]')){
             if(!more.contains(event.target)) more.open=false;
         }
@@ -262,20 +270,60 @@ const menuButton=document.getElementById("menuButton");
 const sidebar=document.getElementById("dashboardSidebar");
 if(menuButton&&sidebar){menuButton.addEventListener("click",()=>sidebar.classList.toggle("open"));}
 
-function openDeletePack(folder,name){
+const deletePackDialog=document.getElementById("deletePackDialog");
+const deletePackCancel=document.getElementById("deletePackCancel");
+let deletePackOpener=null;
+
+function openDeletePack(opener,folder,name){
+    if(deletePackDialog.open) return;
+    deletePackOpener=opener;
     document.getElementById("deletePackFolder").value=folder;
     document.getElementById("deletePackMessage").textContent=`Delete “${name}” from installed Content Packs?`;
-    document.getElementById("deletePackDialog").hidden=false;
+    deletePackDialog.hidden=false;
+    // A native modal keeps the document behind it out of the keyboard and
+    // accessibility trees. Start on the non-destructive choice.
+    deletePackDialog.showModal();
+    deletePackCancel.focus();
 }
 function closeDeletePack(){
-    const dialog=document.getElementById("deletePackDialog");
-    dialog.hidden=true;
-    const check=dialog.querySelector('input[name="confirm_delete"]');
-    if(check) check.checked=false;
+    if(!deletePackDialog.open) return;
+    deletePackDialog.close();
+    deletePackDialog.hidden=true;
+    deletePackDialog.querySelector('input[name="confirm_delete"]').checked=false;
+    deletePackOpener?.focus();
+    deletePackOpener=null;
 }
-document.getElementById("deletePackDialog")?.addEventListener("click",(event)=>{
-    if(event.target.id==="deletePackDialog") closeDeletePack();
+deletePackCancel.addEventListener("click",closeDeletePack);
+deletePackDialog.addEventListener("cancel",event=>{
+    event.preventDefault();
+    closeDeletePack();
 });
+deletePackDialog.addEventListener("click",event=>{
+    if(event.target===deletePackDialog) closeDeletePack();
+});
+deletePackDialog.addEventListener("keydown",event=>{
+    if(event.key==="Escape"){
+        event.preventDefault();
+        event.stopPropagation();
+        closeDeletePack();
+    }else if(event.key==="Tab"){
+        const controls=[...deletePackDialog.querySelectorAll('input:not([type=hidden]):not(:disabled), button:not(:disabled)')];
+        const first=controls[0], last=controls[controls.length-1];
+        const active=document.activeElement;
+        if(event.shiftKey && active===first){
+            event.preventDefault();
+            last.focus();
+        }else if(!event.shiftKey && active===last){
+            event.preventDefault();
+            first.focus();
+        }
+    }
+});
+// The confirming POST replaces the document, and its pack button no longer
+// exists. Focus the verified result instead of falling back to the page body.
+if(location.hash==="#pack-delete-result"){
+    [...document.querySelectorAll("[data-pack-delete-result]")].at(-1)?.focus();
+}
 </script>
 <script src="/static/nav-normalize.js"></script>
 </body></html>

@@ -614,6 +614,76 @@ class SelectivePDFOCRRouteTests(unittest.TestCase):
         self.assertIn('value="2"', page)
         self.assertNotIn('value="1"', page)
 
+    def test_terminal_key_evidence_survives_selective_ocr_and_stale_preflight(self):
+        pages = [
+            {"page": 1, "lines": [
+                "11. Which tool measures temperature?", "A. Thermometer", "B. Rain gauge",
+                "Correct Answer: A",
+            ]},
+            {"page": 2, "lines": [], "has_images": True},
+            {"page": 3, "lines": ["Answer Key", "11. B"]},
+        ]
+        with mock.patch.object(dlms, "_pdf_extract_pages", return_value=pages):
+            response = self.client.post("/pdf-import/analyze", data={
+                "pdf_file": (BytesIO(scanned_pdf_bytes()), "hybrid.pdf"),
+                "pdf_content_type": "auto", "rights_ok": "1",
+                "csrf_token": csrf_token(self.client, "/pdf-import"),
+            })
+        offer = response.location
+        self.assertIn("/pdf-import/ocr/", offer)
+        draft_id = offer.rsplit("/", 1)[-1]
+        draft = dlms._load_pdf_import_draft(draft_id)
+        self.assertEqual([3], draft["terminal_answer_key_pages"])
+        self.assertEqual([2], draft["pdf_ocr_preflight"]["candidate_pages"])
+        html = self.client.get(offer).get_data(as_text=True)
+        self.assertIn("their answer evidence stays together", html)
+        self.assertIn('name="ocr_pages" value="2"', html)
+        self.assertNotIn('name="ocr_pages" value="1"', html)
+        self.assertNotIn('name="ocr_pages" value="3"', html)
+        self.assertEqual([], draft["questions"][0]["correct_answers"])
+
+        # A staged draft from the older release may already offer the key page.
+        stale = draft["pdf_ocr_preflight"]
+        stale.pop("terminal_key_scan_current")
+        stale["candidate_pages"] = [2, 3]
+        draft.pop("terminal_answer_key_pages")
+        draft["questions"][0]["correct_answers"] = ["A"]
+        dlms._save_pdf_import_draft(draft)
+        start = f"/pdf-import/ocr/{draft_id}/start"
+        rejected = self.client.post(start, data={
+            "ocr_pages": "3", "csrf_token": csrf_token(self.client, offer),
+        })
+        self.assertEqual(offer, rejected.location)
+        rechecked = dlms._load_pdf_import_draft(draft_id)
+        self.assertEqual([2], rechecked["pdf_ocr_preflight"]["candidate_pages"])
+        self.assertEqual([], rechecked["questions"][0]["correct_answers"])
+        self.assertTrue(rechecked["questions"][0]["correctness_confirmation_required"])
+
+        started = self.client.post(start, data={
+            "ocr_pages": "2", "csrf_token": csrf_token(self.client, offer),
+        })
+        self.assertTrue(started.location.endswith("/process"))
+        rendered = {"page": 2, "filename": "page-0002.png", "mime_type": "image/png",
+                    "width": 800, "height": 1000, "dpi": 300.0}
+        with mock.patch.object(dlms, "_render_pdf_ocr_page", return_value=rendered), mock.patch.object(
+            dlms, "_recognize_rendered_pdf_page", return_value=(mock.Mock(source_width=800),)
+        ), mock.patch.object(
+            dlms._ocr_question_parser, "infer_screenshot_questions",
+            return_value={"questions": [review_question(2)]},
+        ):
+            token = csrf_token(self.client, started.location)
+            result = self.client.post(started.location + "/next", headers={
+                "Accept": "application/json", "X-CSRFToken": token,
+            })
+        self.assertEqual(200, result.status_code)
+        direct, recovered = dlms._load_pdf_import_draft(draft_id)["questions"]
+        self.assertIn("terminal Answer Key disagree", " ".join(direct["issues"]))
+        self.assertIn("11. B", " ".join(direct["issues"]))
+        for q in (direct, recovered):
+            self.assertEqual([], q["correct_answers"])
+            self.assertTrue(q["correctness_confirmation_required"])
+            self.assertFalse(q["correctness_confirmed"])
+
     def test_glossary_selectable_text_behavior_does_not_offer_ocr(self):
         response = self.analyze_with_pages(
             [{"page": 1, "lines": ["Term Definition"], "has_images": True}],

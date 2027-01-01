@@ -6,7 +6,8 @@ import json
 import sqlite3
 import uuid
 from typing import Callable
-from flask import Blueprint, abort, make_response, redirect, render_template, request, send_file
+from urllib.parse import urlencode
+from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file
 from dlms.services import certifications as service
 from dlms.services import certification_time as duration, certification_display
 from decimal import Decimal
@@ -38,10 +39,21 @@ def create_certification_blueprint(deps):
                 yield conn
             finally:conn.close()
 
+    def training_query(*, saved=False):
+        # Both course editing and renewal must return to the same safe view.
+        controls = certification_display.training_filters(request.args)
+        if saved:
+            controls = dict(saved=1, **controls)
+        return '?' + urlencode(controls) if controls else ''
+
     def page(conn, mode, **values):
         cur=conn.cursor()
         cfg=deps.load_config()
+        library_query = ''
+        if mode in ('training', 'use_training') or (values.get('kind') == 'training' and values.get('record_id')):
+            library_query = training_query()
         return render_template('certifications/workspace.html',page=mode,state=service.state(cur),
+            library_query=library_query,
             ai_name={'chatgpt':'ChatGPT','claude':'Claude','gemini':'Gemini','local':'your configured AI'}.get(cfg.get('ai_provider','chatgpt'),'AI'),
             request_id=values.pop('request_id',uuid.uuid4().hex),records=service.collection(cur,cfg.get('certification_sort','earned')),
             duration_label=duration.label,duration_parts=duration.parts,certification_sort=cfg.get('certification_sort','earned'),
@@ -102,8 +114,10 @@ def create_certification_blueprint(deps):
                 for period in detail['cycles']:
                     for allocation in period['allocations']:
                         uses[allocation['training_id']].append(dict(certification=record,period=period,allocation=allocation))
-            total=duration.number(sum((duration.minutes(a['data']) for a in activities),Decimal(0)))
-            return page(conn,'training',training=activities,uses=uses,total_duration=duration.label({'duration_minutes':total}))
+            library = certification_display.training_library(
+                activities, query=request.args.get('q', ''), year=request.args.get('year', ''),
+                order=request.args.get('sort', 'newest'))
+            return page(conn, 'training', uses=uses, **library)
 
     @bp.route('/certifications/training/<training_id>/renewals',methods=['GET','POST'])
     def use_training(training_id):
@@ -115,7 +129,7 @@ def create_certification_blueprint(deps):
                 entries=[dict(certification_id=cid,cycle_id=form.get('period_'+cid),proposed=form.get('estimate_'+cid)) for cid in ids]
                 payload=dict(action='use_training',training_id=training_id,entries=entries,request_id=form.get('request_id'),generation=form.get('generation'),revision=int(form.get('revision','-1')))
                 with database(write=True) as conn:service.apply(conn,payload)
-                return redirect('/certifications/training?saved=1',code=303)
+                return redirect('/certifications/training' + training_query(saved=True),code=303)
             except (ValueError,sqlite3.Error,OSError) as exc:
                 error=(str(exc) if isinstance(exc,ValueError) else 'The save failed.')+' No renewal selections were saved. Retry the same form; if it is stale, reopen and compare your selections.'
         with database() as conn:
@@ -206,6 +220,8 @@ def create_certification_blueprint(deps):
             for key in ('certification_id','cycle_id','training_id','renewal_from','renewal_trigger'):
                 if form.get(key):payload[key]=form[key]
             if form.get('confirm_relationship')=='yes':payload['confirm_relationship']=True
+            if payload['action']=='training' and payload['id'] and form.get('confirm_training_impact')=='yes':
+                payload['training_impact_confirmation']=form.get('training_impact_token','')
             if payload['action'] in ('cycle','allocation'):
                 # Navigation requires this context after the commit. Reject a
                 # malformed form before any write, including existing records.
@@ -219,10 +235,24 @@ def create_certification_blueprint(deps):
                     old=service.get(conn.cursor(),table,payload['id'])['data']
                     if 'duration_minutes' not in old and duration.minutes(old)==Decimal(str(payload['data']['duration_minutes'])):
                         payload['data'].pop('duration_minutes');payload['data']['hours']=old['hours']
-                result=service.apply(conn,payload,uploads)
+                result=service.apply(conn,payload,uploads,training_review_key=current_app.secret_key)
             kind=payload['action']
-            url=('/certifications/training/'+result['id']+'/renewals' if not payload.get('id') else '/certifications/training') if kind=='training' else '/certifications/'+(result['id'] if kind=='certification' else payload['certification_id'])
+            if kind == 'training':
+                if payload.get('id'):
+                    return redirect('/certifications/training' + training_query(saved=True), code=303)
+                url = '/certifications/training/' + result['id'] + '/renewals'
+            else:
+                url = '/certifications/' + (result['id'] if kind == 'certification' else payload['certification_id'])
             return redirect(url+'?saved=1',code=303)
+        except service.TrainingEditReview as review:
+            # A validation preview is a normal page; native shells must show
+            # the same reviewed form instead of replacing it with an HTTP error.
+            with database() as conn:
+                return page(conn,'form',kind='training',record_id=form.get('record_id'),
+                    fields=form_fields(form),parent={},training_edit_impact=review.impact,
+                    training_impact_token=review.token,reselect_training_upload=review.reselect_upload,
+                    request_id=form.get('request_id'),
+                    retained_state=dict(generation=form.get('generation'),revision=form.get('revision')))
         except (ValueError,sqlite3.Error,OSError) as exc:
             with database() as conn:
                 message=str(exc) if isinstance(exc,ValueError) else 'The save failed. No changes were applied. Retry with the same form; reselect any upload.'

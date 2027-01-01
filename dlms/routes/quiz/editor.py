@@ -20,6 +20,14 @@ from flask import (
 )
 
 from .dependencies import QuizEditorDependencies
+from dlms.services.hotspot_artifacts import HotspotArtifactUnavailable
+
+
+def _mutation_failure(exc, fallback):
+    if isinstance(exc, HotspotArtifactUnavailable):
+        return ("This image-hotspot quiz's spatial questions cannot be changed in the regular Quiz Editor. "
+                "Only verified metadata changes can be saved here. The original quiz was preserved.")
+    return fallback
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -66,11 +74,15 @@ def serve_quiz(dependencies, filename):
     registry = dependencies.load_registry()
     entry = next((q for q in registry if q.get('html') == filename), None)
     readiness = None
+    snapshot = None
     if entry and str(entry.get('id') or '').isdigit():
-        from dlms.services.quiz_readiness import quiz_readiness
+        from dlms.services.quiz_readiness import generated_choice_key_notice, quiz_readiness
         connection = dependencies.get_db()
         try:
-            readiness = quiz_readiness(connection.cursor(), int(entry['id']))
+            cur = connection.cursor()
+            readiness = quiz_readiness(cur, int(entry['id']))
+            if readiness['ready']:
+                snapshot = generated_choice_key_notice(cur, int(entry['id']))
         finally:
             connection.close()
         if not readiness['ready']:
@@ -83,18 +95,28 @@ def serve_quiz(dependencies, filename):
     markup.feed(source)
     if readiness and readiness['actual_labels_required'] and not markup.shared:
         return render_template('quiz/needs-review.html', entry=entry, readiness={'issues': [{'reason': 'This self-contained page uses an older answer mapping. Regenerate its HTML explicitly in the editor before graded use. Retained recovery and saved history have not been changed.'}]}), 409
-    if markup.shared:
+    if markup.shared and not snapshot:
         response.cache_control.no_store = True
         return response
     # Presentation only: never rewrite or automatically regenerate user artifacts.
-    notice = render_template("quiz/_legacy-study-notice.html")
+    notice = "" if markup.shared else render_template("quiz/_legacy-study-notice.html")
+    if snapshot:
+        source_links = []
+        for item in registry:
+            html_name = item.get("html")
+            if (str(item.get("id", "")).isdigit() and int(item["id"]) in snapshot["changed_sources"]
+                    and isinstance(html_name, str) and os.path.basename(html_name) == html_name
+                    and html_name.lower().endswith(".html")
+                    and os.path.isfile(os.path.join(QUIZ_FOLDER, html_name))):
+                source_links.append((html_name, item.get("title") or "Current source quiz"))
+        notice += render_template("quiz/_generated-answer-notice.html", snapshot=snapshot, source_links=source_links)
     response.set_data((source[:markup.body_end] + notice + source[markup.body_end:]).encode("utf-8", errors="surrogateescape"))
     response.headers.pop("ETag", None)
     response.headers.pop("Last-Modified", None)
     response.cache_control.no_store = True
     return response
 
-def edit_quiz(dependencies, quiz_id):
+def edit_quiz(dependencies, quiz_id, submitted=None):
     APP_VERSION = dependencies.app_version()
     get_db = dependencies.get_db
     load_registry = dependencies.load_registry
@@ -172,7 +194,19 @@ def edit_quiz(dependencies, quiz_id):
     quiz_entry = next((q for q in registry if str(q.get("id")) == str(quiz_id)), {})
     exam_minutes = normalize_exam_minutes(quiz_entry.get("exam_minutes", 90))
 
-    return render_template("quiz/edit.html", quiz=quiz, questions=question_list, exam_minutes=exam_minutes, app_version=APP_VERSION, readiness=readiness)
+    # Start only a saved, playable quiz; the editor must never launch unsaved form changes.
+    quiz_file = quiz_entry.get("html")
+    play_url = None
+    if (
+        readiness["ready"] and isinstance(quiz_file, str)
+        and os.path.basename(quiz_file) == quiz_file and quiz_file.lower().endswith(".html")
+        and os.path.isfile(os.path.join(dependencies.quiz_folder(), quiz_file))
+    ):
+        play_url = url_for("quiz.serve_quiz", filename=quiz_file)
+    return render_template("quiz/edit.html", quiz=quiz, questions=question_list,
+                           exam_minutes=exam_minutes, app_version=APP_VERSION,
+                           readiness=readiness, play_url=play_url if submitted is None else None,
+                           submitted=submitted)
 
 def rebuild_all_quiz_html(dependencies):
     confirmation = request.get_json(silent=True) or {}
@@ -223,6 +257,16 @@ def save_edited_quiz(dependencies, quiz_id):
 
     ts = int(time.time())
     quiz_logo = request.files.get("quiz_logo")
+
+    from dlms.services.legacy_choice_metadata import clear_edited_legacy_metadata
+    # Capture only legacy rows carrying redundant keys, before the form updates them.
+    legacy = []
+    for row in cur.execute("""SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title
+                              FROM questions q JOIN quizzes z ON z.id=q.quiz_id
+                              WHERE q.quiz_id=? AND (q.correct_letters IS NOT NULL OR q.correct_text IS NOT NULL)""",
+                           (quiz_id,)).fetchall():
+        before = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?", (row["id"],)).fetchall()
+        legacy.append((dict(row), before))
 
     # =========================
     # SAVE CURRENT FORM VALUES FIRST
@@ -294,6 +338,11 @@ def save_edited_quiz(dependencies, quiz_id):
             (new_choice_text, is_correct, new_label, choice_id)
         )
 
+    # Update only keys actually changed by this form, within its transaction.
+    for row, before in legacy:
+        after = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?", (row["id"],)).fetchall()
+        clear_edited_legacy_metadata(cur, row["id"], row, before, after)
+
     matching_pairs = cur.execute(
         """
         SELECT mp.id
@@ -362,7 +411,7 @@ def save_edited_quiz(dependencies, quiz_id):
             )
         except Exception as exc:
             print(f"[EDIT ERROR] Could not add question atomically: {exc}")
-            flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+            flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
         finally:
             conn.close()
 
@@ -387,7 +436,7 @@ def save_edited_quiz(dependencies, quiz_id):
             )
         except Exception as exc:
             print(f"[EDIT ERROR] Could not add matching pair atomically: {exc}")
-            flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+            flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
         finally:
             conn.close()
         return redirect(f"/edit_quiz/{quiz_id}")
@@ -408,37 +457,8 @@ def save_edited_quiz(dependencies, quiz_id):
         if count > 10:
             count = 10
 
-        existing = cur.execute(
-            """
-            SELECT label
-            FROM choices
-            WHERE question_id = ?
-            ORDER BY choice_order, label, id
-            """,
-            (question_id,)
-        ).fetchall()
-
-        used_labels = {row[0] for row in existing}
-
-        added = 0
-        label_index = 0
-
-        while added < count and label_index < 26:
-            label = chr(ord("A") + label_index)
-
-            if label not in used_labels:
-                cur.execute(
-                    """
-                    INSERT INTO choices (question_id, label, text, is_correct, choice_order)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (question_id, label, f"Option {label}", 0, cur.execute("SELECT COALESCE(MAX(choice_order), -1)+1 FROM choices WHERE question_id=?", (question_id,)).fetchone()[0])
-                )
-
-                used_labels.add(label)
-                added += 1
-
-            label_index += 1
+        if _add_available_choices(cur, question_id, count) < count:
+            flash("Only 26 single-letter answer choices are supported.", "warning")
 
         try:
             _publish_quiz_edit_request(
@@ -447,7 +467,7 @@ def save_edited_quiz(dependencies, quiz_id):
             )
         except Exception as exc:
             print(f"[EDIT ERROR] Could not add choices atomically: {exc}")
-            flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+            flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
         finally:
             conn.close()
 
@@ -461,7 +481,8 @@ def save_edited_quiz(dependencies, quiz_id):
         conn.rollback()
         conn.close()
         flash("; ".join(validation_errors), "error")
-        return redirect(url_for("quiz.edit_quiz", quiz_id=quiz_id))
+        # Keep the unsaved text in this response; the rolled-back quiz stays unchanged.
+        return edit_quiz(dependencies, quiz_id, submitted=request.form), 400
     for warning in validation_warnings:
         flash(warning, "warning")
 
@@ -472,47 +493,52 @@ def save_edited_quiz(dependencies, quiz_id):
         )
     except Exception as exc:
         print(f"[EDIT ERROR] Could not save quiz atomically: {exc}")
-        flash("Quiz changes could not be saved. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "Quiz changes could not be saved. The original quiz was preserved."), "error")
     finally:
         conn.close()
 
-    return redirect(f"/edit_quiz/{quiz_id}")
+    return redirect(url_for("quiz.edit_quiz", quiz_id=quiz_id))
 
 def delete_question_from_quiz(dependencies, quiz_id, question_id):
-    get_db = dependencies.get_db
-    _finish_quiz_mutation = dependencies.finish_quiz_mutation
-
-    conn = get_db()
-    conn.execute("PRAGMA foreign_keys = ON")
-    cur = conn.cursor()
-
-    # Delete the question
-    cur.execute(
-        "DELETE FROM questions WHERE id = ? AND quiz_id = ?",
-        (question_id, quiz_id)
-    )
-
-    # 🔑 Resequence question numbers
-    questions = cur.execute(
-        "SELECT id FROM questions WHERE quiz_id = ? ORDER BY question_number, id",
-        (quiz_id,)
-    ).fetchall()
-
-    for idx, q in enumerate(questions, start=1):
-        cur.execute(
-            "UPDATE questions SET question_number = ? WHERE id = ?",
-            (idx, q["id"])
-        )
-
+    conn = dependencies.get_db()
     try:
-        _finish_quiz_mutation(conn, quiz_id)
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.cursor()
+        # A source deletion and its live-reference detachment share one
+        # transaction. Saved historical response/grade/ordinal facts stay.
+        if not cur.execute("SELECT 1 FROM questions WHERE id=? AND quiz_id=?", (question_id, quiz_id)).fetchone():
+            flash("The selected question does not belong to this quiz.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        if cur.execute("SELECT count(*) FROM questions WHERE quiz_id=?", (quiz_id,)).fetchone()[0] <= 1:
+            flash("A playable quiz needs at least one question. Delete the entire quiz if it is no longer needed.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        cur.execute("DELETE FROM questions WHERE id=? AND quiz_id=?", (question_id, quiz_id))
+        questions = cur.execute("SELECT id FROM questions WHERE quiz_id=? ORDER BY question_number,id", (quiz_id,)).fetchall()
+        for idx, question in enumerate(questions, start=1):
+            cur.execute("UPDATE questions SET question_number=? WHERE id=?", (idx, question["id"]))
+        dependencies.finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
+        conn.rollback()
         print(f"[EDIT ERROR] Could not delete question atomically: {exc}")
-        flash("The question could not be deleted. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "The question could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
-
     return redirect(f"/edit_quiz/{quiz_id}")
+
+
+def _add_available_choices(cur, question_id, count):
+    # Both editor entry points share the same finite A–Z allocation.
+    existing = cur.execute("SELECT label FROM choices WHERE question_id=?", (question_id,)).fetchall()
+    used = {row[0] for row in existing}
+    available = [chr(code) for code in range(ord("A"), ord("Z") + 1) if chr(code) not in used]
+    added = available[:min(count, max(0, 26 - len(existing)))]
+    order = cur.execute("SELECT COALESCE(MAX(choice_order), -1)+1 FROM choices WHERE question_id=?", (question_id,)).fetchone()[0]
+    cur.executemany(
+        "INSERT INTO choices (question_id,label,text,is_correct,choice_order) VALUES (?,?,?,?,?)",
+        [(question_id,label,f"Option {label}",0,order+i) for i,label in enumerate(added)],
+    )
+    return len(added)
 
 def add_choices_to_question(dependencies, quiz_id, question_id):
     get_db = dependencies.get_db
@@ -538,37 +564,8 @@ def add_choices_to_question(dependencies, quiz_id, question_id):
     if count > 10:
         count = 10
 
-    existing = cur.execute(
-        """
-        SELECT label
-        FROM choices
-        WHERE question_id = ?
-        ORDER BY choice_order, label, id
-        """,
-        (question_id,)
-    ).fetchall()
-
-    used_labels = {row[0] for row in existing}
-
-    added = 0
-    label_index = 0
-
-    while added < count:
-        label = chr(ord("A") + label_index)
-
-        if label not in used_labels:
-            cur.execute(
-                """
-                INSERT INTO choices (question_id, label, text, is_correct, choice_order)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (question_id, label, f"Option {label}", 0, cur.execute("SELECT COALESCE(MAX(choice_order), -1)+1 FROM choices WHERE question_id=?", (question_id,)).fetchone()[0])
-            )
-
-            used_labels.add(label)
-            added += 1
-
-        label_index += 1
+    if _add_available_choices(cur, question_id, count) < count:
+        flash("Only 26 single-letter answer choices are supported.", "warning")
 
     try:
         _finish_quiz_mutation(conn, quiz_id)
@@ -581,67 +578,50 @@ def add_choices_to_question(dependencies, quiz_id, question_id):
     return redirect(f"/edit_quiz/{quiz_id}")
 
 def delete_choice_from_question(dependencies, quiz_id, choice_id):
-    get_db = dependencies.get_db
-    _finish_quiz_mutation = dependencies.finish_quiz_mutation
-    _quiz_owns_choice = dependencies.quiz_owns_choice
-
-    conn = get_db()
-    cur = conn.cursor()
-
-    if not _quiz_owns_choice(cur, quiz_id, choice_id):
-        conn.close()
-        flash("The selected answer choice does not belong to this quiz.", "error")
-        return redirect(f"/edit_quiz/{quiz_id}")
-
-    # Find the question this choice belongs to
-    row = cur.execute(
-        """
-        SELECT question_id
-        FROM choices
-        WHERE id = ?
-        """,
-        (choice_id,)
-    ).fetchone()
-
-    if not row:
-        conn.close()
-        return redirect(f"/edit_quiz/{quiz_id}")
-
-    question_id = row[0]
-
-    # Do not allow deleting the last remaining choice
-    choice_count = cur.execute(
-        """
-        SELECT COUNT(*)
-        FROM choices
-        WHERE question_id = ?
-        """,
-        (question_id,)
-    ).fetchone()[0]
-
-    if choice_count <= 1:
-        conn.close()
-        flash("A question must have at least one answer choice.", "error")
-        return redirect(f"/edit_quiz/{quiz_id}")
-
-    # Delete the selected choice
-    cur.execute(
-        """
-        DELETE FROM choices
-        WHERE id = ?
-        """,
-        (choice_id,)
-    )
-
+    conn = dependencies.get_db()
     try:
-        _finish_quiz_mutation(conn, quiz_id)
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.cursor()
+        if not dependencies.quiz_owns_choice(cur, quiz_id, choice_id):
+            flash("The selected answer choice does not belong to this quiz.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        row = cur.execute("SELECT question_id,is_correct FROM choices WHERE id=?", (choice_id,)).fetchone()
+        question_id = row["question_id"]
+        if cur.execute("SELECT count(*) FROM choices WHERE question_id=?", (question_id,)).fetchone()[0] <= 1:
+            flash("A question must have at least one answer choice.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        # First save a different correct option if the current sole correct
+        # option must be removed. The check and deletion share the write lock.
+        if row["is_correct"] and cur.execute(
+            "SELECT count(*) FROM choices WHERE question_id=? AND is_correct=1", (question_id,)).fetchone()[0] <= 1:
+            flash("Select and save another correct answer before deleting this choice.", "error")
+            return redirect(f"/edit_quiz/{quiz_id}")
+        # A correct choice deletion changes the key just like a full editor
+        # save. Retain contradictory old metadata, but clear redundancy that
+        # agreed with the original key inside this same publication transaction.
+        from dlms.services.legacy_choice_metadata import clear_edited_legacy_metadata
+        legacy = cur.execute("""SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title
+                                FROM questions q JOIN quizzes z ON z.id=q.quiz_id
+                                WHERE q.id=? AND q.quiz_id=?
+                                  AND (q.correct_letters IS NOT NULL OR q.correct_text IS NOT NULL)""",
+                             (question_id, quiz_id)).fetchone()
+        if legacy is not None and row["is_correct"]:
+            before = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?",
+                                 (question_id,)).fetchall()
+        cur.execute("DELETE FROM choices WHERE id=?", (choice_id,))
+        if legacy is not None and row["is_correct"]:
+            after = cur.execute("SELECT label,text,is_correct FROM choices WHERE question_id=?",
+                                (question_id,)).fetchall()
+            clear_edited_legacy_metadata(cur, question_id, dict(legacy), before, after)
+        dependencies.finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
+        conn.rollback()
         print(f"[EDIT ERROR] Could not delete choice atomically: {exc}")
-        flash("The choice could not be deleted. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "The choice could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
-
     return redirect(f"/edit_quiz/{quiz_id}")
+
 
 def delete_match_pair_from_question(dependencies, quiz_id, pair_id):
     get_db = dependencies.get_db
@@ -672,7 +652,7 @@ def delete_match_pair_from_question(dependencies, quiz_id, pair_id):
         _finish_quiz_mutation(conn, quiz_id)
     except Exception as exc:
         print(f"[EDIT ERROR] Could not delete matching pair atomically: {exc}")
-        flash("The matching pair could not be deleted. The original quiz was preserved.", "error")
+        flash(_mutation_failure(exc, "The matching pair could not be deleted. The original quiz was preserved."), "error")
     finally:
         conn.close()
     return redirect(f"/edit_quiz/{quiz_id}")

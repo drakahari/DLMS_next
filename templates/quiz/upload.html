@@ -68,6 +68,8 @@
             </div>
         </header>
 
+        {# The text upload does not accept PDFs. Give document users the import path before the file picker. #}
+        <p class="build-tip-card">Starting with a PDF or screenshots? <a class="build-secondary-link" href="/pdf-import">Import PDF or images</a> to review extracted questions before building a quiz.</p>
         <section class="build-method-grid" aria-label="Quiz creation methods">
             <article class="build-method-card build-method-primary">
                 <div class="build-method-icon" aria-hidden="true"><svg class="dlms-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#upload"></use></svg></div>
@@ -115,7 +117,7 @@
                     <div>
                         <span class="build-method-label">PASTE TEXT</span>
                         <h2>Paste questions</h2>
-                        <p>Paste a full question set, preview parsing, then create the quiz.</p>
+                        <p>Paste questions, preview text cleanup, then build the quiz.</p>
                     </div>
                     <span class="build-option-arrow" aria-hidden="true">›</span>
                 </a>

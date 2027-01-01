@@ -132,7 +132,7 @@ class BackupSettingsTemplateTests(unittest.TestCase):
         self.assertRegex(inventory[0]["created_iso"], r"^2023-11-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
         self.assertEqual("1 B", inventory[0]["size"])
         self.assertIn('<table class="backup-inventory-table">', page)
-        self.assertIn('<caption>Up to five newest backup ZIP files stored in the DLMS data folder.</caption>', page)
+        self.assertIn('<caption>Up to five newest ZIPs in the DLMS data folder, including manual exports and automatic safety backups.</caption>', page)
         self.assertIn('<th scope="col">Backup</th>', page)
         self.assertIn('<th scope="row">', page)
         self.assertIn('<time datetime="', page)
@@ -148,10 +148,36 @@ class BackupSettingsTemplateTests(unittest.TestCase):
 
     def test_empty_backup_inventory_has_read_only_empty_state(self):
         page = self.client.get("/settings/backup").get_data(as_text=True)
-        self.assertIn("Recent safety backups kept on this device", page)
-        self.assertIn("No safety backups are currently stored", page)
+        self.assertIn("Recent backups kept where DLMS runs", page)
+        self.assertIn("No backups are currently stored", page)
         self.assertNotIn('class="backup-inventory-table"', page)
         self.assertNotIn("Delete backup", page)
+
+    def test_backup_download_discloses_privacy_and_server_copy_before_action(self):
+        page = self.client.get("/settings/backup").get_data(as_text=True)
+        action = page.index('<form method="POST" action="/settings/backup/create">')
+        for phrase in (
+            "This ZIP is not encrypted.", "Keep it private.",
+            "other files in the DLMS data folder",
+            "DLMS also keeps a copy on the computer running DLMS.",
+            "that copy stays on the server",
+        ):
+            self.assertLess(page.index(phrase), action)
+
+    def test_backup_attachment_is_private_on_both_routes(self):
+        path = self.backups / "private-archive.zip"
+        contents = b"synthetic download contents"
+        path.write_bytes(contents)
+        for endpoint in ("/settings/backup/create", "/settings/data/backup/create"):
+            with self.subTest(endpoint=endpoint), mock.patch.object(
+                dlms, "_create_dlms_backup", return_value=(str(path), {})
+            ):
+                response = self.client.post(endpoint, headers=csrf_headers(self.client))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+                self.assertIn("attachment;", response.headers["Content-Disposition"])
+                self.assertEqual(response.get_data(), contents)
+                response.close()
 
     def test_long_backup_name_remains_visible_and_escaped(self):
         name = "DLMS-backup-20260921-120000-pre-reset-" + "very-long-label-" * 8 + "&'name'.zip"
@@ -426,7 +452,7 @@ class BackupSettingsTemplateTests(unittest.TestCase):
         self.assertIn("requires a newer DLMS version", public_page)
         self.assertNotIn(public_error, public_page)
         self.assertIn(
-            "If a pre-restore backup was created, it remains in the DLMS backups folder.",
+            "Keep any existing safety backups and recovery files.",
             public_page,
         )
 

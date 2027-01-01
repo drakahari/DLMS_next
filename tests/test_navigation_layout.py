@@ -416,7 +416,21 @@ class NavigationLayoutTests(unittest.TestCase):
         self.assertIn("flex:0 0 auto", action.group(1))
         self.assertIn("max-width:100%", action.group(1))
         self.assertIn("white-space:normal", action.group(1))
-        self.assertEqual(page.count('class="build-secondary-link"'), 6)
+        # Six existing controls, two fallback links, two saved-review actions,
+        # the explicit AI Study Package export link and concept disclosure.
+        self.assertEqual(page.count('class="build-secondary-link"'), 12)
+        self.assertIn('id="liConceptToggle" type="button" aria-expanded="true" aria-controls="liConceptBody"', page)
+        self.assertIn('id="liConceptBody" role="region" aria-labelledby="liConceptTitle"', page)
+        self.assertIn('<a class="build-secondary-link" href="/ai-study-package">Prepare AI Study Package</a>', page)
+        alternatives = re.search(r'<div id="liSmartReviewAlternatives"[^>]*hidden>(.*?)</div>', page, re.S)
+        self.assertIsNotNone(alternatives)
+        self.assertIn('class="build-secondary-link" href="/library">Practice from Quiz Library', alternatives[1])
+        self.assertIn('class="build-secondary-link" href="/learning-scope">Check Learning Scope', alternatives[1])
+        start = 'class="build-secondary-link" data-dlms-quick-start="study" data-review-action-result hidden'
+        self.assertIn('<a id="liSmartReviewStart" ' + start, page)
+        concept = re.search(r'<form class="li-concept-review-form".*?</form>', page, re.S)
+        self.assertIsNotNone(concept)
+        self.assertIn('<a ' + start, concept[0])
         self.assertIn('href="/learning-scope">Manage Learning Scope</a>', page)
         self.assertIn('class="build-secondary-link" id="liModelButton"', page)
         self.assertIn('class="build-secondary-link" id="liToggleZeroEvidence"', page)

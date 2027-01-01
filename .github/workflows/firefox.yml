@@ -10,8 +10,8 @@ on:
         options:
           - full
           - consolidation-followup
-  schedule:
-    - cron: "23 8 * * 1"
+          - timeout-investigation
+          - ai-investigation
 
 permissions:
   contents: read
@@ -22,9 +22,13 @@ concurrency:
 
 jobs:
   firefox-workflows:
-    name: Isolated Firefox workflows${{ inputs.scope == 'consolidation-followup' && ' - focused follow-up' || '' }}
+    name: Isolated Firefox workflows - shard ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON((inputs.scope == 'full' || !inputs.scope) && '[0,1]' || '[0]') }}
 
     steps:
       - name: Check out repository
@@ -65,6 +69,8 @@ jobs:
           MOZ_ENABLE_WAYLAND: "0"
           PYTHONDONTWRITEBYTECODE: "1"
           DLMS_FIREFOX_SCOPE: ${{ inputs.scope || 'full' }}
+          DLMS_FIREFOX_SHARD_COUNT: ${{ (inputs.scope == 'full' || !inputs.scope) && '2' || '1' }}
+          DLMS_FIREFOX_SHARD_INDEX: ${{ matrix.shard }}
         # xvfb-run owns the X server/auth file and cleans up on command exit.
         # Firefox must not use native --headless with this virtual framebuffer.
         run: |
@@ -82,9 +88,21 @@ jobs:
                     "tests/browser/test_critical_workflows.py::test_study_mistakes_saved_mix_retry_study_exam_and_random[browser_stack0]"
                   )
                   ;;
+                timeout-investigation)
+                  selected=(
+                    "tests/browser/test_critical_workflows.py::test_fifty_question_study_csrf_expiry[answer]"
+                    "tests/browser/test_critical_workflows.py::test_fifty_question_study_csrf_expiry[resume]"
+                    "tests/browser/test_critical_workflows.py::test_exam_plan_and_profile_action_controls[dark]"
+                  )
+                  ;;
+                ai-investigation)
+                  selected=(tests/browser/_ai_diagnostics.py)
+                  ;;
                 *) printf "Unsupported Firefox scope\n" >&2; exit 2 ;;
               esac
               printf "Firefox scope=%s\n" "$DLMS_FIREFOX_SCOPE"
               printf "Browser scope: %s. Focused follow-up is not a new full-gate pass.\n" "$DLMS_FIREFOX_SCOPE" >> "$GITHUB_STEP_SUMMARY"
-              python -m pytest -q -p no:cacheprovider -m browser "${selected[@]}"
+              python -m pytest -vv -p no:cacheprovider -p tests.browser._timing -p tests.browser._shard \
+                --firefox-shard-count "$DLMS_FIREFOX_SHARD_COUNT" --firefox-shard-index "$DLMS_FIREFOX_SHARD_INDEX" \
+                --durations=30 --tb=short -m browser "${selected[@]}"
             '

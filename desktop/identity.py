@@ -14,6 +14,7 @@ def windows_application_id() -> str:
 def configure_application_identity(application) -> None:
     """Advertise the same ID as the proposed per-user desktop entry."""
     import sys
+    # Set the explicit Windows shell identity before the UI creates its native windows.
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -22,6 +23,7 @@ def configure_application_identity(application) -> None:
         if function(windows_application_id()) != 0:
             raise RuntimeError("Windows could not set the Desktop application identity")
     from pathlib import Path
+    # Keep standalone AppImage windows distinct from the installed desktop launcher.
     appimage = (getattr(sys, "frozen", False) and
                 (Path(sys._MEIPASS) / "desktop_assets/appimage-info.json").is_file())
     application.setDesktopFileName(DESKTOP_FILE_ID + ".AppImageTest" if appimage else DESKTOP_FILE_ID)

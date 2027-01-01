@@ -28,17 +28,17 @@ def _abort(phase: str, root: Path) -> None:
         os._exit(75)
 
 
-def _tombstone_path(name: str) -> Path:
+def _tombstone_path(name: str, *, create: bool = True) -> Path:
     if not NAME.fullmatch(name):
         raise ValueError("Invalid disposable profile name")
     root = AREA / "removed"
     _owned_dir(AREA)
-    _owned_dir(root, create=True)
+    _owned_dir(root, create=create)
     return root / f"{name}.json"
 
 
 def read_tombstone(name: str) -> dict | None:
-    path = _tombstone_path(name)
+    path = _tombstone_path(name, create=False)
     assert_safe_leaf(path)
     if not path.exists():
         return None
@@ -63,6 +63,7 @@ def _write(name: str, value: dict) -> None:
     atomic_json(_tombstone_path(name), value)
 
 
+# Publish removal intent outside the profile so it survives moving the profile away.
 def begin_intent(name: str, operation_id: str) -> dict:
     if len(operation_id) != 32 or any(c not in "0123456789abcdef" for c in operation_id):
         raise ValueError("Invalid removal operation ID")
@@ -89,6 +90,7 @@ def begin_intent(name: str, operation_id: str) -> dict:
         return value
 
 
+# Confirm the old profile owner is gone before reconciling the removal.
 def _owner_gone(paths: dict[str, Path]) -> None:
     descriptor = paths["root"] / "instance-owner.json"
     if descriptor.exists() or descriptor.is_symlink():
@@ -145,6 +147,7 @@ def reconcile(name: str) -> dict | None:
                 writer.close()
 
 
+# Interpret the durable removal phase under the profile’s ownership lock.
 def _reconcile_locked(name: str, value: dict, root: Path, recovery: Path,
                       preimage: Path, removed: Path) -> dict:
         def matches(path: Path) -> bool:
@@ -159,6 +162,10 @@ def _reconcile_locked(name: str, value: dict, root: Path, recovery: Path,
             if not matches(removed):
                 raise MaintenanceUnresolved("Retained removed profile differs from its verified preimage")
             return value
+        from dlms.persistence.history_upgrade import require_v14_recovery_preimage
+        retained_backend = (preimage if preimage.exists() else root if root.exists() else removed) / "backend"
+        if (retained_backend / "results.db").exists():
+            require_v14_recovery_preimage(retained_backend)
         if root.exists():
             paths = profile_paths(name, create=False)
             _owner_gone(paths)

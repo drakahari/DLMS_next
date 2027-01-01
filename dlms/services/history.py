@@ -204,7 +204,7 @@ def _resolve_attempt_row(
     attempt_columns=_attempt_columns,
     attempt_select_sql=_attempt_select_sql,
 ):
-    """Resolve a public attempt_id first, then the legacy/internal primary key."""
+    """Resolve exactly one public or internal attempt identifier."""
     reference = str(attempt_reference or "").strip()
     if not reference:
         return None
@@ -212,15 +212,17 @@ def _resolve_attempt_row(
         has_attempt_id_col = "attempt_id" in attempt_columns(cur)
     select_sql = attempt_select_sql(has_attempt_id_col)
     if has_attempt_id_col:
-        return cur.execute(
+        rows = cur.execute(
             select_sql
             + """
                 WHERE CAST(a.attempt_id AS TEXT) = ? OR CAST(a.id AS TEXT) = ?
-                ORDER BY CASE WHEN CAST(a.attempt_id AS TEXT) = ? THEN 0 ELSE 1 END
-                LIMIT 1
+                LIMIT 2
             """,
-            (reference, reference, reference),
-        ).fetchone()
+            (reference, reference),
+        ).fetchall()
+        # A public alias collision is not authority to select another saved
+        # attempt. Keep the owner association but refuse ambiguous lookup.
+        return rows[0] if len(rows) == 1 else None
     return cur.execute(
         select_sql + " WHERE CAST(a.id AS TEXT) = ? LIMIT 1", (reference,)
     ).fetchone()
@@ -242,7 +244,11 @@ def _missed_rows_for_attempt(cur, attempt_row):
         WHERE attempt_id = ?
         ORDER BY attempt_question_number, id
     """
+    if "owner_attempt_id" in {r[1] for r in cur.execute("PRAGMA table_info(missed_questions)")}:
+        return cur.execute(sql.replace("WHERE attempt_id = ?", "WHERE owner_attempt_id = ?"),
+                           (attempt_row["attempt_pk"],)).fetchall()
     rows = cur.execute(sql, (attempt_row["attempt_pk"],)).fetchall()
+    # Older snapshots may reference the public attempt ID rather than the current database key.
     if not rows and attempt_row["attempt_id"]:
         rows = cur.execute(sql, (attempt_row["attempt_id"],)).fetchall()
     return rows

@@ -12,6 +12,7 @@ READINESS_SCRIPT = """(() => {
 })()"""
 
 
+# Use navigation timing along with the address to distinguish reloads at the same URL.
 def document_identity(snapshot):
     if not isinstance(snapshot, dict):return None
     href, stamp = snapshot.get('href'), snapshot.get('timeOrigin')

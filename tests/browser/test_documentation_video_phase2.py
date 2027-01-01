@@ -26,6 +26,7 @@ def test_phase2_real_workflows(monkeypatch, theme, viewport):
     def prepare(*args):
         original_prepare(*args)
         browser = args[0]
+        browser.wait_for_page_ready('document.documentElement && document.body')
         assert browser.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
 
     monkeypatch.setattr(capture, 'prepare', prepare)

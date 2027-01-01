@@ -23,6 +23,7 @@ def test_restore_outcome_follows_recovery_result(tmp_path, failure, outcome):
     callbacks = {name: Mock() for name in inspect.signature(restore.complete_staged_restore).parameters
                  if name not in {"token", "db_path"}}
     callbacks["restore_staging_dir"].return_value = str(stage)
+    callbacks["has_pending_operation"].return_value = False
     callbacks["validate_backup"].return_value = {"manifest": {}, "uncompressed_bytes": 7}
     def backup(*args):
         safety.write_bytes(b"preserved safety")
@@ -55,7 +56,7 @@ def test_restore_outcome_follows_recovery_result(tmp_path, failure, outcome):
     assert caught.value.outcome == outcome
     message, status = dlms._settings_restore_error(caught.value)
     assert private not in message and "<script>" not in message
-    assert status == (400 if failure == "before" else 500)
+    assert status == (400 if failure == "before" else 409 if outcome == "recovery_required" else 500)
     if failure == "before":
         callbacks["prepare_database"].assert_not_called()
         callbacks["create_backup"].assert_not_called()
@@ -84,7 +85,8 @@ def test_restore_outcome_follows_recovery_result(tmp_path, failure, outcome):
 
 
 def test_unknown_restore_failure_never_claims_recovery():
-    message, _ = dlms._settings_restore_error(RuntimeError("private token"))
+    message, status = dlms._settings_restore_error(RuntimeError("private token"))
+    assert status == 500
     assert "could not confirm" in message
     assert "private token" not in message
     assert "preserved or rolled back" not in message

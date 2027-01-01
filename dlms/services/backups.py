@@ -263,7 +263,8 @@ def create_dlms_backup(
             # Uncertain publication remains available for established recovery;
             # it must not become a successful-looking portable snapshot.
             journals = Path(snapshot, ".quiz_publications")
-            if journals.exists() and any(journals.glob("publication_*.json*")):
+            if journals.exists() and (any(journals.glob("publication_*.json*"))
+                    or any(journals.glob("study_edit_*")) or any(journals.glob(".studyedit-scratch-*"))):
                 raise SnapshotConsistencyError("Quiz publication recovery is pending. Restart DLMS to retry recovery before taking a backup.")
             included_roots = sorted({rel.split("/", 1)[0] for _, rel in captured} | ({"results.db"} if db_temp else set()))
             manifest = {
@@ -276,7 +277,14 @@ def create_dlms_backup(
                 "file_count": len(captured) + (1 if db_temp else 0),
                 "total_uncompressed_bytes": total_bytes,
                 "included_roots": included_roots,
-                "excluded_runtime_paths": [".restore_operations/", "backups/", "uploads/", "content_pack_staging/", "static/logos/_temp/", "results.db-wal", "results.db-shm", "results.db-journal"],
+                # These are representative exclusions, not a restorable-file
+                # allowlist. Root ownership markers and atomic working files
+                # are also omitted by the live inventory policy.
+                "excluded_runtime_paths": [
+                    ".restore_operations/", ".secret_key", "backups/", "uploads/",
+                    "content_pack_staging/", "external_ai_drafts/", "static/logos/_temp/",
+                    "results.db-wal", "results.db-shm", "results.db-journal",
+                ],
                 "summary": summary(),
             }
         fd, temp_path = tempfile.mkstemp(prefix=".dlms-backup-", suffix=".zip.tmp", dir=backup_folder)
@@ -461,6 +469,7 @@ def validate_dlms_backup(
     }
 
 
+# Extract only entries approved by validation, and only into an empty staging directory.
 def extract_validated_backup(
     zip_path,
     target_root,
@@ -488,6 +497,30 @@ def extract_validated_backup(
                 shutil.copyfileobj(src, dst)
 
 
+def _reject_newer_backup_database(conn, core_db_schema, sqlite_schema_version):
+    """Read the ordinary version marker only; never run a newer schema's programs."""
+    from dlms.persistence.schema_programs import sql_tokens
+    from dlms.services.restore import RestoreFutureSchemaError
+
+    conn.execute("PRAGMA trusted_schema = OFF")
+    catalog = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
+    if not core_db_schema.keys() <= catalog.keys() or not catalog.get("schema_meta"):
+        return
+    expected = """
+        CREATE TABLE schema_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            version INTEGER NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """
+    if sql_tokens(catalog["schema_meta"]) != sql_tokens(expected):
+        return
+    versions = conn.execute("SELECT id, version FROM main.schema_meta LIMIT 2").fetchall()
+    if (len(versions) == 1 and versions[0][0] == 1
+            and type(versions[0][1]) is int and versions[0][1] > sqlite_schema_version):
+        raise RestoreFutureSchemaError("Backup results database declares a newer schema")
+
+
 def validate_restored_sqlite(
     path,
     relative_path="results.db",
@@ -503,6 +536,9 @@ def validate_restored_sqlite(
         raise ValueError(f"{relative_path} is not a readable SQLite database") from exc
     try:
         from dlms.persistence.schema_programs import validate_schema_programs
+        if relative_path == "results.db":
+            from dlms.persistence.database import DLMS_SCHEMA_VERSION
+            _reject_newer_backup_database(conn, core_db_schema, DLMS_SCHEMA_VERSION)
         validate_schema_programs(conn)
         integrity_rows = conn.execute("PRAGMA integrity_check").fetchall()
         if integrity_rows != [("ok",)]:
@@ -683,6 +719,7 @@ def normalize_restored_portal_custom_ai_url(
     return {"status": status}
 
 
+# Check restored files as data before allowing the staged profile to become live.
 def validate_restored_assets(
     staged_data_root,
     *,
@@ -867,6 +904,10 @@ def validate_quiz_relationships(root):
     differs from its database grading surrogate; content is never regenerated
     or normalized here. Existing file/schema validators run first on restore.
     """
+    # A portable archive must never import an unresolved inline-edit operation.
+    from .study_edit_recovery import pending, scratch_pending, MESSAGE
+    if pending(Path(root, ".quiz_publications")) or scratch_pending(Path(root, ".quiz_publications")):
+        raise SnapshotConsistencyError(MESSAGE)
     registry = Path(root, "config", "quizzes.json")
     if not registry.exists():
         return {"registered": 0, "legacy_without_id": 0}

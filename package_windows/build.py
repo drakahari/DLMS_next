@@ -26,6 +26,7 @@ def main():
         raise RuntimeError("Use the verified native CPython 3.14.7 build environment")
     run = WORK / args.release
     run.mkdir(exist_ok=False)
+    # The input snapshot records exact bytes, not only the checkout’s base commit.
     files=[]
     for folder in ("desktop", "desktop_assets", "dlms", "templates", "static", "tools", "package_windows", "tests"):
         for path in sorted((ROOT/folder).rglob("*")):
@@ -44,6 +45,7 @@ def main():
               "target":"Windows 11 x86-64 native candidate",
               "support":"Private unsigned candidate. Physical acceptance and public distribution unqualified."}
     (run/"build-info.json").write_text(json.dumps(identity,indent=2)+"\n")
+    # Gather the application, interpreter, and available dependency notices into this build run.
     notices=run/"notices"
     notices.mkdir()
     shutil.copy2(ROOT/"LICENSE",notices/"captured-application-MIT.txt")
@@ -74,6 +76,7 @@ def main():
     inventory=[{"path":p.relative_to(notices).as_posix(),"sha256":sha(p)}
                for p in sorted(notices.rglob("*")) if p.is_file()]
     (notices/"INVENTORY.json").write_text(json.dumps(inventory,indent=2)+"\n")
+    # Verify the OCR inputs before copying and adapting the executable in the run directory.
     ocr=WORK/"ocr-bundle-final"
     for item in json.loads((WORK/"ocr-inventory.json").read_text()):
         if sha(ocr/item["path"])!=item["sha256"]:
@@ -95,6 +98,7 @@ def main():
             str(ROOT/"package_windows/DLMS-Desktop.spec")],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
     if result.returncode:
         raise RuntimeError(f"Freeze failed; retain {run/'freeze.log'}")
+    # Record a separate inventory of the final frozen output for qualification.
     payload=run/"dist/DLMS-Desktop"
     inventory=[{"path":p.relative_to(payload).as_posix(),"bytes":p.stat().st_size,"sha256":sha(p)}
                for p in sorted(payload.rglob("*")) if p.is_file()]

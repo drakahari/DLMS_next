@@ -103,7 +103,7 @@ def main():
             rows=cn.execute('SELECT id,quiz_id FROM questions ORDER BY question_number').fetchall();assert len(rows)==4
             cn.execute("INSERT INTO attempts(id,quiz_id,user_name,score,total,percent,mode) VALUES('focus-attempt',?,'Synthetic Focus',0,4,0,'Exam')",(rows[0][1],))
             for n,(row,item) in enumerate(zip(rows,QUESTION_DATA),1):
-                cn.execute('''INSERT INTO missed_questions(attempt_id,question_id,attempt_question_number,question_text,choices_text,correct_letters,correct_text,selected_letters,selected_text,question_type) VALUES('focus-attempt',?,?,?,?,?,?,?,?,'choice')''',(row[0],n,item[0],'A. Wrong\nB. Option\nC. Option\nD. Option',item[1],item[2],'A',item[3]))
+                cn.execute('''INSERT INTO missed_questions(attempt_id,owner_attempt_id,question_id,live_question_id,attempt_question_number,question_text,choices_text,correct_letters,correct_text,selected_letters,selected_text,question_type) VALUES('focus-attempt','focus-attempt',?,?,?,?,?,?,?,?,?,'choice')''',(row[0],row[0],n,item[0],'A. Wrong\nB. Option\nC. Option\nD. Option',item[1],item[2],'A',item[3]))
             cn.commit();before='\n'.join(cn.iterdump())
         # Reach the real shared sidebar link via actual Tab, then native Enter.
         q.window.view.setUrl(shell.QUrl(origin+'/library'))

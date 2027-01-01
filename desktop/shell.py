@@ -792,7 +792,14 @@ class DesktopWindow(QMainWindow):
             self._show_transition_refusal(f"Local recovery evidence needs inspection after drain: {exc}. Reopen this profile")
             return False
         self.monitor.stop()
-        self._dispose_webview()
+        try:
+            self._dispose_webview()
+        except (OSError, RuntimeError, ValueError) as exc:
+            # The browser may still own storage and Local has already been
+            # drained. Keep its backend, lock and saved mode unchanged until
+            # a later close confirms retirement; do not reopen a writer.
+            self._show_transition_refusal(f"Browser retirement is unconfirmed: {exc}")
+            return False
         self._stop_backend()
         self._release_local_ownership()
         updated = dict(self.mode_config, mode="server")
@@ -822,7 +829,8 @@ class DesktopWindow(QMainWindow):
         try:
             return self._switch_to_local_impl()
         finally:
-            self._mode_switch_busy = False
+            if not self._settings_transition_refused and self.failed_reason is None:
+                self._mode_switch_busy = False
             self._update_mode_toolbar()
 
     def _switch_to_local_impl(self) -> bool:
@@ -851,7 +859,15 @@ class DesktopWindow(QMainWindow):
             self._acquire_local_ownership()
         except (OSError, ValueError, RuntimeError) as exc:
             return self._switch_refusal(str(exc))
-        self._dispose_webview()
+        try:
+            self._dispose_webview()
+        except (OSError, RuntimeError, ValueError) as exc:
+            # No Local backend has started, but the old Server browser may
+            # still own its storage. Keep the explicit Local ownership
+            # acquired above until the normal close path verifies retirement.
+            # Do not write a new mode or start another browser on timeout.
+            self._show_transition_refusal(f"Browser retirement is unconfirmed: {exc}")
+            return False
         updated = dict(self.mode_config, mode="local")
         try:
             write_config(self.profile_name, updated)
@@ -1203,6 +1219,8 @@ class DesktopWindow(QMainWindow):
                 self._fail(f"Could not open the private Server browser profile: {exc}")
             return
         try:
+            from dlms.persistence.history_upgrade import desktop_preflight
+            desktop_preflight(self.paths,self.profile_name)
             from .maintenance import read_marker, reconcile, clear_completed_marker
             marker = read_marker(self.profile_name)
             if marker is not None:
@@ -1304,7 +1322,12 @@ class DesktopWindow(QMainWindow):
         if self.backend is None:
             return
         if self.backend.poll() is not None:
-            self._fail(f"Backend exited during startup (code {self.backend.returncode}). See {self.paths['logs'] / 'backend.log'}")
+            from .backend import PUBLICATION_RECOVERY_EXIT, PUBLICATION_RECOVERY_MESSAGE, HISTORY_UPGRADE_EXIT
+            from dlms.persistence.history_upgrade import DESKTOP_MESSAGE
+            reason = (PUBLICATION_RECOVERY_MESSAGE if self.backend.returncode == PUBLICATION_RECOVERY_EXIT
+                      else DESKTOP_MESSAGE if self.backend.returncode == HISTORY_UPGRADE_EXIT
+                      else f"Backend exited during startup (code {self.backend.returncode}). See {self.paths['logs'] / 'backend.log'}")
+            self._fail(reason)
             return
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=0.15)
         try:
@@ -1479,14 +1502,25 @@ class DesktopWindow(QMainWindow):
                 self._set_server_page_exposed(True)
                 self._update_mode_toolbar()
                 self._poll_mode_theme()
-            self.statusBar().showMessage(
+            message = (
                 f"{mode.title()} request returned HTTP {info.errorCode()}. Read the page for details; no successful save is implied.")
+            if mode == "local":
+                self._local_http_refusal_status = message
+            self.statusBar().showMessage(message)
             return
         ok = status == QWebEngineLoadingInfo.LoadStatus.LoadSucceededStatus
         if mode == "server":
             self._server_load_finished(ok)
         else:
             self._settings_page_loaded(ok, view)
+            # A successful current Local document retires its old refusal, not
+            # newer guidance (for example a backup or import outcome).
+            if (ok and not info.isErrorPage() and allowed_internal(info.url(), self.port)
+                    and bytes(info.url().toEncoded()) == bytes(view.url().toEncoded())):
+                previous = getattr(self, "_local_http_refusal_status", None)
+                self._local_http_refusal_status = None
+                if previous is not None and self.statusBar().currentMessage() == previous:
+                    self.statusBar().clearMessage()
 
     def _local_load_started(self):
         self._local_previous_document = self._local_document_identity
@@ -1774,7 +1808,7 @@ class DesktopWindow(QMainWindow):
                 recent = data["recent_backups"]
                 self.settings_panel.inventory_label.setText(
                     "\n".join(f"{item['label']} · {item['size']} · {item['created']}\n{item['name']}" for item in recent)
-                    if recent else "No safety backups are currently stored in this profile.")
+                    if recent else "No backups are currently stored in this profile.")
                 self.settings_panel.action_status["refresh_storage"].setText("Storage check completed.")
             except (ValueError, KeyError, TypeError) as exc:
                 self.settings_panel.storage_composition.clear()
@@ -2660,10 +2694,14 @@ class DesktopWindow(QMainWindow):
                        "a rollback may have advanced the Desktop epoch. Review the preserved input and safety copy. "
                        f"See {log_path}") if worker.returncode == 3 else (
                        f"Backup was rejected or interrupted; no success is claimed. See {log_path}")
+            if worker.returncode == 4 and not timed_out:
+                message = ("DLMS recovered and verified the restored data after an error. "
+                           "Review your Library after reopening and keep the safety backup.")
             if os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1":
                 print(f"[DLMS Desktop] {message}", file=sys.stderr)
             else:
-                QMessageBox.warning(self, "Backup not adopted", message)
+                title = "Restore recovery" if worker.returncode == 4 and not timed_out else "Backup not adopted"
+                QMessageBox.warning(self, title, message)
             self._import_feedback(message, "error")
         elif status_serial == self._import_status_serial:
             message = "Backup committed; reopening the Local application…"
@@ -3123,7 +3161,7 @@ class DesktopWindow(QMainWindow):
             return
         if self._backup_creating and not self._active_outputs():
             message = ("A backup request has no confirmed download outcome yet. Closing may leave a retained backup "
-                       "in this disposable profile. Reopen and inspect Recent safety backups before retrying.")
+                       "in this disposable profile. Reopen and inspect Recent backups before retrying.")
             if (os.environ.get("DLMS_DESKTOP_AUTOMATED") != "1"
                     and QMessageBox.question(self, "Backup outcome pending", message,
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

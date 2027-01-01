@@ -13,12 +13,8 @@ class HotspotArtifactUnavailable(ValueError):
     """The existing authoritative assessment cannot safely be preserved."""
 
 
-def preserved_hotspot_bytes(conn, quiz_id, path, *, validate_shape, resolve_image, validate_image):
-    """Return exact validated bytes, or None for an ordinary DB-derived quiz.
-
-    A hotspot marker with absent/non-hotspot content is refused, including
-    previously degraded artifacts. No database or source-pack writes occur.
-    """
+def _read_hotspot_artifact(conn, quiz_id, path, *, validate_shape, allow_legacy=False):
+    """Read once and verify the playable assessment against stored ordinals."""
     from .review_marks import _context_rows
 
     rows = conn.execute(
@@ -35,19 +31,22 @@ def preserved_hotspot_bytes(conn, quiz_id, path, *, validate_shape, resolve_imag
     except (OSError, ValueError) as exc:
         if any(surrogates):
             raise HotspotArtifactUnavailable() from exc
-        return None
+        return None, None
     has_hotspot = isinstance(payload, list) and any(
         isinstance(item, dict) and item.get('type') == 'hotspot' for item in payload
     )
     if not any(surrogates) and not has_hotspot:
-        return None
+        return None, None
     try:
         if not isinstance(payload, list) or len(payload) != len(rows):
             raise ValueError('Question count differs')
         # Verify all question positions, saved answers, text, explanation and
         # media against the same projection used by server-owned marks.
         _context_rows(conn.cursor(), quiz_id, payload)
-        checked_images = set()
+        # Older DB-derived assessments contain only the matching choice
+        # surrogates. They carry no spatial answers and cannot be rebuilt.
+        if allow_legacy and not has_hotspot:
+            return raw, payload
         for surrogate, item in zip(surrogates, payload):
             if surrogate and item.get('type') != 'hotspot':
                 raise ValueError('Spatial content is unavailable')
@@ -64,6 +63,32 @@ def preserved_hotspot_bytes(conn, quiz_id, path, *, validate_shape, resolve_imag
                 raise ValueError('Playable coordinates must be numeric')
             if not isinstance(item.get('target_label'), str) or not item['target_label'].strip():
                 raise ValueError('Target label is unavailable')
+        return raw, payload
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError) as exc:
+        raise HotspotArtifactUnavailable() from exc
+
+
+def exam_hotspots(conn, quiz_id, path, *, validate_shape):
+    _, questions = _read_hotspot_artifact(
+        conn, quiz_id, path, validate_shape=validate_shape, allow_legacy=True
+    )
+    return {i: item for i, item in enumerate(questions or [], 1) if item.get('type') == 'hotspot'}
+
+
+def preserved_hotspot_bytes(conn, quiz_id, path, *, validate_shape, resolve_image, validate_image):
+    """Return exact validated bytes, or None for an ordinary DB-derived quiz.
+
+    A hotspot marker with absent/non-hotspot content is refused, including
+    previously degraded artifacts. No database or source-pack writes occur.
+    """
+    raw, payload = _read_hotspot_artifact(conn, quiz_id, path, validate_shape=validate_shape)
+    if raw is None:
+        return None
+    checked_images = set()
+    try:
+        for item in payload:
+            if item.get('type') != 'hotspot':
+                continue
             image = resolve_image(item.get('image_url'))
             if not image or not Path(image).is_file():
                 raise ValueError('Required image is unavailable')

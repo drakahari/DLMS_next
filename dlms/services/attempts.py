@@ -1,12 +1,29 @@
 """Attempt validation, scoring, and learning-event persistence services."""
 
+import hashlib
 import json
 import re
 from datetime import datetime
 
+from dlms.persistence import exam_workspace
+
 
 class LearningPayloadError(ValueError):
     """A client learning/attempt payload failed trust-boundary validation."""
+
+
+class ExamSourceChanged(LearningPayloadError):
+    """The saved quiz cannot establish what the learner saw."""
+
+    def __init__(self):
+        super().__init__("The quiz changed or could not be verified. Keep this attempt open and retry with the original quiz.")
+
+
+class ExamWorkspaceChanged(LearningPayloadError):
+    """An unrecorded submission cannot cross a restore or clear boundary."""
+
+    def __init__(self):
+        super().__init__("This workspace was restored or cleared. The pending Exam was not saved. Check History for saved results, then reopen the quiz and start a new Exam.")
 
 
 LEARNING_MODES = {"exam": "Exam", "study": "Study"}
@@ -76,6 +93,7 @@ def _question_response_context(cur, quiz_id, question_number):
     ).fetchone()
 
 
+# Look up the stored source position, not the order in which an exam displayed the question.
 def _question_response_context_by_ordinal(cur, quiz_id, ordinal):
     """Resolve one question by the same stable order used by runtime quizzes."""
     return cur.execute(
@@ -233,16 +251,11 @@ def _hotspot_response(selected, *, study):
         value = selected[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise LearningPayloadError(f"selected hotspot {key} must be a number")
-        value = float(value)
-        if (
-            value != value
-            or value in (float("inf"), float("-inf"))
-            or not 0 <= value <= 1
-        ):
+        if not 0 <= value <= 1:
             raise LearningPayloadError(
                 f"selected hotspot {key} must be between 0 and 1"
             )
-        coordinates[key] = value
+        coordinates[key] = float(value)
     return coordinates
 
 
@@ -279,9 +292,8 @@ def _validate_question_response(
         )
     else:
         selected = hotspot_response(detail.get("selected"), study=study)
-        # Hotspot geometry is a runtime artifact, while the canonical DB row is
-        # intentionally a lightweight choice surrogate. Its strict boolean is
-        # therefore validated but cannot yet be independently recomputed here.
+        # Study and completed attempts verify the point against their runtime
+        # assessment. DB-only legacy rows have no target to recompute.
         computed_correctness = False if selected is None else submitted_correctness
 
     if submitted_correctness is not computed_correctness:
@@ -304,6 +316,7 @@ def _validate_question_response(
     return result
 
 
+# Validate missed-question snapshots against the attempt’s question context before they are stored alongside history.
 def _validate_missed_details(
     cur,
     raw_details,
@@ -399,7 +412,7 @@ def _validate_missed_details(
                 )
             try:
                 cleaned_shape = validate_hotspot_shape(hotspot.get("target"))
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise LearningPayloadError(
                     f"{field}.hotspot target is invalid"
                 ) from exc
@@ -429,6 +442,41 @@ def _validate_missed_details(
     return normalized
 
 
+def _grade_exam_hotspots(responses, hotspots):
+    from .study_sessions import hotspot_result
+
+    for number, item in hotspots.items():
+        response = responses[number]
+        if response["questionType"] != "hotspot":
+            raise LearningPayloadError("Question type does not match the saved hotspot")
+        point = response["selected"]
+        correct = point is not None and hotspot_result(point, item["target"])
+        if response["wasCorrect"] is not correct:
+            raise LearningPayloadError("Hotspot correctness disagrees with the submitted position")
+        response["wasCorrect"] = correct
+
+
+def _hotspot_misses(responses, hotspots):
+    """Snapshot the same unrounded geometry used for grading, even on a blank."""
+    for number, item in hotspots.items():
+        response = responses[number]
+        if response["wasCorrect"]:
+            continue
+        point = response["selected"]
+        label = item["target_label"]
+        yield {
+            **response, "correctLetters": ["A"], "selectedLetters": [],
+            "correctText": [label],
+            "selectedText": ["Image location selected" if point is not None else "[No answer]"],
+            "hotspot": {
+                "selected": point, "target": item["target"], "targetLabel": label,
+                "imageUrl": item.get("image_url") or "", "imageAlt": item.get("image_alt") or "Study image",
+                "imageEdits": item.get("image_edits") or [], "imageSource": item.get("image_source") or {},
+                "explanation": item.get("explanation") or "", "verification": item.get("verification") or {},
+            },
+        }
+
+
 def _validate_attempt_payload(
     cur,
     data,
@@ -440,6 +488,7 @@ def _validate_attempt_payload(
     attempt_percent=_attempt_percent,
     attempt_timestamp=_attempt_timestamp,
     validate_missed_details,
+    exam_hotspots,
     learning_modes=LEARNING_MODES,
 ):
     if not isinstance(data, dict):
@@ -515,6 +564,19 @@ def _validate_attempt_payload(
     if set(responses) != set(questions):
         raise LearningPayloadError("responseDetails must cover every quiz question")
 
+    hotspots = {}
+    prior = None
+    if any(str(row["question_text"]).endswith(" [Image hotspot]") for row in rows):
+        # A retry must match the durable attempt below, never today's geometry.
+        columns = {row[1] for row in cur.execute("PRAGMA table_info(attempts)")}
+        identity = "attempt_id" if "attempt_id" in columns else "id"
+        prior = cur.execute(
+            f"SELECT 1 FROM attempts WHERE CAST({identity} AS TEXT) = ?", (attempt_id,)
+        ).fetchone()
+        if not prior:
+            hotspots = exam_hotspots(cur, quiz_id)
+            _grade_exam_hotspots(responses, hotspots)
+
     computed_score = sum(
         1 for detail in responses.values() if detail["wasCorrect"]
     )
@@ -545,7 +607,11 @@ def _validate_attempt_payload(
     missed_details = validate_missed_details(
         cur, data.get("missedDetails", []), questions, responses
     )
-    return {
+    if hotspots:
+        missed_details = [d for d in missed_details if d["attemptQuestionNumber"] not in hotspots]
+        missed_details.extend(_hotspot_misses(responses, hotspots))
+        missed_details.sort(key=lambda d: d["attemptQuestionNumber"])
+    validated = {
         "quiz_id": quiz_id,
         "attempt_id": attempt_id,
         "session_id": session_id,
@@ -559,6 +625,9 @@ def _validate_attempt_payload(
         "response_details": [responses[number] for number in sorted(responses)],
         "missed_details": missed_details,
     }
+    if prior is not None:
+        validated["retry_only"] = True
+    return validated
 
 
 def _attempt_retry_matches_existing(
@@ -576,6 +645,8 @@ def _attempt_retry_matches_existing(
         (validated["attempt_id"],),
     ).fetchall()
     if not rows:
+        if validated.get("retry_only"):
+            raise LearningPayloadError("The saved attempt changed during retry")
         return False
     if len(rows) != 1:
         raise LearningPayloadError("attemptId is not unique in saved attempt history")
@@ -633,6 +704,10 @@ def _attempt_retry_matches_existing(
         if ('matchingVariant' in response and isinstance(durable_response, dict)
                 and 'matching_variant' in durable_response):
             expected_response['matching_variant'] = response['matchingVariant']
+        # Content provenance is server metadata, not part of the submitted answer.
+        if isinstance(durable_response, dict):
+            durable_response.pop("question_revision", None)
+            durable_response.pop("question_uid", None)
         if (
             event["question_id"] != response["questionId"]
             or event["was_correct"] != (1 if response["wasCorrect"] else 0)
@@ -650,17 +725,22 @@ def _attempt_retry_matches_existing(
             f"""
             SELECT attempt_question_number
             FROM missed_questions
-            WHERE CAST(attempt_id AS TEXT) IN ({placeholders})
+            WHERE CAST(owner_attempt_id AS TEXT) = ?
             ORDER BY attempt_question_number, id
             """,
-            references,
+            (str(row["attempt_pk"]),),
         ).fetchall()
     ]
     expected_missed = sorted(
         detail["attemptQuestionNumber"] for detail in validated["missed_details"]
     )
     if durable_missed != expected_missed:
-        raise LearningPayloadError("attemptId already identifies a different attempt")
+        # New attempts derive all hotspot misses even if omitted on the wire.
+        # Older attempts retain exactly the review rows they originally saved.
+        derived = {r["attemptQuestionNumber"] for r in validated["response_details"]
+                   if r["questionType"] == "hotspot" and not r["wasCorrect"]}
+        if durable_missed != sorted(derived.union(expected_missed)):
+            raise LearningPayloadError("attemptId already identifies a different attempt")
     return True
 
 
@@ -696,6 +776,95 @@ def _record_learning_event(
     )
 
 
+def _web_exam_receipt(cur, data, verify_exam_artifact):
+    """Identify the original request even if the title changed during recovery."""
+    quiz_id = _learning_integer(data.get("quizId"), "quizId", minimum=1, allow_numeric_string=True)
+    attempt_id = _learning_identifier(data.get("attemptId"), "attemptId")
+    try:
+        original = {k: v for k, v in data.items() if k != "quizTitle"}
+        raw = json.dumps(original, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except ValueError as exc:
+        raise LearningPayloadError("Invalid Exam submission") from exc
+    receipt = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    prior = cur.execute("""
+        SELECT response_json FROM learning_events
+        WHERE attempt_id = ? AND quiz_id = ? AND event_type = 'attempt_completed'
+    """, (attempt_id, quiz_id)).fetchall()
+    saved = None
+    if len(prior) == 1:
+        try:
+            saved = json.loads(prior[0][0])
+        except (TypeError, ValueError):
+            pass
+    recorded = isinstance(saved, dict) and "web_exam_receipt" in saved
+    if recorded and saved["web_exam_receipt"] != receipt:
+        raise LearningPayloadError("attemptId already identifies a different attempt")
+    try:
+        verify_exam_artifact(quiz_id, data["fingerprint"])
+    except (ValueError, OSError) as exc:
+        if not recorded:
+            raise ExamSourceChanged() from exc
+        # Only an exact, previously validated request can be a stale retry.
+        # Compare it to the durable answer and miss rows without grading against
+        # today's key. A missing row or a reset must never turn into a new save.
+        # The current question order can change after the original save.
+        # Reconstruct slot identities from its durable Exam events, then require
+        # the existing exact matching checks on summary, responses and misses.
+        ids = [row[0] for row in cur.execute(
+            """SELECT question_id FROM learning_events
+               WHERE attempt_id=? AND quiz_id=? AND event_type='exam_answer' AND mode='Exam'
+               ORDER BY id""", (attempt_id, quiz_id)
+        )]
+        if len(ids) != data["total"]:
+            # The receipt exists, but its durable answer evidence is missing
+            # or inconsistent. Reject it like a conflicting saved attempt
+            # (400), not an unsaved attempt against a changed source (409).
+            raise LearningPayloadError("attemptId already identifies a different attempt") from exc
+        responses = sorted(data["responseDetails"], key=lambda row: row["attemptQuestionNumber"])
+        return receipt, dict(
+            retry_only=True, quiz_id=quiz_id, attempt_id=attempt_id, mode="Exam",
+            score=data["score"], total=data["total"], percent=data["percent"],
+            started_at=data.get("startedAt"), completed_at=data.get("completedAt"),
+            time_remaining=data.get("timeRemaining"), missed_details=data.get("missedDetails", []),
+            response_details=[dict(row, questionId=qid) for row, qid in zip(responses, ids)],
+        )
+    return receipt, None
+
+
+def _check_legacy_exam_context(cur, validated, raw_misses):
+    """Older players sent the displayed prompt and choice texts only for misses."""
+    by_number = {row["attemptQuestionNumber"]: row for row in raw_misses}
+    for miss in validated["missed_details"]:
+        if miss["questionType"] not in {"choice", "matching"}:
+            continue
+        qid = miss["questionId"]
+        if "question" in miss:
+            prompt = cur.execute("SELECT question_text FROM questions WHERE id=?", (qid,)).fetchone()
+            if not prompt or miss["question"] != prompt[0]:
+                raise ExamSourceChanged()
+        raw = by_number[miss["attemptQuestionNumber"]]
+        if miss["questionType"] == "matching":
+            if "choices" in raw and raw["choices"] != [
+                {"label": str(i), "text": pair} for i, pair in enumerate(miss["correctText"], 1)
+            ]:
+                raise ExamSourceChanged()
+            continue
+        if "correctLetters" in raw:
+            shown = raw["correctLetters"]
+            if isinstance(shown, str):
+                shown = [x.strip() for x in shown.split(",")]
+            if (not isinstance(shown, list) or not all(isinstance(x, str) for x in shown)
+                    or sorted(shown) != sorted(miss["correctLetters"])):
+                raise ExamSourceChanged()
+        if "choices" in raw:
+            current = [{"label": row[0], "text": row[1]} for row in cur.execute(
+                "SELECT label,text FROM choices WHERE question_id=? ORDER BY choice_order,label,id", (qid,)
+            )]
+            if raw["choices"] != current:
+                raise ExamSourceChanged()
+
+
+# Resolve a matching retry before inserting rows or recording learning events, so repeated submissions do not inflate history.
 def persist_attempt(
     conn,
     cur,
@@ -704,11 +873,28 @@ def persist_attempt(
     validate_attempt_payload,
     attempt_retry_matches_existing,
     record_learning_event,
+    verify_exam_artifact=None,
+    enforce_exam_workspace=False,
     json_module=json,
     print_message=print,
 ):
     """Validate and atomically persist one completed quiz attempt."""
-    validated = validate_attempt_payload(cur, data)
+    # Serialize verification and snapshot creation against concurrent editor saves.
+    # Desktop already owns the transaction and verifies its recovery envelope.
+    if not cur.connection.in_transaction:
+        cur.execute("BEGIN IMMEDIATE")
+    receipt = stale_retry = None
+    exam = isinstance(data, dict) and str(data.get("mode")).strip().lower() == "exam"
+    workspace_stale = (enforce_exam_workspace and exam
+                       and not exam_workspace.accepts(cur, data.get("workspaceGeneration")))
+    if verify_exam_artifact and exam and "fingerprint" in data:
+        try:
+            receipt, stale_retry = _web_exam_receipt(cur, data, verify_exam_artifact)
+        except ExamSourceChanged as exc:
+            if workspace_stale:
+                raise ExamWorkspaceChanged() from exc
+            raise
+    validated = stale_retry or validate_attempt_payload(cur, data)
     quiz_id = validated["quiz_id"]
     score = validated["score"]
     total = validated["total"]
@@ -730,6 +916,14 @@ def persist_attempt(
             "attempt_id": attempt_id,
             "already_recorded": True,
         }
+
+    # A restored snapshot may still contain this exact saved attempt. Acknowledge
+    # it above, but never insert an unrecorded result from the earlier workspace.
+    if workspace_stale:
+        raise ExamWorkspaceChanged()
+
+    if verify_exam_artifact and not receipt and mode == "Exam":
+        _check_legacy_exam_context(cur, validated, data.get("missedDetails", []))
 
     if "attempt_id" in attempt_columns:
         cur.execute(
@@ -782,11 +976,24 @@ def persist_attempt(
         quiz_id=quiz_id,
         attempt_id=attempt_id,
         mode=mode,
-        response={"score": score, "total": total, "percent": percent},
+        response={"score": score, "total": total, "percent": percent,
+                  **({"web_exam_receipt": receipt} if receipt else {})},
     )
 
+    from .question_identity import valid_question_uid
+    from .study_sessions import question_revision
     for detail in response_details:
         question_number = detail["attemptQuestionNumber"]
+        proof = {}
+        if receipt or verify_exam_artifact is None:
+            proof["question_revision"] = question_revision(cur, detail["questionId"])
+            identity = cur.execute(
+                "SELECT question_uid FROM questions WHERE id=? AND quiz_id=?",
+                (detail["questionId"], quiz_id),
+            ).fetchone()
+            # Keep the identity in the verified Exam event, not the historical miss.
+            if mode == "Exam" and identity and valid_question_uid(identity[0]):
+                proof["question_uid"] = identity[0]
         record_learning_event(
             cur,
             event_type="exam_answer",
@@ -800,6 +1007,7 @@ def persist_attempt(
                 "question_number": question_number,
                 "question_type": detail.get("questionType") or "choice",
                 "selected": detail.get("selected"),
+                **proof,
                 **({'matching_variant': detail['matchingVariant']} if 'matchingVariant' in detail else {}),
             },
         )
@@ -911,6 +1119,7 @@ def persist_attempt(
                 SELECT label, text
                 FROM choices
                 WHERE question_id = ? AND is_correct = 1
+                ORDER BY choice_order, label, id
                 """,
                 (question_id,),
             )
@@ -925,6 +1134,7 @@ def persist_attempt(
                     FROM choices
                     WHERE question_id = ?
                     AND label IN ({','.join('?' * len(selected_letters))})
+                    ORDER BY choice_order, label, id
                     """,
                     (question_id, *selected_letters),
                 )
@@ -936,6 +1146,7 @@ def persist_attempt(
             """
             INSERT INTO missed_questions (
                 attempt_id,
+                owner_attempt_id,
                 attempt_question_number,
                 question_text,
                 choices_text,
@@ -945,9 +1156,10 @@ def persist_attempt(
                 selected_text,
                 question_type,
                 response_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                missed_attempt_ref,
                 missed_attempt_ref,
                 attempt_question_number,
                 question_text,
@@ -983,8 +1195,6 @@ def persist_study_learning_event(
     quiz_id = learning_integer(
         data.get("quizId"), "quizId", minimum=1, allow_numeric_string=True
     )
-    from .quiz_readiness import require_ready
-    require_ready(cur, quiz_id, encoding=data.get("answerEncoding"), check_encoding=True)
     question_ordinal = learning_integer(
         data.get("questionOrdinal", data.get("questionNumber")),
         "questionOrdinal",
@@ -993,6 +1203,58 @@ def persist_study_learning_event(
     )
     event_id = optional_learning_identifier(data.get("eventId"), "eventId")
     session_id = optional_learning_identifier(data.get("sessionId"), "sessionId")
+    if event_id:
+        # First resolve the immutable receipt, before reading today's
+        # ordinal/grade. An exact old retry acknowledges only the saved fact;
+        # it cannot write a new answer against a replacement question.
+        conn.execute("BEGIN IMMEDIATE")
+        existing = cur.execute("""SELECT quiz_id, question_id, live_question_id,
+            session_id, mode, was_correct, response_json FROM study_legacy_responses
+            WHERE attempt_id=? ORDER BY id""", (event_id,)).fetchall()
+        if existing:
+            try:
+                saved = json_module.loads(existing[0]["response_json"] or "{}")
+                kind = data.get("questionType") or saved["question_type"]
+                if not isinstance(kind, str):
+                    raise ValueError("Invalid question type")
+                kind = kind.strip().lower()
+                correctness = _strict_correctness(data.get("wasCorrect"), "wasCorrect", allow_none=True)
+                selected = data.get("selected")
+                if kind == "choice":
+                    if (not isinstance(selected, list) or any(not isinstance(v,str) or not v for v in selected)
+                            or len(set(selected)) != len(selected)):
+                        raise ValueError("Invalid selected choices")
+                elif kind == "matching":
+                    if selected == []:
+                        selected = {}
+                    if not isinstance(selected, dict):
+                        raise ValueError("Invalid matching selection")
+                    normalized = {}
+                    for key, value in selected.items():
+                        left = learning_integer(key, "selected matching key", minimum=0, allow_numeric_string=True)
+                        right = learning_integer(value, "selected matching value", minimum=0, allow_numeric_string=True)
+                        if str(left) in normalized:
+                            raise ValueError("Duplicate matching key")
+                        normalized[str(left)] = right
+                    if len(set(normalized.values())) != len(normalized):
+                        raise ValueError("Duplicate matching answer")
+                    selected = normalized
+                elif kind == "hotspot":
+                    selected = _hotspot_response(selected, study=True)
+                else:
+                    raise ValueError("Unsupported question type")
+                exact = (len(existing) == 1 and existing[0]["quiz_id"] == quiz_id
+                         and existing[0]["session_id"] == session_id and existing[0]["mode"] == "Study"
+                         and existing[0]["was_correct"] == (None if correctness is None else int(correctness))
+                         and saved == {"question_number": question_ordinal, "question_type": kind, "selected": selected})
+            except (TypeError, ValueError, KeyError):
+                exact = False
+            if not exact:
+                raise LearningPayloadError("eventId already identifies a different learning event")
+            conn.commit()
+            return {"ok": True, "event_id": event_id, "already_recorded": True}, 200
+    from .quiz_readiness import require_ready
+    require_ready(cur, quiz_id, encoding=data.get("answerEncoding"), check_encoding=True)
     row = question_response_context_by_ordinal(cur, quiz_id, question_ordinal)
     if not row:
         return {"error": "Question not found"}, 404
@@ -1013,51 +1275,6 @@ def persist_study_learning_event(
         "question_type": detail["questionType"],
         "selected": detail["selected"],
     }
-    if event_id:
-        # Overlapping Flask requests may use different SQLite connections.
-        # Reserve the write before checking this client idempotency key.
-        conn.execute("BEGIN IMMEDIATE")
-        existing = cur.execute(
-            """
-            SELECT quiz_id, question_id, session_id, mode,
-                   was_correct, response_json
-            FROM study_legacy_responses
-            WHERE attempt_id = ?
-            ORDER BY id
-            """,
-            (event_id,),
-        ).fetchall()
-        if existing:
-            expected_correctness = (
-                None
-                if detail["wasCorrect"] is None
-                else (1 if detail["wasCorrect"] else 0)
-            )
-            try:
-                durable_response = json_module.loads(
-                    existing[0]["response_json"] or "{}"
-                )
-            except (TypeError, json_module.JSONDecodeError):
-                durable_response = None
-            exact_retry = (
-                len(existing) == 1
-                and existing[0]["quiz_id"] == quiz_id
-                and existing[0]["question_id"] == row["id"]
-                and existing[0]["session_id"] == session_id
-                and existing[0]["mode"] == "Study"
-                and existing[0]["was_correct"] == expected_correctness
-                and durable_response == event_response
-            )
-            if not exact_retry:
-                raise LearningPayloadError(
-                    "eventId already identifies a different learning event"
-                )
-            conn.commit()
-            return {
-                "ok": True,
-                "event_id": event_id,
-                "already_recorded": True,
-            }, 200
     record_learning_event(
         cur,
         event_type="study_answer",

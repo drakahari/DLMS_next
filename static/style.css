@@ -1170,6 +1170,25 @@ body.home .quiz-card img {
     user-select: none;
 }
 
+/* On short laptop screens leave room for the Study response and navigation
+   without moving focus, hiding text or pinning anything over long questions. */
+@media (min-width: 769px) and (max-height: 1000px) {
+    #quizWrapper > .container:has(#quiz:not(.hidden) #studySessionIntro:not([hidden])) {
+        padding-top: 4px;
+        & .hero-title { font-size: 1.6rem; }
+        & .quiz-shell { margin-top: 8px; }
+        & :is(.hero-title, .active-quiz-logo-banner, .quiz-toolbar,
+              .quiz-progress-card, .quiz-question-card, .quiz-nav-buttons) {
+            margin-block: 8px;
+            padding-block: 8px;
+        }
+        & .quiz-progress-card { display: flex; align-items: center; gap: 16px; }
+        & .quiz-progress-meta { margin-bottom: 0; flex: none; }
+        & #qHeader, & #qText { margin-block: 6px; padding-block: 8px; }
+        & .choice { padding-block: 11px; min-height: 44px; }
+    }
+}
+
 .quiz-question-tools {
     margin-top: 12px;
     padding: 14px 18px;
@@ -2502,12 +2521,15 @@ body.dashboard-home {
         bottom: 0;
         width: min(310px, 88vw);
         min-height: 100vh;
+        /* Moving the drawer offscreen alone leaves its controls in the Tab order. */
+        visibility: hidden;
         transform: translateX(-105%);
         transition: transform .20s ease;
         box-shadow: 20px 0 55px rgba(0,0,0,.55);
     }
 
     .dashboard-sidebar.open {
+        visibility: visible;
         transform: translateX(0);
     }
 
@@ -3311,6 +3333,22 @@ a.settings-hub-card:active {
 .system-tools-status {
     min-height: 1.5em;
     color: var(--theme-page-text, #eaf2ff) !important;
+}
+
+/* A repair needs a fresh preview; hidden controls stay out of the tab order. */
+.legacy-identity-confirm:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dlms-space-sm);
+}
+
+.legacy-identity-confirm p {
+    flex-basis: 100%;
+}
+
+.system-tools-action [aria-disabled="true"] {
+    cursor: wait;
 }
 
 .system-tools-secondary-action {
@@ -5062,6 +5100,19 @@ a.settings-hub-card:active {
     background: var(--theme-primary-action-bg, linear-gradient(135deg, #237df0, #1b65dc));
     border-color: rgba(107,181,255,.50);
     box-shadow: 0 8px 20px rgba(19,91,205,.24);
+}
+
+/* Keep the Paste CTA gradient readable with the default white label.
+   Themes that supply their own primary background retain it. */
+.build-primary-button:where(.paste-preview-submit) {
+    background: var(--theme-primary-action-bg, linear-gradient(135deg, #1867d1, #1556b8));
+}
+
+/* Keep the existing hover colors. A solid theme fill stays solid when
+   hovered, rather than briefly fading through transparent on focus change. */
+.paste-preview-submit:hover {
+    background: var(--theme-primary-action-bg, linear-gradient(135deg, var(--blue-1), var(--blue-2)));
+    color: var(--theme-paste-preview-hover-text, var(--theme-primary-action-text, #fff)) !important;
 }
 
 .build-alternate-stack {
@@ -7649,6 +7700,7 @@ a.settings-hub-card:active {
 ===================================================== */
 .build-match-pair { display:grid; grid-template-columns:32px minmax(0,1fr) 28px minmax(0,1fr) 38px; gap:10px; align-items:center; margin:10px 0; }
 .build-match-pair input { width:100%; box-sizing:border-box; }
+.match-field { display:grid; gap:4px; min-width:0; font-size:.875rem; }
 .match-number, .matching-left-number { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:50%; font-weight:700; background:rgba(255,255,255,.08); }
 .matching-left-number { box-sizing:border-box; color:var(--semantic-info-text);background:var(--semantic-info-surface);border:1px solid var(--semantic-info-border); }
 .match-arrow { text-align:center; font-weight:700; opacity:.75; }
@@ -7661,7 +7713,22 @@ a.settings-hub-card:active {
 .matching-select { width:100%; padding:10px 12px; border-radius: var(--theme-control-radius, 8px); }
 .matching-row.matching-correct { outline:2px solid var(--semantic-success-border); }
 .matching-row.matching-wrong { outline:2px solid var(--semantic-error-border); }
-@media (max-width:700px) { .build-match-pair { grid-template-columns:28px 1fr 32px; } .build-match-pair .match-arrow { display:none; } .build-match-pair .match-right { grid-column:2 / 3; } .build-match-pair .build-choice-delete { grid-column:3; grid-row:1 / span 2; } .matching-row { grid-template-columns:1fr; gap:10px; } }
+@media (max-width:700px) { .build-match-pair { grid-template-columns:28px 1fr 32px; } .build-match-pair .match-arrow { display:none; } .build-match-pair .match-field-right { grid-column:2 / 3; } .build-match-pair .build-choice-delete { grid-column:3; grid-row:1 / span 2; } .matching-row { grid-template-columns:1fr; gap:10px; } }
+
+/* Keep the skip link first in keyboard order, without occupying page space. */
+.dlms-skip-link {
+    position: fixed;
+    top: .75rem;
+    left: .75rem;
+    z-index: 10000;
+    max-width: calc(100% - 1.5rem);
+    padding: .65rem 1rem;
+    background: #fff;
+    color: #18233a;
+    outline: 3px solid #5343a6;
+    border-radius: .25rem;
+}
+.dlms-skip-link:not(:focus) { clip-path: inset(50%); }
 
 /* Matching answer layout in Attempt Review */
 .review-match-list {
@@ -9505,9 +9572,18 @@ a.settings-hub-card:active {
     padding: 18px;
     background: rgba(0, 5, 14, .78);
     backdrop-filter: blur(5px);
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    color: inherit;
+    overflow: auto;
 }
 
-.content-pack-delete-backdrop[hidden] {
+.content-pack-delete-backdrop:not([open]) {
     display: none;
 }
 
@@ -9817,9 +9893,15 @@ a.settings-hub-card:active {
     color: #a9c9e9; font-size: 11px;
 }
 .content-pack-upload-form {
-    display: grid; gap: 10px; padding: 15px;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 15px;
+    min-inline-size: 0;
     border: 1px solid rgba(78, 148, 220, .25);
     border-radius: 12px; background: rgba(3, 15, 32, .44);
+}
+/* A native file input's intrinsic filename width must not widen the card. */
+.content-pack-upload-form .build-field { min-inline-size: 0; }
+.content-pack-upload-form input[type="file"] {
+    box-sizing: border-box; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%;
 }
 .content-pack-upload-form button { margin: 0; width: 100%; }
 .pack-review-summary {
@@ -9881,7 +9963,7 @@ a.settings-hub-card:active {
 }
 
 @media (max-width: 850px) {
-    .content-pack-upload-panel { grid-template-columns: 1fr; }
+    .content-pack-upload-panel { grid-template-columns: minmax(0, 1fr); }
     .pack-validation-check { grid-template-columns: 58px 1fr; }
     .pack-validation-check > span:last-child { grid-column: 2; }
 }
@@ -15095,14 +15177,26 @@ body:not([class]) > .container > .hero-title {
     max-width: 100%;
 }
 
-.library-page .library-hero + .library-summary-grid,
-.library-page .library-summary-grid + .library-toolbar {
+/* Match the new source/keyboard order without changing panel spacing. */
+.library-page .library-hero + .library-toolbar,
+.library-page .library-toolbar + .library-summary-grid,
+.library-page .library-summary-grid + .library-smart-views {
     margin-top: var(--dlms-space-lg);
 }
 
-.library-page .library-summary-grid + .library-smart-views,
-.library-page .library-smart-views + .library-toolbar {
-    margin-top: var(--dlms-space-lg);
+.library-page .library-folder-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.library-page #libraryBulkFolderToggle:disabled {
+    cursor: not-allowed;
+    opacity: .7;
+    transform: none;
 }
 
 .library-page .library-smart-views {
@@ -16150,6 +16244,10 @@ h1, h2, h3 {
 #continueStudyPanel > h2 {font-size:1.1rem; margin:0 0 16px;}
 #continueStudyPanel .daily-review-item {display:block; border:0; border-radius:0; padding:0; margin:0; background:transparent; box-shadow:none;}
 #continuationList:not(:empty) {margin-top:16px;}
+#serverSavedStudy:not([hidden]) {border-top:1px solid var(--theme-border-soft); margin-top:16px; padding-top:16px;}
+#serverSavedStudyHeading {font-size:1rem; margin:0 0 12px;}
+#serverSavedStudyList .daily-review-item + .daily-review-item {border-top:1px solid var(--theme-border-soft); margin-top:16px; padding-top:16px;}
+#serverSavedStudy > p {font-size:1rem; line-height:1.5; margin:12px 0 0; overflow-wrap:anywhere;}
 #regularStudyContinuity:not([hidden]) + #continuationList:not(:empty), #continuationList .daily-review-item + .daily-review-item {border-top:1px solid var(--theme-border-soft); padding-top:16px;}
 #continueStudyPanel .daily-review-copy h3 {font-size:1rem; line-height:1.45; margin:4px 0; overflow-wrap:anywhere;}
 #continueStudyPanel .daily-review-copy p {font-size:1rem; line-height:1.5; margin:6px 0;}
@@ -16315,6 +16413,131 @@ h1, h2, h3 {
 .learning-scope-page .learning-scope-guidance {display:grid;gap:8px;margin:12px 0 0;padding-left:20px;line-height:1.5;}
 .learning-scope-page .learning-scope-return {display:flex;flex-wrap:wrap;margin-bottom:20px;}
 
+/* AI Study Package shares the dashboard surface, but owns its card/form spacing.
+   Keep native fields usable in every theme and stack without clipping on small screens. */
+.ai-study-package-page .ai-study-package-panel {
+    display: grid;
+    gap: 12px;
+    padding: clamp(16px, 2.5vw, 24px);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.ai-study-package-page .ai-study-package-panel + .ai-study-package-panel { margin-top: var(--dlms-space-lg, 18px); }
+.ai-study-package-page .ai-study-package-panel :is(h2, h3, p, ol, ul) { margin: 0; line-height: 1.5; }
+.ai-study-package-page .ai-study-package-panel :is(ol, ul) { padding-inline-start: 1.4em; }
+.ai-study-package-page .ai-study-package-panel li + li { margin-top: 6px; }
+.ai-study-package-page .ai-study-package-guidance {
+    display: grid;
+    gap: 8px;
+    padding: 14px 16px;
+    border: 1px solid var(--theme-border-soft);
+    border-radius: var(--theme-control-radius, 9px);
+    background: var(--semantic-section-surface);
+}
+.ai-study-package-page .ai-study-package-panel form { display: grid; gap: 14px; margin: 0; min-width: 0; }
+/* A native disclosure keeps the picker compact until needed. Checkboxes
+   remain normal form controls, usable without modifier keys or custom focus
+   management. The opened list scrolls independently for large Libraries. */
+.ai-study-package-page .ai-study-package-subjects {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.ai-study-package-page .ai-study-package-subjects legend { font-weight: 600; padding: 0 0 6px; }
+.ai-study-package-page .ai-study-package-panel .ai-study-package-subject-picker { padding: 0; min-width: 0; }
+.ai-study-package-page .ai-study-package-subject-picker summary {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 10px 14px;
+}
+.ai-study-package-page .ai-study-package-selected-names:not([hidden]) {
+    display: block;
+    margin-top: 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: normal;
+}
+.ai-study-package-page .ai-study-package-subject-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    box-sizing: border-box;
+    max-height: min(20rem, 320px, 48vh);
+    overflow-y: auto;
+    padding: 8px 12px 12px;
+    border-top: 1px solid var(--theme-border-soft);
+}
+.ai-study-package-page .ai-study-package-subject-picker:not([open]) .ai-study-package-subject-list { display: none; }
+.ai-study-package-page .ai-study-package-subject-list label {
+    display: flex;
+    align-items: start;
+    gap: 10px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 10px;
+    border: 1px solid var(--theme-border-soft);
+    border-radius: var(--theme-control-radius, 9px);
+    cursor: pointer;
+}
+.ai-study-package-page .ai-study-package-subject-list input[type=checkbox] {
+    width: 18px;
+    height: 18px;
+    margin: 2px 0 0;
+    flex: 0 0 auto;
+    accent-color: var(--theme-accent);
+}
+.ai-study-package-page .ai-study-package-subject-list span { min-width: 0; overflow-wrap: anywhere; }
+.ai-study-package-page .ai-study-package-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+    align-items: start;
+    gap: 14px;
+}
+.ai-study-package-page .ai-study-package-fields label { display: grid; gap: 6px; min-width: 0; }
+.ai-study-package-page .ai-study-package-fields :is(select, input) {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 9px 12px;
+    border: 1px solid var(--semantic-secondary-control-border);
+    border-radius: var(--theme-control-radius, 9px);
+    background: var(--semantic-section-surface);
+    color: var(--theme-page-text);
+    font: inherit;
+}
+.ai-study-package-page .ai-study-package-panel button {
+    justify-self: start;
+    box-sizing: border-box;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+    margin: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.ai-study-package-page .ai-study-package-panel button:disabled { cursor: not-allowed; opacity: .7; transform: none; }
+.ai-study-package-page .ai-study-package-panel :focus-visible {
+    outline: 3px solid var(--theme-accent);
+    outline-offset: 2px;
+}
+.ai-study-package-page .ai-study-package-panel details {
+    padding: 12px 14px;
+    border: 1px solid var(--theme-border-soft);
+    border-radius: var(--theme-control-radius, 9px);
+}
+.ai-study-package-page .ai-study-package-panel summary { cursor: pointer; font-weight: 600; line-height: 1.5; }
+.ai-study-package-page .ai-study-package-panel details[open] ul { margin-top: 10px; }
+.ai-study-package-page .ai-study-package-error { border-inline-start: 4px solid var(--theme-accent); padding: 10px 12px; }
+/* The new AI call-to-action card must not touch the metrics row below it. */
+.learning-intelligence-actions-panel + .learning-intelligence-summary { margin-top: var(--dlms-space-lg, 18px); }
+
+
 /* The compact Dashboard header must reserve its collapsed navigation target.
    Scoped to the home Dashboard: other page headers and sidebar behavior stay
    unchanged, including at browser zoom where the CSS viewport becomes narrow. */
@@ -16327,3 +16550,58 @@ h1, h2, h3 {
         top: 6px;
     }
 }
+
+/* Keep the question steady when the saved-answer action joins the counter. */
+#qHeader:has(#qHeaderText) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .25rem .75rem;
+}
+#qHeaderText {
+    display: flex;
+    align-items: center;
+    min-block-size: 2.25rem;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+#studyQuestionEditControl {
+    margin-inline-start: auto;
+    max-inline-size: 100%;
+}
+#studyQuestionEditControl button {
+    box-sizing: border-box;
+    width: auto;
+    max-inline-size: 100%;
+    min-block-size: 2.25rem;
+    margin: 0;
+    padding: .35rem .75rem;
+    font-size: .875rem;
+    line-height: 1.2;
+    white-space: normal;
+}
+#studyQuestionEditNotice { margin-block: .6rem; }
+
+/* Study corrections keep the active quiz beneath one keyboard-modal editor. */
+#studyQuestionEditDialog {
+    width: min(42rem, calc(100% - 2rem));
+    max-block-size: calc(100dvh - 2rem);
+    overflow: auto;
+    box-sizing: border-box;
+    border: 1px solid var(--semantic-section-border);
+    border-radius: 12px;
+    background: var(--semantic-section-surface);
+    color: var(--page-text);
+}
+#studyQuestionEditDialog::backdrop { background: rgba(0, 0, 0, .65); }
+#studyQuestionEditDialog label { display: block; margin-block: .5rem; }
+/* Leave room above each field for its visible keyboard focus outline. */
+#studyQuestionEditDialog textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin-block-start: .5rem;
+    padding: .5rem .65rem;
+}
+#studyQuestionEditDialog button { margin-inline-end: .5rem; }

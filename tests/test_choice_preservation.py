@@ -264,10 +264,11 @@ class ChoiceMigrationTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='dlms-choice-migration-');self.addCleanup(self.temp.cleanup)
         self.path=Path(self.temp.name)/'results.db'
-        sql=Path('init.sql').read_text().replace('    choice_order INTEGER,\n','').replace('VALUES (1, 12);','VALUES (1, 10);')
+        sql=Path('init.sql').read_text().replace('    choice_order INTEGER,\n','').replace(f'VALUES (1, {dlms.DLMS_SCHEMA_VERSION});','VALUES (1, 10);')
         sql=sql.replace('CREATE UNIQUE INDEX IF NOT EXISTS idx_choices_order ON choices(question_id, choice_order);','')
         with closing(sqlite3.connect(self.path)) as c, c:
             c.executescript(sql)
+            c.execute("DROP TABLE exam_workspace")
             c.execute("INSERT INTO quizzes(id,title,source_file) VALUES(1,'Migration sample','migration.html')")
             c.execute("INSERT INTO questions(id,quiz_id,question_number,question_text) VALUES(1,1,1,'Sample'),(2,1,2,'Sample'),(3,1,3,'Sample')")
             for qid,labels in [(1,['R','A','B','C','D']),(2,['A','B','D','C']),(3,['A','A','B'])]:

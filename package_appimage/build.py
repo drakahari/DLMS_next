@@ -23,9 +23,11 @@ def main():
         p.add_argument('--'+arg,type=Path,required=True)
     p.add_argument('--instrumented',action='store_true')
     a=p.parse_args()
+    # Treat each build as new output so prior qualification artifacts stay intact.
     for x in ['appdir','output']:
         target=getattr(a,x).absolute()
         if target.exists() or target.is_symlink():raise FileExistsError('Never overwrite an AppImage/AppDir')
+    # Check the pinned tooling and validate the frozen payload before assembling the AppDir.
     pins=json.loads(a.inputs.read_text())
     for k in ['tool','runtime']:
         if digest(getattr(a,k))!=pins[k]['sha256']:raise ValueError('AppImage tooling bytes differ from pinned inputs')
@@ -52,6 +54,7 @@ def main():
     icon=target/'_internal/desktop_assets/dlms-icon-master.png'
     shutil.copyfile(icon,a.appdir/'io.github.drakahari.DLMSDesktop.AppImageTest.png')
     (a.appdir/'.DirIcon').symlink_to('io.github.drakahari.DLMSDesktop.AppImageTest.png')
+    # Bind the AppImage namespace to the packaged executable and pinned runtime bytes.
     build=json.loads((target/'_internal/desktop_assets/build-info.json').read_text())
     info={'format':1,'namespace':NAMESPACE,'release':build['release'],
           'executable_sha256':digest(target/'DLMS-Desktop'),

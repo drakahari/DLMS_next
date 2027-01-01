@@ -51,6 +51,7 @@ def confirm(owner, url, mode, origin):
         dialog.deleteLater()
 
 
+# Bind a renderer event to the visible document and its navigation generation.
 def _matches(view, event, context):
     return (event.get('user') is True and event.get('mode') == context.mode
             and (event.get('kind') in ('navigation', 'popup') or _direct_ai(event, context))
@@ -98,6 +99,7 @@ def request(view, event):
     QTimer.singleShot(0, lambda: _open(owner, context, url, direct=direct))
 
 
+# Check that the requesting page is still current before and after native consent.
 def _open(owner, context, url, *, direct=False):
     try:
         if not context.valid():

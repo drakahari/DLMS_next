@@ -1,0 +1,6 @@
+{% if publication_recovery_attention is defined and publication_recovery_attention() %}
+<div class="settings-warning-panel" role="alert">
+  <strong>Quiz publication recovery needs attention.</strong>
+  <span>DLMS could not verify that interrupted quiz publication finished safely. Pause changes, keep your existing backups and recovery files, and restart DLMS after checking available disk space and data-folder access. If the warning remains, seek help without deleting recovery files or running a reset. <a href="/settings/backup#storage-health">Check storage in Backup &amp; Restore</a>.</span>
+</div>
+{% endif %}

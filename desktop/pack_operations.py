@@ -56,6 +56,7 @@ def _owned_destination(app, destination):
     return target
 
 
+# Bind the reviewed content pack to its intended destination before publication.
 def _intent(app, token, pack_root, destination, metadata, report):
     profile, identity = _profile()
     folder = Path(destination).name
@@ -82,6 +83,7 @@ def prepare(app, token, pack_root, destination, metadata, report):
     _intent(app, token, pack_root, destination, metadata, report)
 
 
+# Keep evidence of the installation so later retries can recognize the committed result.
 def _write_receipt(app, profile, identity, intent, destination, installed):
     destination = _owned_destination(app, destination)
     if _tree(app, destination) != intent["tree_sha256"]:
@@ -180,6 +182,7 @@ def _reconcile_one(app, stage, intent, profile, identity):
     raise ImportUnresolved("Study Pack move has ambiguous staged/destination trees; evidence retained")
 
 
+# Inspect interrupted installations before allowing ordinary profile use.
 def reconcile(app):
     profile, identity = _profile()
     root = Path(app.CONTENT_PACK_STAGING_FOLDER)

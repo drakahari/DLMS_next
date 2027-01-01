@@ -349,11 +349,11 @@ def _seed_manual_data(dlms, metadata: dict) -> dict:
         questions = conn.execute("SELECT id,question_number,question_text FROM questions WHERE quiz_id=? ORDER BY question_number", (quiz_id,)).fetchall()
         for q_index, row in enumerate(questions):
             correct = q_index < score
-            conn.execute("INSERT INTO attempt_answers (attempt_id,question_id,selected_labels,was_correct) VALUES (?,?,?,?)", (attempt_id, row[0], "A" if correct else "B", int(correct)))
+            conn.execute("INSERT INTO attempt_answers (attempt_id,owner_attempt_id,question_id,live_question_id,selected_labels,was_correct) VALUES (?,?,?,?,?,?)", (attempt_id, attempt_id, row[0], row[0], "A" if correct else "B", int(correct)))
             if not correct:
                 conn.execute(
-                    "INSERT INTO missed_questions (attempt_id,question_id,correct_letters,question_text,choices_text,selected_letters,selected_text,correct_text,attempt_question_number,question_type) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (attempt_id, row[0], "A", row[2], "A. Primary\nB. Related", "B", "B. Related", "A. Primary", row[1], "choice"),
+                    "INSERT INTO missed_questions (attempt_id,owner_attempt_id,question_id,live_question_id,correct_letters,question_text,choices_text,selected_letters,selected_text,correct_text,attempt_question_number,question_type) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (attempt_id, attempt_id, row[0], row[0], "A", row[2], "A. Primary\nB. Related", "B", "B. Related", "A. Primary", row[1], "choice"),
                 )
     generated_source_payloads = []
     for number, source_index in enumerate((0, 4, 8), start=1):

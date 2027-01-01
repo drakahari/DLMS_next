@@ -3,6 +3,7 @@ import os
 import sys
 
 
+# Keep the new renderer’s default data root separate from the Qt candidate root.
 def default_data_root():
     from desktop.windows_processes import default_data_root as qt_candidate_root
     return qt_candidate_root().parent / "WebView2Candidate"

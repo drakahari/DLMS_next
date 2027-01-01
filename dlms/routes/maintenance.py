@@ -5,10 +5,12 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import Any
 
-from flask import Blueprint, jsonify, redirect, render_template, request
-from dlms.services.storage_health import InsufficientStorageError, LOW_SPACE_MESSAGE, storage_snapshot
+from flask import Blueprint, current_app, jsonify, redirect, render_template, request
+from dlms.services.storage_health import is_low_space_error, LOW_SPACE_MESSAGE, storage_snapshot
 from dlms.persistence.profile_snapshot import ProfileBusyError, BUSY_MESSAGE
 from dlms.services.backups import BackupRestoreLimitError, BACKUP_RESTORE_LIMIT_MESSAGE, SnapshotConsistencyError
+from dlms.services.restore import DataRootOwnershipError, RestoreFutureSchemaError
+from dlms.services.legacy_identity_repair import RepairBackupError, RepairConflict
 
 
 Dependency = Callable[..., Any]
@@ -44,6 +46,8 @@ class MaintenanceRouteDependencies:
     remove_all_runtime_data: Dependency
     schedule_post_removal_shutdown: Dependency
     print_message: Dependency
+    preview_legacy_question_identities: Dependency
+    apply_legacy_question_identities: Dependency
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -56,6 +60,38 @@ def _bind_dependencies(view_func, dependencies):
 
 def admin_maintenance(_dependencies):
     return render_template("admin/maintenance.html")
+
+
+def _legacy_identity_result(operation, *args):
+    if operation is None:
+        return jsonify(status="error", error="Question identity repair is unavailable."), 409
+    try:
+        response = jsonify(status="ok", **operation(*args))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except (RepairConflict, ProfileBusyError) as exc:
+        return jsonify(status="error", error=str(exc)), 409
+    except DataRootOwnershipError:
+        return jsonify(status="error", error="DLMS could not verify ownership of this data folder. No repair was started."), 409
+    except RepairBackupError:
+        current_app.logger.exception("Could not verify the pre-repair question identity backup")
+        return jsonify(status="error", error="DLMS could not create and verify the safety backup. No question identities were changed."), 500
+    except Exception:
+        current_app.logger.exception("Question identity repair could not finish")
+        return jsonify(status="error", error="DLMS could not confirm the repair. Check the current preview and keep any safety backup before retrying."), 500
+
+
+def preview_legacy_question_identities(dependencies):
+    return _legacy_identity_result(dependencies.preview_legacy_question_identities)
+
+
+def apply_legacy_question_identities(dependencies):
+    payload = request.get_json(silent=True)
+    if (not isinstance(payload, dict) or set(payload) != {"confirmation", "plan_token"}
+            or payload["confirmation"] != "repair-legacy-question-identities"
+            or not isinstance(payload["plan_token"], str) or not 1 <= len(payload["plan_token"]) <= 512):
+        return jsonify(status="error", error="Preview the eligible questions and confirm the exact repair before applying."), 400
+    return _legacy_identity_result(dependencies.apply_legacy_question_identities, payload["plan_token"])
 
 
 def _run_reset(dependencies, reset_callable, *, log_label, operation):
@@ -113,6 +149,7 @@ def reset_all_data(dependencies):
     )
 
 
+# Require an exact confirmation before removing the profile. A successful response does not imply that the application executable was removed.
 def remove_all_dlms_data(dependencies):
     payload = request.get_json(silent=True) or {}
     confirmation = str(payload.get("confirmation") or "").strip()
@@ -158,13 +195,14 @@ def settings_create_backup(dependencies):
                 BUSY_MESSAGE if isinstance(exc, ProfileBusyError) else
                 str(exc) if isinstance(exc, SnapshotConsistencyError) else
                 BACKUP_RESTORE_LIMIT_MESSAGE if isinstance(exc, BackupRestoreLimitError) else
-                LOW_SPACE_MESSAGE if isinstance(exc, InsufficientStorageError) else
+                LOW_SPACE_MESSAGE if is_low_space_error(exc) else
                 "DLMS could not create the backup. Check available disk space and "
                 "data-folder access, then retry. Keep any existing backups."
             ),
         ), 500
 
 
+# Validate the uploaded backup in staging and show its summary before accepting any live-data restore.
 def settings_stage_restore(dependencies):
     upload = request.files.get("backup_file")
     if not upload or not upload.filename:
@@ -180,13 +218,20 @@ def settings_stage_restore(dependencies):
 
     token = dependencies.make_restore_token()
     stage_dir = dependencies.restore_staging_dir(token)
-    dependencies.create_backup_restore_stage(stage_dir)
+    own_stage = False
     try:
+        dependencies.create_backup_restore_stage(stage_dir)
+        own_stage = True
         report, semantic_result = dependencies.stage_backup(
             upload, token, stage_dir=stage_dir
         )
     except Exception as exc:
-        dependencies.discard_restore_stage(stage_dir)
+        if own_stage:
+            try:
+                dependencies.discard_restore_stage(stage_dir)
+            except OSError:
+                dependencies.print_message("[RESTORE STAGING CLEANUP ERROR] Could not remove the failed private stage")
+        low_space = is_low_space_error(exc)
         dependencies.print_message(
             f"[RESTORE VALIDATION ERROR] {type(exc).__name__}: {exc}"
         )
@@ -194,11 +239,18 @@ def settings_stage_restore(dependencies):
             "settings/restore-validation-failed.html",
             error=(
                 str(exc) if isinstance(exc, SnapshotConsistencyError) else
-                LOW_SPACE_MESSAGE if isinstance(exc, InsufficientStorageError) else
+                "DLMS could not prepare the restore because there was not enough disk space. "
+                "Free space on the data and temporary-file drives, then prepare a new restore from your backup ZIP. "
+                "Keep your backups and recovery files." if low_space else
+                "This backup reports a newer DLMS database format than this version can restore. "
+                "Open it with the DLMS version that created it or a newer compatible version. "
+                "If you are rolling back, use a backup made before the upgrade."
+                if isinstance(exc, RestoreFutureSchemaError) else
                 "The backup failed validation and was not accepted. Select an intact "
                 "DLMS backup ZIP or copy it again from its original location."
             ),
-        ), 400
+            **({"storage_limited": True} if low_space else {}),
+        ), 409 if low_space else 400
 
     manifest = report["manifest"]
     summary = (
@@ -236,6 +288,7 @@ def settings_cancel_restore(dependencies, token):
     return redirect("/settings/backup?restore_cancelled=1")
 
 
+# Serialize live-profile replacements while the restore service validates and applies the staged snapshot.
 def settings_confirm_restore(dependencies, token):
     with dependencies.restore_operation_lock:
         try:
@@ -248,8 +301,10 @@ def settings_confirm_restore(dependencies, token):
         except Exception as exc:
             dependencies.print_message("[RESTORE ERROR]", exc)
             public_error, status = dependencies.restore_error(exc)
+            outcome = getattr(exc, "outcome", None)
             return render_template(
-                "settings/restore-failed.html", error=public_error
+                "settings/restore-failed.html", error=public_error,
+                **({"outcome": outcome} if outcome else {}),
             ), status
 
 
@@ -277,6 +332,10 @@ def settings_reset_remove_page(dependencies):
 def create_maintenance_blueprint(dependencies):
     blueprint = Blueprint("maintenance", __name__)
     rules = (
+        ("/api/maintenance/legacy-question-identities/preview",
+         "preview_legacy_question_identities", preview_legacy_question_identities, ["GET"]),
+        ("/api/maintenance/legacy-question-identities/apply",
+         "apply_legacy_question_identities", apply_legacy_question_identities, ["POST"]),
         (
             "/admin/maintenance",
             "admin_maintenance",

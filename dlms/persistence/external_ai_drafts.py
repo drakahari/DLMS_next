@@ -21,6 +21,7 @@ EXTERNAL_AI_DRAFT_MAX_RAW_BYTES = 1024 * 1024
 _OPAQUE_DRAFT_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 
 
+# Only the generated opaque draft ID can select a file. The caller cannot name a path.
 def _validated_draft_path(folder, draft_id):
     draft_id = str(draft_id or "")
     if not _OPAQUE_DRAFT_ID_RE.fullmatch(draft_id):
@@ -107,6 +108,7 @@ def load_external_ai_draft(folder, draft_id):
     return payload
 
 
+# Keep the original pasted response available during review; replace only the normalized editor data.
 def update_external_ai_review_draft(
     folder,
     draft_id,

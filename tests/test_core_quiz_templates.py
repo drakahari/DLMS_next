@@ -31,7 +31,7 @@ class CoreQuizExternalTemplateTests(unittest.TestCase):
         "matching_bank_import": "quiz/matching-bank-import.html",
         "create_short_quiz_page": "quiz/short-builder.html",
         "preview_paste": "quiz/paste-preview.html",
-        "process_paste": "quiz/parse-failed.html",
+        "process_paste": "quiz/paste.html",
         "process_file": "quiz/parse-failed.html",
     }
 
@@ -165,6 +165,7 @@ class CoreQuizExternalTemplateTests(unittest.TestCase):
             portal_title="Portal",
             app_version=dlms.APP_VERSION,
             installed_content_packs=packs,
+            starter_profile=False,
             visibility=dlms.load_portal_config()["dashboard_card_visibility"],
             trophies=dlms._certifications_dashboard(),
         )

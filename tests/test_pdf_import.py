@@ -43,7 +43,7 @@ class PDFImportParserTests(unittest.TestCase):
             / "review-question-bank.html"
         ).read_text(encoding="utf-8")
         self.assertIn("PDF &amp; IMAGE IMPORT · REVIEW", review_template)
-        self.assertIn('action="/pdf-import/save/{{ draft.id }}"', review_template)
+        self.assertIn("url_for('pdf_import.pdf_import_save'", review_template)
 
     def test_saved_bank_generators_use_back_navigation_wording(self):
         template_root = Path(dlms.__file__).resolve().parent / "templates" / "pdf_import"
@@ -239,6 +239,25 @@ class PDFImportParserTests(unittest.TestCase):
         self.assertIn("craft packets", q1["explanation"])
         self.assertIn("captures packets", q1["choice_feedback"]["A"])
         self.assertIn(2, q1["pages"])
+
+    def test_parenthesized_feedback_stays_with_each_choice_across_pages(self):
+        for first, second in (("B) ", "C) "), ("B.", "C)"), ("B)", "C. ")):
+            with self.subTest(first=first, second=second):
+                pages = [
+                    {"page": 1, "lines": [
+                        "Question #1", "Which letter comes first?",
+                        "A) Alpha", "B) Beta", "C) Gamma", "Answer: A",
+                        "Alpha comes first.", "Why The Other Options Are Incorrect",
+                        first + "Beta comes",
+                    ]},
+                    {"page": 2, "lines": ["second.", second + "Gamma comes third."]},
+                ]
+                question, = dlms._pdf_parse_question_bank(pages)["questions"]
+                self.assertEqual(question["correct_answers"], ["A"])
+                self.assertEqual(question["explanation"], "Alpha comes first.")
+                self.assertEqual(question["choice_feedback"], {
+                    "B": "Beta comes second.", "C": "Gamma comes third.",
+                })
 
     def test_explicit_multi_answer_key_forms_share_structural_parsing(self):
         cases = (
@@ -896,6 +915,125 @@ class PDFImportParserTests(unittest.TestCase):
         with client.session_transaction() as session:
             messages = [message for _category, message in session.get("_flashes", [])]
         self.assertTrue(any("correct answer" in message for message in messages))
+
+    def test_standalone_short_keys_and_numbered_no_key_banks_keep_source_text(self):
+        for separator in (".", ")"):
+            for keyed in (True, False):
+                with self.subTest(separator=separator, keyed=keyed):
+                    lines = []
+                    for number in (1, 2):
+                        lines += [
+                            f"{number}. Which item belongs to group {number}?",
+                            f"A{separator} First choice",
+                            f"B{separator} Second choice",
+                            "continued on the next line",
+                            f"C{separator} Third choice",
+                        ]
+                        if keyed:
+                            lines.append("Answer: B")
+                    pages = [{"page": 1, "lines": lines}]
+                    kind, _ = dlms._pdf_detect_document_type(pages)
+                    self.assertEqual(kind, "question_bank")
+                    questions = dlms._pdf_parse_question_bank(pages)["questions"]
+                    self.assertEqual(len(questions), 2)
+                    for question in questions:
+                        self.assertEqual(
+                            [item["text"] for item in question["choices"]],
+                            ["First choice", "Second choice continued on the next line", "Third choice"],
+                        )
+                        self.assertEqual(question["correct_answers"], ["B"] if keyed else [])
+                        self.assertEqual(question["status"], "complete" if keyed else "review")
+
+    def test_short_answer_inside_option_is_not_promoted(self):
+        pages = [{"page": 1, "lines": [
+            "Question 1", "Which source is being quoted?", "A. First choice", "B. Sample output includes:",
+            "Answer: B", "C. Third choice",
+        ]}]
+        question = dlms._pdf_parse_question_bank(pages)["questions"][0]
+        self.assertEqual(question["correct_answers"], [])
+        self.assertEqual(question["choices"][1]["text"], "Sample output includes: Answer: B")
+        self.assertEqual(question["choices"][2]["text"], "Third choice")
+
+    def test_conflicting_declarations_are_visible_but_never_preselected(self):
+        for markers in (("Correct Answer: D", "Correct Answer: A"), ("Answer: A", "Correct Answer: D"),
+                        ("Correct Answer: A", "Correct Answer: A"), ("Correct Answer: A", "Correct Answer: ,")):
+            with self.subTest(markers=markers):
+                pages = [{"page": 1, "lines": [
+                    "1. Which instrument measures temperature?",
+                    "A. Thermometer", "B. Rain gauge", "C. Wind vane", "D. Compass",
+                    *markers, "An instrument measures air temperature.",
+                ]}]
+                question = dlms._pdf_parse_question_bank(pages)["questions"][0]
+                self.assertEqual(question["status"], "review")
+                self.assertEqual(question["correct_answers"], [])
+                self.assertEqual(question["correct"], "")
+                self.assertTrue(question["correctness_confirmation_required"])
+                self.assertFalse(question["correctness_confirmed"])
+                self.assertIn(markers[0], question["issues"][0])
+                self.assertIn(markers[1], question["issues"][0])
+                self.assertEqual(question["explanation"], "An instrument measures air temperature.")
+
+    def test_alternate_review_can_switch_back_and_save_with_the_same_draft(self):
+        import io
+        pages = [{"page": 1, "lines": [
+            "1. Which tool measures temperature?", "A) Thermometer", "B) Wind vane", "C) Rain gauge",
+            "Answer: A", "Why The Other Options Are Incorrect",
+            "B) Measures wind direction.", "C) Measures rainfall.",
+        ]}]
+        client = dlms.app.test_client()
+        with mock.patch.object(dlms, "_pdf_extract_pages", return_value=pages):
+            upload = client.post("/pdf-import/analyze", data={
+                "pdf_file": (io.BytesIO(b"%PDF-synthetic-fixture"), "source.pdf"),
+                "quiz_title": "Switch once", "pdf_content_type": "glossary", "rights_ok": "1",
+                "csrf_token": csrf_token(client),
+            })
+        original = upload.headers["Location"]
+        self.assertIn("/pdf-import/review/", original)
+        self.assertIn("Review as Question bank", client.get(original).get_data(as_text=True))
+        alternative = client.get(original + "?review_as=question_bank").get_data(as_text=True)
+        self.assertIn("Review as Glossary / terminology", alternative)
+        self.assertIn("Thermometer", alternative)
+        feedback = {"B": "Measures wind direction.", "C": "Measures rainfall."}
+        for label, note in feedback.items():
+            self.assertIn(f'data-choice-label="{label}">{note}</textarea>', alternative)
+        self.assertIn("?review_as=question_bank", alternative)
+        self.assertIn("Review as Question bank", client.get(original + "?review_as=glossary").get_data(as_text=True))
+        self.assertEqual(client.get(original + "?review_as=external").headers["Location"], "/pdf-import")
+        save_url = original.replace("/review/", "/save/") + "?review_as=question_bank"
+        denied = client.post(save_url, data={"csrf_token": csrf_token(client)})
+        self.assertEqual(denied.headers["Location"], original + "?review_as=question_bank")
+        saved = client.post(save_url, data={"quiz_title": "Switch once", "csrf_token": csrf_token(client)})
+        self.assertIn("/pdf-import/bank/", saved.headers["Location"])
+        bank = dlms._load_pdf_question_bank(saved.headers["Location"].rsplit("/", 1)[-1])
+        self.assertEqual(bank["questions"][0]["choice_feedback"], feedback)
+
+    def test_conflict_save_requires_real_checkbox_and_deliberate_key(self):
+        pages = [{"page": 1, "lines": [
+            "1. Which tool measures temperature?", "A. Thermometer", "B. Wind vane",
+            "Correct Answer: B", "Correct Answer: A",
+        ]}]
+        parsed = dlms._pdf_parse_question_bank(pages)
+        draft_id = "conflict_confirmation_gate"
+        dlms._save_pdf_import_draft({
+            **parsed, "id": draft_id, "source_name": "fixture.pdf", "page_count": 1,
+            "source_kind": "user-provided-pdf", "document_type": "question_bank",
+            "detection": {}, "quiz_title": "Conflict fixture", "exam_minutes": 30,
+        })
+        client = dlms.app.test_client()
+        payload = {
+            "index": 0, "question": "Which tool measures temperature?", "answer_mode": "single",
+            "choices": [{"label": "A", "text": "Thermometer"}, {"label": "B", "text": "Wind vane"}],
+        }
+        for confirmation, labels in ((False, []), (False, ["A"]), ("false", ["A"]), (True, []), (True, ["A"])):
+            with self.subTest(confirmation=confirmation, labels=labels):
+                response = client.post(f"/pdf-import/save/{draft_id}", data={
+                    "quiz_title": "Conflict fixture", "exam_minutes": "30", "csrf_token": csrf_token(client),
+                    "review_payload": json.dumps([{**payload, "correct_answers": labels,
+                                                   "correctness_confirmed": confirmation}]),
+                })
+                self.assertEqual(response.status_code, 302)
+                expected = "/pdf-import/bank/" if confirmation is True and labels else "/pdf-import/review/"
+                self.assertIn(expected, response.headers["Location"])
 
     def test_glossary_recovery_preserves_page_text_for_manual_repair(self):
         pages = [{"page": 1, "lines": ["Odd layout", "Definition material that could not be split automatically."]}]

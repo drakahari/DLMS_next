@@ -1,4 +1,5 @@
 """Marked-question pages and existing Anki/generated-practice integrations."""
+from contextlib import closing
 import json
 import sqlite3
 import uuid
@@ -45,16 +46,22 @@ def create_review_mark_blueprint(deps):
         try:
             if type(d.get('quiz_id')) is not int or not 1 <= d['quiz_id'] <= 2**63-1: raise ValueError('A quiz is required.')
             cur=conn.cursor(); opts=deps.options(cur)
-            rows=marks.quiz_context(cur,d['quiz_id'],d.get('fingerprint'),opts)
+            rows, mark_fingerprint, mark_revision, frozen=marks.review_context(cur,d,opts)
             current={(m['question_uid'],m['question_revision']) for m in marks.catalog(cur,opts)}
             marked=[]; unavailable={}
             for i,row in enumerate(rows):
+                if i in frozen:
+                    unavailable[str(i)] = 'The answered card belongs to the original Study review. Mark it in a fresh review of the corrected question.'
+                    continue
                 try:
                     row=marks.source(cur,row,allow_origin=True)
                     if marks.is_generated_question(row): unavailable[str(i)]='This copy is marked separately when no matching source revision can be verified. Use its quiz for direct review.'
                     if (row['question_uid'],marks.revision(cur,row)) in current: marked.append(i)
                 except marks.Conflict as exc: unavailable[str(i)]=str(exc)
-            return jsonify(ok=True,**marks.state(cur),assessment_revision=study.assessment_revision(cur,d['quiz_id']),indexes=marked,unavailable=unavailable)
+            current_context = dict(ok=True, **marks.state(cur), assessment_revision=mark_revision, indexes=marked, unavailable=unavailable)
+            if d.get("studyContinuation") is not None:
+                current_context["fingerprint"] = mark_fingerprint
+            return jsonify(current_context)
         finally: conn.close()
 
     @bp.post('/api/review-marks/save')
@@ -118,7 +125,8 @@ def create_review_mark_blueprint(deps):
                     marks.selection(db.cursor(),d,deps.options(db.cursor()),'practice')
                     db.execute("UPDATE review_mark_actions SET state='published',quiz_id=?,html=? WHERE request_id=? AND generation=? AND state='pending'",(quiz_id,html,d['request_id'],d['generation']))
                 def rollback():
-                    with deps.get_db() as db:
+                    # The transaction context commits or rolls back; closing also releases the connection.
+                    with closing(deps.get_db()) as db, db:
                         db.execute("UPDATE review_mark_actions SET state='retryable' WHERE request_id=? AND generation=? AND quiz_id IS NULL",(d['request_id'],d['generation']))
                 title='Marked practice — '+(selected[0]['title'] if len({m['quiz_id'] for m in selected})==1 else 'Selected quizzes')
                 _,html=deps.publish(title,payload,filename_prefix='marked_practice',generation_kind='marked_practice',snapshot_existing_assets=True,

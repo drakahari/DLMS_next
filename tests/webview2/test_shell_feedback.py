@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, QUrl, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from desktop.operation_feedback import OperationFeedback
-from desktop.webview2_browser import Download
+from desktop.webview2_browser import Download, LoadingInfo
 from desktop.webview2_shell import DesktopWindow, QtDesktopWindow
 
 
@@ -201,10 +201,10 @@ def test_blob_download_needs_current_native_document_and_cannot_claim_backup(mod
     if invalid is not None: assert request.state() == request.DownloadState.DownloadCancelled
 
 
-def certification_window(status=422, path='/certifications/add'):
+def http_window(status=422, path='/certifications/add'):
     w = window()
     w.port = 42424
-    page = SimpleNamespace(last_http_status=status)
+    page = SimpleNamespace(last_http_status=status, isLoading=lambda: False)
     view = SimpleNamespace(url=lambda: QUrl('http://127.0.0.1:42424' + path), page=lambda: page, shown=0)
     view.show = lambda: setattr(view, 'shown', view.shown + 1)
     w.view = view
@@ -214,22 +214,32 @@ def certification_window(status=422, path='/certifications/add'):
     panel.clear_backup_feedback = lambda: None
     w.settings_panel, w.settings_fallback = panel, fallback
     for name, value in dict(_close_active=False, _mode_switch_busy=False, _browser_operation_depth=0,
+                            _browser_generation=4, _backup_creating=False,
                             _import_reopen_status=None, import_in_progress=False, maintenance_transition=False,
                             backend=SimpleNamespace(poll=lambda: None), import_worker=None, maintenance_worker=None,
                             removal_worker=None, _settings_generation=5, _settings_kind='backup',
-                            _settings_verified_url=b'old-native-authority', _settings_action_busy=False).items():
+                            _settings_verified_url=b'old-native-authority', _settings_action_busy=False,
+                            _local_loaded_url=b'old-url', _local_document_identity=('old-url', 1)).items():
         setattr(w, name, value)
     return w
 
 
-@pytest.mark.parametrize('status', [400, 422])
-@pytest.mark.parametrize('ok', [True, False])
-def test_actionable_certification_response_is_visible_without_native_authority(status, ok):
-    w = certification_window(status)
-    w._settings_page_loaded(ok, w.view)
+def http_event(w, **kwargs):
+    return LoadingInfo(w.view.url().toString(), error='HTTP ' + str(w.view.page().last_http_status), **kwargs)
+
+
+@pytest.mark.parametrize('status,path', [(400, '/certifications/add'), (422, '/certifications/add'),
+                                        (400, '/preview_paste'), (404, '/missing'), (413, '/process'),
+                                        (422, '/law/create'), (409, '/quiz-bundles/import'), (500, '/exam-plans/new'),
+                                        (503, '/library')])
+def test_actionable_http_response_is_visible_without_native_authority(status, path):
+    w = http_window(status, path)
+    w._local_load_information(http_event(w), w.view.page(), w._browser_generation)
     assert w.view.shown and w.settings_panel.hidden and w.settings_fallback.hidden
     assert w._settings_kind is None and w._settings_verified_url is None
-    assert 'validation error' in w.statusBar().currentMessage()
+    assert w._local_loaded_url is None and w._local_document_identity is None
+    assert f'HTTP {status}' in w.statusBar().currentMessage()
+    assert 'no successful save is implied' in w.statusBar().currentMessage()
 
 
 @pytest.mark.parametrize('guard,value', [('_closing', True), ('_close_active', True), ('_mode_switch_busy', True),
@@ -238,41 +248,58 @@ def test_actionable_certification_response_is_visible_without_native_authority(s
                                        ('_import_reopen_status', (3, 'pending import feedback')),
                                        ('import_worker', object()), ('maintenance_worker', object()),
                                        ('removal_worker', object()), ('failed_reason', 'failed'),
-                                       ('_retiring_browser', object())])
-def test_certification_override_preserves_busy_recovery_guards(monkeypatch, guard, value):
-    w = certification_window(); setattr(w, guard, value)
+                                       ('_retiring_browser', object()), ('_backup_creating', True)])
+def test_http_response_override_preserves_busy_recovery_guards(monkeypatch, guard, value):
+    w = http_window(); setattr(w, guard, value)
     calls = []
-    monkeypatch.setattr(QtDesktopWindow, '_settings_page_loaded', lambda owner, *args: calls.append(args))
-    w._settings_page_loaded(False, w.view)
-    assert calls == [(False, w.view)] and not w.view.shown
+    monkeypatch.setattr(QtDesktopWindow, '_local_load_information', lambda owner, *args: calls.append(args))
+    event=http_event(w); page=w.view.page()
+    w._local_load_information(event, page, w._browser_generation)
+    assert calls == [(event, page, w._browser_generation)] and not w.view.shown
 
 
 @pytest.mark.parametrize('status,path', [(409, '/settings/backup/create?desktop_output=synthetic'),
-                                        (400, '/settings/backup'), (422, '/library'), (500, '/certifications/add')])
-def test_backup_conflict_and_other_routes_fall_through_unchanged(monkeypatch, status, path):
-    w = certification_window(status, path); calls = []
-    monkeypatch.setattr(QtDesktopWindow, '_settings_page_loaded', lambda owner, *args: calls.append(args))
-    w._settings_page_loaded(False, w.view)
-    assert calls == [(False, w.view)] and not w.view.shown
+                                        (400, '/settings/backup'), (500, '/settings/reset-remove'), (0, '/library')])
+def test_managed_backup_and_transport_failures_fall_through_unchanged(monkeypatch, status, path):
+    w = http_window(status, path); calls = []
+    if path.startswith('/settings/backup/create'):
+        w._backup_creating = True
+    monkeypatch.setattr(QtDesktopWindow, '_local_load_information', lambda owner, *args: calls.append(args))
+    event=http_event(w); page=w.view.page()
+    w._local_load_information(event, page, w._browser_generation)
+    assert calls == [(event, page, w._browser_generation)] and not w.view.shown
 
 
-def test_stale_loaded_view_falls_through_without_exposing_current_page(monkeypatch):
-    w = certification_window(); calls = []; stale = object()
-    monkeypatch.setattr(QtDesktopWindow, '_settings_page_loaded', lambda owner, *args: calls.append(args))
-    w._settings_page_loaded(False, stale)
-    assert calls == [(False, stale)] and not w.view.shown
-
-
-@pytest.mark.parametrize('guard', ['missing-backend', 'stopped-backend', 'server-mode', 'foreign-origin'])
-def test_certification_override_does_not_cross_backend_or_mode_boundary(monkeypatch, guard):
-    w = certification_window(); calls = []
+@pytest.mark.parametrize('guard', ['stale-page', 'stale-generation', 'wrong-url', 'download', 'error-page', 'loading',
+                                   'missing-backend', 'stopped-backend', 'server-mode', 'foreign-origin'])
+def test_http_response_cannot_cross_navigation_backend_or_mode_boundary(monkeypatch, guard):
+    w = http_window(); calls = []
+    page=w.view.page(); generation=w._browser_generation
     if guard == 'missing-backend': w.backend = None
     elif guard == 'stopped-backend': w.backend = SimpleNamespace(poll=lambda: 9)
     elif guard == 'server-mode': w.mode = 'server'
     elif guard == 'foreign-origin': w.view.url = lambda: QUrl('https://synthetic.invalid/certifications/add')
-    monkeypatch.setattr(QtDesktopWindow, '_settings_page_loaded', lambda owner, *args: calls.append(args))
-    w._settings_page_loaded(False, w.view)
-    assert calls == [(False, w.view)] and not w.view.shown
+    elif guard == 'stale-page': page=SimpleNamespace(last_http_status=422)
+    elif guard == 'stale-generation': generation-=1
+    elif guard == 'loading': page.isLoading=lambda: True
+    event=http_event(w, download=guard=='download')
+    if guard=='wrong-url': event=LoadingInfo('http://127.0.0.1:42424/some-other-page')
+    if guard=='error-page': event.isErrorPage=lambda: True
+    monkeypatch.setattr(QtDesktopWindow, '_local_load_information', lambda owner,*args: calls.append(args))
+    w._local_load_information(event,page,generation)
+    assert calls == [(event,page,generation)] and not w.view.shown
+
+
+@pytest.mark.parametrize('newer', [False, True])
+def test_success_clears_only_its_own_previous_http_message(monkeypatch, newer):
+    w=http_window(400,'/preview_paste'); page=w.view.page()
+    w._local_load_information(http_event(w),page,w._browser_generation)
+    if newer: w.statusBar().showMessage('Newer download notice')
+    page.last_http_status=200
+    monkeypatch.setattr(QtDesktopWindow,'_local_load_information',lambda *args:None)
+    w._local_load_information(LoadingInfo(w.view.url().toString(),ok=True),page,w._browser_generation)
+    assert w.statusBar().currentMessage()==('Newer download notice' if newer else '')
+    assert w._local_http_refusal_status is None
 
 
 def test_native_cover_is_opaque_and_does_not_request_browser_hiding(monkeypatch):
@@ -330,7 +357,7 @@ def test_native_cover_sync_cannot_affect_stale_or_local_surface(change):
 
 
 def declined_backup_window():
-    w = certification_window(200, '/settings/backup')
+    w = http_window(200, '/settings/backup')
     w._render_backup_feedback = lambda **kwargs: None
     w._backup_creating, w.backup_output_operation = True, 'synthetic-operation'
     w.backup_output_selection = {'operation': w.backup_output_operation}

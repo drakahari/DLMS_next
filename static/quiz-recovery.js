@@ -108,6 +108,7 @@
     return `sha256:${await sha256(identity)}`;
   }
 
+  // Derive validation limits from the actual quiz; saved browser data cannot define its own shape.
   function questionDescriptors(rawQuiz) {
     return rawQuiz.map(question => {
       const type = String(question?.type || "choice").toLowerCase();
@@ -241,6 +242,7 @@
     });
   }
 
+  // Validate the pending submission separately so recovery can retry it without inventing responses.
   function validatePendingAttempt(pending, quizId, descriptors, matchingVariants, maximumSeconds) {
     if (pending === null) return true;
     if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;
@@ -265,6 +267,7 @@
     return validateAnswers(responseAnswers, descriptors, matchingVariants);
   }
 
+  // Validate record shape and lifetime before inspecting quiz- or mode-specific fields.
   function validateRecordEnvelope(record, now = Date.now()) {
     if (!record || typeof record !== "object" || Array.isArray(record)) return false;
     if (!exactKeys(record, ["answers", "learningSessionId", "matchingVariants", "pendingAttempt", "quiz", "runtimeVersion", "schemaVersion", "session", "timer", "unacknowledgedStudyEvents", "view"])) return false;
@@ -301,7 +304,9 @@
     if (record.pendingAttempt !== null && (typeof record.pendingAttempt !== "object" || Array.isArray(record.pendingAttempt))) return false;
     if (session.mode === "Exam") {
       if (!record.timer || typeof record.timer !== "object" || Array.isArray(record.timer)) return false;
-      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt"])) return false;
+      const workspaceGeneration = record.timer.workspaceGeneration;
+      if (workspaceGeneration !== undefined && (typeof workspaceGeneration !== "string" || !/^[a-f0-9]{32}$/.test(workspaceGeneration))) return false;
+      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt", ...(workspaceGeneration === undefined ? [] : ["workspaceGeneration"])])) return false;
       if (!finiteInteger(record.timer.remainingSeconds, 0, quiz.examMinutes * 60)) return false;
       if (typeof record.timer.paused !== "boolean") return false;
       if (!boundedString(record.timer.startedAt, 128) || Number.isNaN(Date.parse(record.timer.startedAt))) return false;
@@ -311,6 +316,7 @@
     return true;
   }
 
+  // A well-formed record still must belong to this quiz revision and match its answer rules.
   function validateRecord(record, context, now = Date.now()) {
     if (!validateRecordEnvelope(record, now)) return false;
     if (!exactKeys(record, ["answers", "learningSessionId", "matchingVariants", "pendingAttempt", "quiz", "runtimeVersion", "schemaVersion", "session", "timer", "unacknowledgedStudyEvents", "view"])) return false;
@@ -349,7 +355,9 @@
     if (session.mode === "Exam" && record.unacknowledgedStudyEvents.length !== 0) return false;
     if (session.mode === "Exam") {
       if (!record.timer || typeof record.timer !== "object" || Array.isArray(record.timer)) return false;
-      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt"])) return false;
+      const workspaceGeneration = record.timer.workspaceGeneration;
+      if (workspaceGeneration !== undefined && (typeof workspaceGeneration !== "string" || !/^[a-f0-9]{32}$/.test(workspaceGeneration))) return false;
+      if (!exactKeys(record.timer, ["paused", "remainingSeconds", "startedAt", ...(workspaceGeneration === undefined ? [] : ["workspaceGeneration"])])) return false;
       if (!finiteInteger(record.timer.remainingSeconds, 0, context.examMinutes * 60) || typeof record.timer.paused !== "boolean") return false;
       if (!boundedString(record.timer.startedAt, 128) || Number.isNaN(Date.parse(record.timer.startedAt))) return false;
     } else if (record.timer !== null) return false;
@@ -477,6 +485,7 @@
     }
   }
 
+  // Dashboard summaries can inspect recovery records without claiming or editing them.
   function listStoredRecords({activeQuizIds = null, now = Date.now()} = {}) {
     try {
       const active = activeQuizIds === null
@@ -519,6 +528,7 @@
     }
   }
 
+  // Check server completion before offering a saved Study session to resume.
   async function reconcileCompletedStudy({quizId = null, activeQuizIds = null, limit = 2} = {}) {
     const completed = new Set();
     let unfinished = 0;
@@ -558,6 +568,7 @@
     return completed;
   }
 
+  // Each tab owns its snapshots through a token and revision, not by the quiz title alone.
   function createController(options) {
     const context = {
       quizId: String(options.quizId),
@@ -587,7 +598,13 @@
       catch (_error) { storageWarning(); return false; }
     }
 
-    function readStored({discardInvalid = true} = {}) {
+    function isOlderQuizRecord(record) {
+      return validateRecordEnvelope(record) && String(record.quiz.id) === context.quizId
+        && (record.quiz.fingerprint !== context.fingerprint
+          || record.quiz.file !== context.quizFile || record.quiz.examMinutes !== context.examMinutes);
+    }
+
+    function readStored({discardInvalid = true, includeOlder = false} = {}) {
       let raw;
       try { raw = localStorage.getItem(storageKey); }
       catch (_error) { storageWarning(); return null; }
@@ -598,6 +615,9 @@
       }
       try {
         const parsed = JSON.parse(raw);
+        // Preserve a well-formed older checkpoint for explicit discard, but
+        // never interpret its answers or pending writes against this revision.
+        if (isOlderQuizRecord(parsed)) return includeOlder ? parsed : null;
         if (!validateRecord(parsed, context)) throw new Error("invalid recovery record");
         return parsed;
       } catch (_error) {
@@ -606,6 +626,37 @@
       }
     }
 
+    function buildSnapshot(snapshot, now, nextRevision, creationTime) {
+      return {
+        schemaVersion: SCHEMA_VERSION,
+        runtimeVersion: RUNTIME_VERSION,
+        quiz: {
+          id: context.quizId,
+          file: context.quizFile,
+          fingerprint: context.fingerprint,
+          examMinutes: context.examMinutes,
+        },
+        session: {
+          id: snapshot.recoverySessionId,
+          mode: snapshot.mode,
+          phase: snapshot.phase,
+          ownerToken,
+          revision: nextRevision,
+          createdAt: creationTime,
+          updatedAt: now,
+          expiresAt: now + EXPIRY_MS,
+        },
+        view: snapshot.view,
+        answers: snapshot.answers,
+        matchingVariants: snapshot.matchingVariants,
+        timer: snapshot.timer,
+        learningSessionId: snapshot.learningSessionId,
+        unacknowledgedStudyEvents: snapshot.unacknowledgedStudyEvents,
+        pendingAttempt: snapshot.pendingAttempt,
+      };
+    }
+
+    // Reread the saved record before writing so a stale tab cannot silently claim another session.
     function writeSnapshot({allowTakeover = false, preserveExisting = false} = {}) {
       if (!owned) return false;
       let current = null;
@@ -621,7 +672,11 @@
           } else {
             const parsed = JSON.parse(raw);
             if (validateRecord(parsed, context)) current = parsed;
-            else localStorage.removeItem(storageKey);
+            else if (isOlderQuizRecord(parsed)) {
+              owned = false;
+              notify("Saved work for a different quiz revision was kept. Reload to review recovery options.");
+              return false;
+            } else localStorage.removeItem(storageKey);
           }
         }
       } catch (_error) {
@@ -651,33 +706,7 @@
       const snapshot = options.capture();
       const now = Date.now();
       revision = Math.max(revision, Number(current?.session?.revision) || 0) + 1;
-      const record = {
-        schemaVersion: SCHEMA_VERSION,
-        runtimeVersion: RUNTIME_VERSION,
-        quiz: {
-          id: context.quizId,
-          file: context.quizFile,
-          fingerprint: context.fingerprint,
-          examMinutes: context.examMinutes,
-        },
-        session: {
-          id: snapshot.recoverySessionId,
-          mode: snapshot.mode,
-          phase: snapshot.phase,
-          ownerToken,
-          revision,
-          createdAt,
-          updatedAt: now,
-          expiresAt: now + EXPIRY_MS,
-        },
-        view: snapshot.view,
-        answers: snapshot.answers,
-        matchingVariants: snapshot.matchingVariants,
-        timer: snapshot.timer,
-        learningSessionId: snapshot.learningSessionId,
-        unacknowledgedStudyEvents: snapshot.unacknowledgedStudyEvents,
-        pendingAttempt: snapshot.pendingAttempt,
-      };
+      const record = buildSnapshot(snapshot, now, revision, createdAt);
       if (!validateRecord(record, context, now)) {
         console.warn("Quiz recovery refused an invalid runtime snapshot.");
         return false;
@@ -697,6 +726,124 @@
       }
     }
 
+    // A Study edit may advance the source file without changing what the owner
+    // already studied. Replace only that exact, fully acknowledged checkpoint
+    // after an explicit server resume. Never discard a pending request.
+    function editedStudyCheckpoint(learningSessionId, fingerprint) {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw || storageBytes(raw) > MAX_RECORD_BYTES) return null;
+        const record = JSON.parse(raw);
+        if (!isOlderQuizRecord(record) || record.session.mode !== "Study"
+            || record.session.phase !== "active" || record.learningSessionId !== learningSessionId
+            || record.quiz.fingerprint !== fingerprint || record.quiz.file !== context.quizFile
+            || record.quiz.examMinutes !== context.examMinutes
+            || record.unacknowledgedStudyEvents.length !== 0
+            || !record.view.ankiQuestionIndexes.every(value => finiteInteger(value, 0, context.descriptors.length - 1))
+            || new Set(record.view.ankiQuestionIndexes).size !== record.view.ankiQuestionIndexes.length
+            || !["drag", "select"].includes(record.view.matchingInteractionMode)) return null;
+        return raw;
+      } catch (_error) {
+        return null;
+      }
+    }
+
+    function pendingEditedStudyCheckpoint(server) {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw || storageBytes(raw) > MAX_RECORD_BYTES || !server || server.completed_at) return null;
+        const record = JSON.parse(raw);
+        if (!isOlderQuizRecord(record) || record.session.mode !== "Study" || record.session.phase !== "active"
+            || record.learningSessionId !== server.id || record.quiz.fingerprint !== server.edited_study_carrier_fingerprint
+            || !record.unacknowledgedStudyEvents.length || record.view.answerEncoding !== "choice-labels-v1"
+            || !Array.isArray(server.manifest) || server.manifest.length !== context.descriptors.length) return null;
+        // Only the server's same owned continuation may migrate this carrier.
+        // Never replay an event for a frozen corrected card or another revision.
+        const frozen = new Set(Object.keys(server.edited_question_snapshots || {}).map(Number));
+        if (!frozen.size) return null;
+        const sequences = new Set();
+        for (const event of record.unacknowledgedStudyEvents) {
+          const payload=event.payload;
+          if (payload.contract!==2 || payload.answerEncoding!=="choice-labels-v1"
+              || payload.assessmentRevision!==server.assessment_revision || payload.generation!==server.generation
+              || frozen.has(payload.questionOrdinal-1) || sequences.has(payload.sequence)) return null;
+          sequences.add(payload.sequence);
+        }
+        // Matching variants are part of the original saved response identity.
+        // Never reinterpret a pending pair selection using a different variant.
+        for (const [index,item] of server.manifest.entries()) {
+          const variant=record.matchingVariants[String(index)];
+          if (Boolean(variant)!==Boolean(item.variant)) return null;
+          if (variant && (variant.direction!==item.variant.direction
+              || JSON.stringify(variant.sourcePairIndexes)!==JSON.stringify(item.variant.sourcePairIndexes)
+              || JSON.stringify(variant.optionOrder)!==JSON.stringify(item.variant.optionOrder))) return null;
+        }
+        const candidate={...record,quiz:{...record.quiz,fingerprint:context.fingerprint}};
+        if (!validateRecord(candidate,context,Date.now())) return null;
+        return raw;
+      } catch (_error) { return null; }
+    }
+
+    // Call only after the explicit server claim verified the current source
+    // and owner. Preserve every pending immutable event; the ordinary resume
+    // path will change only its owner transport credential and retry it.
+    function migratePendingEditedCheckpoint(server, expected) {
+      if (!expected || pendingEditedStudyCheckpoint(server)!==expected) return null;
+      const previous=JSON.parse(expected), now=Date.now();
+      const record={...previous,quiz:{...previous.quiz,fingerprint:context.fingerprint},
+        session:{...previous.session,ownerToken,revision:previous.session.revision+1,
+          updatedAt:now,expiresAt:now+EXPIRY_MS}};
+      if (!validateRecord(record,context,now)) return null;
+      const raw=JSON.stringify(record);
+      if (storageBytes(raw)>MAX_RECORD_BYTES) return null;
+      try {
+        if (localStorage.getItem(storageKey)!==expected) return null;
+        localStorage.setItem(storageKey,raw);
+      } catch (_error) { storageWarning(); return null; }
+      owned=true; revision=record.session.revision; createdAt=record.session.createdAt; savedRecord=record;
+      return record;
+    }
+
+    function refreshRecoveryPanel() {
+      const record=readStored({discardInvalid:false,includeOlder:true});
+      if (!record) return;
+      recoveryPanel?.remove();
+      renderPanel(record);
+      options.recoveryChanged?.();
+    }
+
+    function replaceEditedStudyCheckpoint(learningSessionId, fingerprint, expected) {
+      if (!expected || editedStudyCheckpoint(learningSessionId, fingerprint) !== expected) return null;
+      const previous = JSON.parse(expected);
+      const {ankiQuestionIndexes, matchingInteractionMode} = previous.view;
+      const view = {ankiQuestionIndexes, matchingInteractionMode};
+      const snap = options.capture();
+      if (snap.mode !== "Study" || snap.learningSessionId !== learningSessionId
+          || snap.unacknowledgedStudyEvents.length) return null;
+      // Answers and position come from the server; preserve the checked
+      // browser-only view settings. Never remove the earlier checkpoint first.
+      const now = Date.now();
+      const nextRevision = previous.session.revision + 1;
+      const record = buildSnapshot({...snap, view: {...snap.view, ...view}}, now,
+        nextRevision, previous.session.createdAt);
+      if (!validateRecord(record, context, now)) return null;
+      const raw = JSON.stringify(record);
+      if (storageBytes(raw) > MAX_RECORD_BYTES) return null;
+      try {
+        if (localStorage.getItem(storageKey) !== expected) return null;
+        localStorage.setItem(storageKey, raw);
+      } catch (_error) {
+        storageWarning();
+        return null;
+      }
+      owned = true;
+      revision = nextRevision;
+      createdAt = previous.session.createdAt;
+      savedRecord = record;
+      hidePanel();
+      return view;
+    }
+
     function claimNew({preserveExisting = false} = {}) {
       owned = true;
       revision = 0;
@@ -705,6 +852,7 @@
       return writeSnapshot({allowTakeover: true, preserveExisting});
     }
 
+    // Recheck the record the learner saw before explicitly transferring it to this tab.
     function claimStored(record) {
       const current = readStored();
       if (!current || current.session.revision !== record.session.revision
@@ -756,6 +904,7 @@
       }
     }
 
+    // Retry the stored submission instead of starting a fresh attempt.
     async function finishSavedSubmission() {
       const button = recoveryPanel?.querySelector(".quiz-recovery-resume");
       if (button?.disabled) return;
@@ -775,39 +924,66 @@
     }
 
     function startOver() {
+      if (!removeStored()) {
+        notify("This browser could not clear the saved session. Nothing was discarded. Retry Start Over or resume your saved work.");
+        return;
+      }
       owned = false;
       savedRecord = null;
-      removeStored();
       hidePanel();
       options.startOver?.();
+      notify("Browser recovery discarded. Saved server history remains. Choose Study Mode or Exam Mode.");
     }
 
+    // Block ordinary mode starts without changing the saved checkpoint or its owner.
+    function showModeStartConflict() {
+      const record = readStored({discardInvalid: false, includeOlder: true});
+      if (!record) return false;
+      if (!recoveryPanel || recoveryPanel.hidden) {
+        recoveryPanel?.remove();
+        renderPanel(record);
+        options.recoveryChanged?.();
+      }
+      notify(isOlderQuizRecord(record)
+        ? "Nothing was discarded. This saved work uses an older quiz revision. Choose Start Over and confirm to use the current quiz."
+        : "Nothing was discarded. Resume your saved quiz or finish saving your submission. To start a new session for this quiz, choose Start Over and confirm.");
+      return true;
+    }
+
+    // Keep the saved session choice separate from the normal Study and Exam controls.
     function renderPanel(record) {
       const modeSelect = document.getElementById("modeSelect");
       if (!modeSelect) return;
+      const older = isOlderQuizRecord(record);
       const panel = document.createElement("section");
       panel.className = "quiz-recovery-panel";
       panel.setAttribute("aria-labelledby", "quizRecoveryTitle");
 
       const title = document.createElement("h3");
       title.id = "quizRecoveryTitle";
-      title.textContent = record.session.phase === "submitting"
+      title.textContent = older ? "Saved work is from an older quiz revision" : record.session.phase === "submitting"
         ? "A submitted attempt may still need confirmation"
         : "Continue your saved quiz?";
       panel.appendChild(title);
 
       const summary = document.createElement("p");
       const savedTime = new Date(record.session.updatedAt).toLocaleString();
-      summary.textContent = record.session.phase === "submitting"
+      summary.textContent = older ? record.session.mode + " Mode · saved " + savedTime
+        : record.session.phase === "submitting"
         ? `${record.session.mode} Mode · submitted ${savedTime}`
         : `${record.session.mode} Mode · Question ${record.view.questionIndex + 1} of ${context.descriptors.length} · saved ${savedTime}`;
       panel.appendChild(summary);
       const explanation = document.createElement("p");
-      explanation.textContent = record.session.mode === "Study"
-        ? "Resume restores answers and retries pending saves. For Study, it takes ownership from other tabs and keeps newer server saves. Study Mode starts a new review."
-        : "Resume restores this browser’s Exam answers. Study Mode or Exam Mode starts a separate session.";
+      explanation.textContent = older
+        ? "This checkpoint cannot be resumed or submitted on the current quiz. Its browser work has not been discarded, and saved server history remains."
+        : record.session.phase === "submitting"
+        ? "Finish Saving Submitted Attempt retries the same attempt."
+        : record.session.mode === "Study"
+          ? "Resume restores answers and retries pending saves. For Study, it takes ownership from other tabs and keeps newer server saves."
+          : "Resume restores this browser’s Exam answers.";
+      explanation.textContent += " To start a new session for this quiz, choose Start Over and confirm.";
       panel.appendChild(explanation);
-      if (record.unacknowledgedStudyEvents.length) {
+      if (!older && record.unacknowledgedStudyEvents.length) {
         const pending = document.createElement("p");
         pending.className = "study-learning-save-status";
         pending.textContent = `${record.unacknowledgedStudyEvents.length} response save${record.unacknowledgedStudyEvents.length === 1 ? "" : "s"} still need confirmation. Use Resume and retry saves before starting other work.`;
@@ -822,7 +998,7 @@
       resume.textContent = record.session.phase === "submitting" ? "Finish Saving Submitted Attempt"
         : record.unacknowledgedStudyEvents.length ? "Resume and retry saves" : "Resume";
       resume.addEventListener("click", record.session.phase === "submitting" ? finishSavedSubmission : resumeSaved);
-      actions.appendChild(resume);
+      if (!older) actions.appendChild(resume);
       const reset = document.createElement("button");
       reset.type = "button";
       reset.className = "quiz-recovery-start-over";
@@ -844,8 +1020,8 @@
 
     function initialize() {
       pruneStoredRecords();
-      savedRecord = readStored();
-      if (savedRecord && options.isCompleted?.(savedRecord)) {
+      savedRecord = readStored({includeOlder: true});
+      if (savedRecord && !isOlderQuizRecord(savedRecord) && options.isCompleted?.(savedRecord)) {
         removeStored();
         savedRecord = null;
       }
@@ -854,7 +1030,7 @@
         if (event.key !== storageKey) return;
         if (!owned) {
           recoveryPanel?.remove();
-          savedRecord = readStored({discardInvalid: false});
+          savedRecord = readStored({discardInvalid: false, includeOlder: true});
           if (savedRecord) renderPanel(savedRecord);
           options.recoveryChanged?.();
           return;
@@ -889,6 +1065,12 @@
     return {
       initialize,
       claimNew,
+      editedStudyCheckpoint,
+      pendingEditedStudyCheckpoint,
+      migratePendingEditedCheckpoint,
+      refreshRecoveryPanel,
+      replaceEditedStudyCheckpoint,
+      showModeStartConflict,
       checkpoint: writeSnapshot,
       complete,
       discard: startOver,
@@ -898,9 +1080,10 @@
       get savedSessionSummary() {
         // Re-read without clearing invalid/stale data. Identity, not mode or
         // title alone, decides whether two continuation actions are equivalent.
-        const record = readStored({discardInvalid: false});
+        const record = readStored({discardInvalid: false, includeOlder: true});
         return record ? {mode: record.session.mode, learningSessionId: record.learningSessionId,
-          phase: record.session.phase, pendingStudySaves: record.unacknowledgedStudyEvents.length} : null;
+          phase: record.session.phase, pendingStudySaves: record.unacknowledgedStudyEvents.length,
+          ...(isOlderQuizRecord(record) ? {stale: true} : {})} : null;
       },
       get ownsState() { return owned; },
     };

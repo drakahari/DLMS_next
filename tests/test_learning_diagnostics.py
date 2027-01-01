@@ -5,7 +5,8 @@ os.environ['QUIZAPP_DATA_DIR'] = _TEMP.name
 from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
-from tests.current_schema import seed_current_quiz
+from tests.current_schema import link_generated_question, seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class LearningDiagnosticsTests(unittest.TestCase):
@@ -29,7 +30,8 @@ class LearningDiagnosticsTests(unittest.TestCase):
         conn=dlms.get_db(); cur=conn.cursor()
         dlms._record_learning_event(cur,event_type='exam_answer',quiz_id=quiz_id,question_id=qid,
                                     attempt_id=f'diag-{i}-{uuid.uuid4()}',mode='Exam',was_correct=correct,
-                                    response={'selected':selected,'question_type':'choice'})
+                                    response={'selected':selected,'question_type':'choice',
+                                              'question_revision':question_revision(cur, qid)})
         conn.commit(); conn.close()
 
     def test_confusion_pair_detects_repeated_wrong_to_correct(self):
@@ -57,6 +59,9 @@ class LearningDiagnosticsTests(unittest.TestCase):
             'choices':[{'label':'A','text':'Correct answer','is_correct':True},{'label':'B','text':'Common distractor','is_correct':False},{'label':'C','text':'Unused distractor','is_correct':False}],
         }])
         conn=dlms.get_db(); cqid=conn.execute('SELECT id FROM questions WHERE quiz_id=?',(clone,)).fetchone()[0]; conn.close()
+        with dlms.get_db() as link_db:
+            link_generated_question(link_db.cursor(), qid, cqid)
+        link_db.close()
         self._event(quiz_id,qid,1,True,['A']); self._event(clone,cqid,2,False,['B'])
         conn=dlms.get_db(); cur=conn.cursor(); payload=dlms._question_diagnostics_payload(cur); conn.close()
         matches=[q for q in payload['questions'] if q['question_text']==question]

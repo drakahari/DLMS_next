@@ -19,6 +19,7 @@ from dlms.services.quiz_composition import (
 )
 from tests.csrf_test_utils import csrf_headers
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class MixedQuizBuilderTests(unittest.TestCase):
@@ -160,6 +161,7 @@ class MixedQuizBuilderTests(unittest.TestCase):
         cur = conn.cursor()
         dlms._record_learning_event(
             cur,
+            response={"question_revision": question_revision(cur, question_ids[0])},
             event_type="exam_answer",
             quiz_id=quiz_id,
             question_id=question_ids[0],

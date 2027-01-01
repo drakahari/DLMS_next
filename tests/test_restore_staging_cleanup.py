@@ -1,5 +1,6 @@
 """DLMS-090 restore-stage cancellation and stale-cleanup regressions."""
 
+import errno
 import json
 import os
 import re
@@ -289,6 +290,115 @@ class RestoreStagingCleanupTests(unittest.TestCase):
         self.assertEqual("temporary", transient_upload.read_text(encoding="utf-8"))
         self.assertEqual(b"local secret", secret.read_bytes())
         self.assertIsNotNone(dlms._read_data_root_marker(str(self.live)))
+        backups = sorted(Path(dlms.BACKUP_FOLDER).glob("*.zip"))
+        replay = self._confirm(token)
+        self.assertEqual(410, replay.status_code)
+        self.assertIn(b"This request did not start another restore", replay.data)
+        self.assertEqual(backups, sorted(Path(dlms.BACKUP_FOLDER).glob("*.zip")))
+
+    def _confirm(self, token):
+        return self.client.post(f"/settings/backup/restore/confirm/{token}",
+                                headers=csrf_headers(self.client, "/settings/backup"))
+
+    def test_expired_and_canceled_confirmation_are_not_unknown_failures(self):
+        expired, expired_stage = self._stage()
+        old = time.time() - dlms.RESTORE_STAGING_STALE_SECONDS - 1
+        os.utime(expired_stage, (old, old))
+        self.assertEqual(1, dlms._cleanup_stale_restore_staging()["removed"])
+        canceled, _stage = self._stage()
+        self.client.post(f"/settings/backup/restore/cancel/{canceled}",
+                         headers=csrf_headers(self.client, "/settings/backup"))
+        for token in (expired, canceled):
+            response = self._confirm(token)
+            self.assertEqual(410, response.status_code)
+            self.assertIn(b"Prepare a new restore", response.data)
+        self.assertFalse(list(Path(dlms.BACKUP_FOLDER).glob("*.zip")))
+        self.assertEqual('{"state":"original"}', self.live_sentinel.read_text(encoding="utf-8"))
+
+    def test_stage_setup_disk_full_is_actionable_without_writing_live_data(self):
+        archive = self._archive()
+        for owner, name in ((dlms._backup_service, "create_backup_restore_stage"),
+                            (dlms, "_stage_dlms_backup")):
+            with self.subTest(step=name), archive.open("rb") as upload, mock.patch.object(
+                owner, name, side_effect=OSError(errno.ENOSPC, "private diagnostic")
+            ):
+                response = self.client.post("/settings/backup/restore/stage",
+                    data={"backup_file": (upload, "backup.zip")},
+                    headers=csrf_headers(self.client, "/settings/backup"))
+                self.assertEqual(409, response.status_code)
+                self.assertIn(b"not enough disk space", response.data)
+                self.assertIn(b"No DLMS data was changed", response.data)
+                self.assertNotIn(b"private diagnostic", response.data)
+        self.assertEqual([], list(Path(dlms.BACKUP_RESTORE_STAGING_FOLDER).iterdir()))
+        self.assertEqual('{"state":"original"}', self.live_sentinel.read_text(encoding="utf-8"))
+
+    def test_disk_full_after_apply_rolls_back_once_and_keeps_safety(self):
+        token, stage = self._stage()
+        apply = dlms._apply_restored_data
+        calls = []
+
+        def apply_then_fail_once(data):
+            apply(data)
+            calls.append(data)
+            if len(calls) == 1:
+                raise OSError(errno.ENOSPC, "private diagnostic")
+
+        with mock.patch.object(dlms, "_apply_restored_data", side_effect=apply_then_fail_once):
+            response = self._confirm(token)
+        self.assertEqual(409, response.status_code)
+        self.assertIn(b"verified rollback", response.data)
+        self.assertNotIn(b"private diagnostic", response.data)
+        self.assertEqual(2, len(calls))
+        self.assertFalse(stage.exists())
+        self.assertEqual(410, self._confirm(token).status_code)
+        self.assertEqual(1, len(list(Path(dlms.BACKUP_FOLDER).glob("*.zip"))))
+        self.assertEqual('{"state":"original"}', self.live_sentinel.read_text(encoding="utf-8"))
+        self.assertEqual("Original Live", json.loads(Path(dlms.PORTAL_CONFIG).read_text())["title"])
+
+    def test_repeat_confirm_does_not_touch_held_restore_after_unverified_rollback(self):
+        token, stage = self._stage()
+        apply = dlms._apply_restored_data
+
+        def apply_then_fail(data):
+            apply(data)
+            raise OSError(errno.ENOSPC, "private diagnostic")
+
+        with (
+            mock.patch.object(dlms, "_apply_restored_data", side_effect=apply_then_fail),
+            mock.patch.object(dlms, "_recover_one_restore_operation", side_effect=OSError("failed verification")),
+        ):
+            failed = self._confirm(token)
+        self.assertEqual(409, failed.status_code)
+        self.assertIn(b"Recovery is still required", failed.data)
+        self.assertNotIn(b"verified rollback", failed.data)
+        journal, = Path(dlms._restore_operation_root()).glob("restore_*.json")
+        before = journal.read_bytes()
+        staged = (stage / "restore.zip").read_bytes()
+        backups = sorted(Path(dlms.BACKUP_FOLDER).glob("*.zip"))
+        self.assertEqual(1, len(backups))
+        with mock.patch.object(dlms, "_create_dlms_backup", wraps=dlms._create_dlms_backup) as backup:
+            replay = self._confirm(token)
+        self.assertEqual(409, replay.status_code)
+        self.assertIn(b"still needs recovery or cleanup", replay.data)
+        backup.assert_not_called()
+        self.assertEqual(before, journal.read_bytes())
+        self.assertEqual(staged, (stage / "restore.zip").read_bytes())
+        self.assertEqual(backups, sorted(Path(dlms.BACKUP_FOLDER).glob("*.zip")))
+
+    def test_publication_attention_is_sanitized_and_settings_does_not_reconcile(self):
+        offline_root = Path(dlms._quiz_publication_staging_root())
+        offline_root.mkdir()
+        journal = offline_root / ("publication_" + "c" * 32 + ".json")
+        journal.write_text("private malformed synthetic journal", encoding="utf-8")
+        self.assertEqual(1, dlms.reconcile_quiz_publications()["unsafe"])
+        with mock.patch.object(dlms, "reconcile_quiz_publications", side_effect=AssertionError("GET must not recover")):
+            for endpoint in ("/settings/backup", "/library", "/settings/backup"):
+                page = self.client.get(endpoint)
+                self.assertEqual(200, page.status_code)
+                self.assertIn(b"Quiz publication recovery needs attention", page.data)
+                self.assertNotIn(journal.name.encode(), page.data)
+                self.assertNotIn(b"private malformed", page.data)
+        self.assertEqual("private malformed synthetic journal", journal.read_text(encoding="utf-8"))
 
     def test_post_commit_cleanup_failure_reports_success_and_defers_cleanup(self):
         token, stage_dir = self._stage()

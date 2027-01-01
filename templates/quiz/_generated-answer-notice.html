@@ -1,0 +1,17 @@
+<aside id="generatedAnswerSnapshotNotice" aria-label="Saved generated quiz answers" style="padding:1rem;margin:1rem;border:2px solid currentColor;background:Canvas;color:CanvasText;overflow-wrap:anywhere">
+<strong>Saved generated quiz answers</strong>
+{% if snapshot.changed_sources %}
+<p>At least one correct answer differs from its current source. Study and Exam in this copy still use its saved answers. Results for changed questions do not count as evidence for the current source answer.</p>
+{% endif %}
+{% if snapshot.unverified %}
+<p>DLMS could not compare some saved answers with a current source. This copy still uses its saved answers.</p>
+{% endif %}
+{% if source_links %}
+<p>Open a current source quiz instead:</p>
+<ul>
+{% for filename, title in source_links %}
+<li><a href="/quizzes/{{ filename|urlencode }}" style="color:inherit;text-decoration:underline">{{ title }}</a></li>
+{% endfor %}
+</ul>
+{% endif %}
+</aside>

@@ -13,22 +13,54 @@ import app as dlms
 from tests.csrf_test_utils import csrf_headers
 
 
+class ExamHotspotTests(unittest.TestCase):
+    def test_exam_retains_study_boundary_rules(self):
+        from dlms.services.attempts import _grade_exam_hotspots, LearningPayloadError
+        circle = dict(type='circle', x=.5, y=.5, radius=.5)
+        polygon = dict(type='polygon', points=[[0, 0], [1, 0], [1, 1], [0, 1]])
+        for shape, x, y, correct in (
+            (circle, 0, .5, True), (circle, 1, .5, True), (circle, 1, .501, False),
+            (polygon, 0, .5, True), (polygon, .5, 0, True), (polygon, .5, .5, True),
+            (polygon, 1, .5, False), (polygon, .5, 1, False),
+        ):
+            with self.subTest(shape=shape['type'], x=x, y=y):
+                response = dict(questionType='hotspot', selected=dict(x=x, y=y), wasCorrect=correct)
+                _grade_exam_hotspots({1: response}, {1: dict(target=shape)})
+                response['wasCorrect'] = not correct
+                with self.assertRaises(LearningPayloadError):
+                    _grade_exam_hotspots({1: response}, {1: dict(target=shape)})
+
+    def test_exam_accepts_only_one_normalized_point_or_no_answer(self):
+        from dlms.services.attempts import _hotspot_response, LearningPayloadError
+        self.assertIsNone(_hotspot_response(None, study=False))
+        self.assertEqual(_hotspot_response(dict(x=0, y=1), study=False), dict(x=0, y=1))
+        for value in (True, '0', None, float('nan'), float('inf'), -.001, 1.001, 10**400):
+            with self.subTest(value=value), self.assertRaises(LearningPayloadError):
+                _hotspot_response(dict(x=.5, y=value), study=False)
+        with self.assertRaises(LearningPayloadError):
+            _hotspot_response([dict(x=.5, y=.5), dict(x=1, y=1)], study=False)
+
+
 class AttemptValidationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._data = tempfile.TemporaryDirectory(prefix="dlms-attempt-validation-")
         cls._previous_app_data_dir = dlms.APP_DATA_DIR
         cls._previous_db_path = dlms.DB_PATH
+        cls._previous_registry = dlms.QUIZ_REGISTRY
         root = Path(cls._data.name)
         dlms._initialize_data_root_ownership(str(root))
         dlms.APP_DATA_DIR = str(root)
         dlms.DB_PATH = str(root / "results.db")
+        # This fixture has only DB surrogates. Never inherit a registered quiz from another profile.
+        dlms.QUIZ_REGISTRY = str(root / "quizzes.json")
         dlms.ensure_db_initialized()
 
     @classmethod
     def tearDownClass(cls):
         dlms.APP_DATA_DIR = cls._previous_app_data_dir
         dlms.DB_PATH = cls._previous_db_path
+        dlms.QUIZ_REGISTRY = cls._previous_registry
         cls._data.cleanup()
 
     def setUp(self):

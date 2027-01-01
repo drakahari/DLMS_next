@@ -46,7 +46,7 @@
             <div>
                 <span class="library-eyebrow">QUESTION-BANK COMPOSITION</span>
                 <h2>Build one quiz from your existing banks.</h2>
-                <p>{% if study_mistakes %}Make a saved mix from verified wrong Study answers. Corrections do not erase those mistakes. Your source quizzes will not be changed.{% else %}Filter and preview original questions, then select material from at least two quizzes. Your source quizzes will not be changed.{% endif %}</p>
+                <p>{% if study_mistakes %}Make a saved mix from verified wrong Study answers. Corrections do not erase those mistakes. Your source quizzes will not be changed.{% else %}Filter and preview original questions, then select material from at least two quizzes. Image hotspot questions stay in their original quizzes. Your source quizzes will not be changed.{% endif %}</p>
             </div>
             <a id="mixedBuilderReturn" class="dlms-action-control mixed-builder-return" href="/library"><svg class="dlms-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#back"></use></svg><span>Back to Quiz Library</span></a>
         </section>
@@ -143,6 +143,7 @@
 </div>
 
 <script src="/static/study-mistakes.js" defer></script>
+<script src="/static/quiz-quick-start.js" defer></script>
 <script>
 (() => {
     const cards = [...document.querySelectorAll('.mixed-builder-question')];

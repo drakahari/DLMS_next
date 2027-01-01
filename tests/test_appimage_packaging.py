@@ -103,6 +103,10 @@ def test_smoke_reuses_native_gate_and_propagates_failure(tool, monkeypatch, tmp_
 @pytest.mark.parametrize("target", ["win32", "linux", "darwin"])
 def test_native_spec_icon_branch_preserves_platform_contract(tool, monkeypatch, tmp_path, target):
     import PyInstaller.config
+    import PyInstaller.utils.win32
+    # Only the Windows runner has pefile and the native resource APIs.
+    version_info = Mock()
+    monkeypatch.setattr(PyInstaller.utils.win32, "versioninfo", version_info, raising=False)
     monkeypatch.setitem(PyInstaller.config.CONF, "workpath", str(tmp_path))
     spec = ast.parse((ROOT / "DLMS.spec").read_text())
     branch = next(node for node in spec.body if isinstance(node, ast.If) and
@@ -111,10 +115,15 @@ def test_native_spec_icon_branch_preserves_platform_contract(tool, monkeypatch, 
     namespace = {"sys": SimpleNamespace(platform=target), "project_root": ROOT,
                  "Path": Path, "EXE": exe, "BUNDLE": bundle,
                  "python_archive": object(), "analysis": SimpleNamespace(scripts=[], binaries=[], datas=[]),
+                 "major": 3, "minor": 2, "patch": 0, "rc_build": None,
                  "app_bundle_version": "3.2.0", "app_release_version": "3.2.0",
                  "app_bundle_build_version": "3.2.0"}
     exec(compile(ast.Module(body=[branch], type_ignores=[]), "DLMS.spec", "exec"), namespace)
     if target == "win32":
+        version_info.FixedFileInfo.assert_called_once_with(
+            filevers=(3, 2, 0, 0), prodvers=(3, 2, 0, 0), flags=0)
+        version_info.StringStruct.assert_any_call("ProductVersion", "3.2.0")
+        assert exe.call_args.kwargs["version"] is version_info.VSVersionInfo.return_value
         icon = Path(exe.call_args.kwargs["icon"])
         assert icon.parent == tmp_path
         with Image.open(icon) as image:

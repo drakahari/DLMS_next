@@ -324,6 +324,7 @@ class PrintView(QObject):
     def __init__(self):
         super().__init__()
         self._prints, self._retiring, self.commands, self.results, self.notices = {}, False, [], [], []
+        self._failure_reported = False
         self.document = PdfPage(self)
         self.document.pdfPrintingFinished.connect(lambda path, ok: self.results.append((path, ok)))
 
@@ -406,7 +407,7 @@ def test_pdf_close_or_process_failure_releases_pins_without_publishing(tmp_path,
     else:
         failures = []
         view._downloads, view._callbacks = {}, {}
-        view.document.owner = SimpleNamespace(_closing=False, _fail=failures.append)
+        view.document.owner = SimpleNamespace(_closing=False, view=view, _fail=failures.append)
         View._failure(view, 'Synthetic renderer failure')
         assert failures == ['Synthetic renderer failure']
     # Failure feedback is terminal, but native printing may still be writing.
@@ -642,6 +643,43 @@ def test_print_rpc_failure_pins_until_native_writer_acknowledgement(tmp_path):
     View._event(view, {'event': 'print-finished', 'path': str(partial), 'ok': True})
     assert view.results == [(str(target), False)] and not target.exists() and not view._prints
     partial.parent.rename(tmp_path / 'retired-print')
+
+
+def test_first_renderer_failure_survives_nested_exit_and_stale_view(monkeypatch):
+    # A real fatal modal runs a nested Qt event loop. Simulate the matching
+    # native retirement arriving before that first modal returns.
+    released, failures = [], []
+    owner = SimpleNamespace(_closing=False)
+    view = SimpleNamespace(
+        _failure_reported=False, _retiring=False, _host_started=True,
+        _ready=True, _browser_exit_pid=123, _retired_pid=123,
+        runtime_info={'pid': 123}, _downloads={}, _callbacks={},
+        _read=lambda: None, _read_error=lambda: None,
+        _deadline=SimpleNamespace(stop=lambda: None),
+        _cancel_prints=lambda: None,
+        _release_retired_resources=lambda: released.append(True),
+        page=lambda: SimpleNamespace(owner=owner))
+    view._retirement_confirmed = lambda: View._retirement_confirmed(view)
+    view._failure = lambda message: View._failure(view, message)
+    owner.view = view
+    def modal(message):
+        failures.append(message)
+        View._exited(view, 0, None)
+    owner._fail = modal
+    view._failure('First policy reason')
+    assert failures == ['First policy reason'] and released == [True]
+
+    # An unsolicited exit without a prior fatal is still a failure, even
+    # when its exit code and matching retirement proof are clean.
+    view._failure_reported = False
+    owner._fail = failures.append
+    View._exited(view, 0, None)
+    assert failures[-1].startswith('WebView2 host stopped unexpectedly (0)')
+    assert released == [True, True]
+    view._failure_reported = False
+    owner.view = object()
+    view._failure('Stale view')
+    assert len(failures) == 2
 
 
 def test_browser_exit_without_matching_retirement_is_not_clean(monkeypatch):

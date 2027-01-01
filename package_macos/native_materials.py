@@ -504,7 +504,7 @@ def prepare_wheel_native(destination=None, *, download=False):
         index['macos_attribution'] = {'file': 'MACOS_FFMPEG_ATTRIBUTION.txt',
                                      'sha256': sha256(destination / 'MACOS_FFMPEG_ATTRIBUTION.txt')}
     metadata = {
-        'pillow_sbom': site / 'pillow-12.3.0.dist-info/sboms/pillow-12.3.0.cdx.json',
+        'pillow_sbom': site / 'pillow-13.0.0.dist-info/sboms/pillow-13.0.0.cdx.json',
         'pdfium_version': site / 'pypdfium2_raw/version.json'}
     index['wheel_metadata'] = {}
     for name, path in metadata.items():

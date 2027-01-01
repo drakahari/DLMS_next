@@ -148,6 +148,17 @@
 
         <section class="settings-form-section settings-study-pack-prompt-section">
             <div class="settings-section-heading">
+                <div class="settings-section-icon icon-purple" aria-hidden="true">AI</div>
+                <div><h2>AI Study Package prompt</h2><p>Instructions included in the selected subject-folder evidence document. DLMS does not send it to an AI provider.</p></div>
+            </div>
+            <label class="settings-field-label" for="aiStudyPackagePrompt">Study tutor instructions</label>
+            <textarea class="settings-textarea settings-study-pack-prompt-textarea" id="aiStudyPackagePrompt" name="ai_study_package_prompt_template" maxlength="20000" rows="14">{{ cfg.ai_study_package_prompt_template }}</textarea>
+            <div class="settings-inline-actions"><button type="button" class="settings-secondary-button" id="resetAIStudyPackagePrompt">Reset to Default AI Study Package Prompt</button></div>
+            <p>The package always identifies evidence as data, even if you customize your instructions. <a href="/ai-study-package">Open AI Study Package</a>.</p>
+        </section>
+
+        <section class="settings-form-section settings-study-pack-prompt-section">
+            <div class="settings-section-heading">
                 <div class="settings-section-icon icon-red" aria-hidden="true"><svg class="dlms-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#medical"></use></svg></div>
                 <div>
                     <h2>Medical Study Pack Safety Addendum</h2>
@@ -273,6 +284,12 @@ if (resetLawPromptBtn && lawAIPromptTemplate) {
         lawAIPromptTemplate.focus();
     });
 }
+document.getElementById("resetAIStudyPackagePrompt").addEventListener("click", () => {
+    const n=document.getElementById("aiStudyPackagePrompt");
+    n.value={{ ai_study_package_default_prompt|tojson }};
+    n.dispatchEvent(new Event("input", {bubbles:true}));
+    n.focus();
+});
 </script>
 <script>document.getElementById('resetCertificationPrompt').addEventListener('click',()=>{const n=document.getElementById('certificationPromptTemplate');n.value={{ certification_default_prompt|tojson }};n.dispatchEvent(new Event("input",{bubbles:true}));n.focus();});</script>
 <script>document.getElementById("resetPortfolioPrompt").addEventListener("click",()=>{const n=document.getElementById("portfolioPromptTemplate");n.value={{ portfolio_default_prompt|tojson }};n.dispatchEvent(new Event("input",{bubbles:true}));n.focus();});</script>

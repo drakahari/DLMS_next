@@ -4,9 +4,9 @@ import os
 import sqlite3
 
 
-from . import study_schema, exam_plan_schema, review_mark_schema, certification_schema, choice_schema, study_mistake_schema
+from . import study_schema, exam_plan_schema, review_mark_schema, certification_schema, choice_schema, study_mistake_schema, exam_workspace, history_schema
 
-DLMS_SCHEMA_VERSION = 12
+DLMS_SCHEMA_VERSION = 14
 DLMS_LEGACY_SCHEMA_VERSION = 1
 
 DLMS_SCHEMA_COLUMNS = {
@@ -76,6 +76,7 @@ class UnsupportedDatabaseSchemaVersionError(RuntimeError):
     """Raised when a database belongs to a newer DLMS schema generation."""
 
 
+# Open a foreign-key-aware connection for ordinary requests. Schema creation and migration belong to bootstrap.
 def get_db(db_path, *, sqlite_module=None):
     sqlite_module = sqlite3 if sqlite_module is None else sqlite_module
     conn = sqlite_module.connect(db_path)
@@ -302,12 +303,18 @@ def _migrate_schema_to_v3(conn, *, database_column_info=None):
 
 
 DLMS_SCHEMA_COLUMNS.update(study_mistake_schema.COLUMNS)
+DLMS_SCHEMA_COLUMNS.update(exam_workspace.COLUMNS)
 DLMS_SCHEMA_COLUMNS.update(study_schema.COLUMNS)
 DLMS_SCHEMA_COLUMNS.update(exam_plan_schema.COLUMNS)
 DLMS_SCHEMA_COLUMNS.update(review_mark_schema.COLUMNS)
 DLMS_SCHEMA_COLUMNS.update(certification_schema.COLUMNS)
 DLMS_SCHEMA_INDEXES.update(study_schema.INDEXES)
-DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: study_schema.migrate, 5: exam_plan_schema.migrate, 6: review_mark_schema.migrate, 7: certification_schema.migrate, 8: certification_schema.migrate_periods, 9: certification_schema.migrate_minutes, 10: certification_schema.migrate_deadlines, 11: choice_schema.migrate, 12: study_mistake_schema.migrate}
+for _history_table in history_schema.TABLES:
+    DLMS_SCHEMA_COLUMNS[_history_table] = DLMS_SCHEMA_COLUMNS[_history_table] | {"live_question_id"}
+for _history_table in history_schema.EXAM_TABLES:
+    DLMS_SCHEMA_COLUMNS[_history_table].add("owner_attempt_id")
+DLMS_SCHEMA_INDEXES.update(history_schema.LIVE_INDEXES)
+DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: study_schema.migrate, 5: exam_plan_schema.migrate, 6: review_mark_schema.migrate, 7: certification_schema.migrate, 8: certification_schema.migrate_periods, 9: certification_schema.migrate_minutes, 10: certification_schema.migrate_deadlines, 11: choice_schema.migrate, 12: study_mistake_schema.migrate, 13: exam_workspace.migrate, 14: history_schema.migrate}
 
 
 def _read_database_schema_version(conn, tables, *, database_column_info=None):
@@ -359,10 +366,14 @@ def _validate_current_database_schema(
     missing_indexes = sorted(schema_indexes - indexes)
     if missing_indexes:
         raise RuntimeError("DLMS database is missing required indexes: " + ", ".join(missing_indexes))
+    if 'live_question_id' in schema_columns.get('study_responses', set()):
+        history_schema.validate(conn)
     if 'choice_order' in schema_columns.get('choices', set()):
         choice_schema.validate(conn)
     if 'study_mistake_state' in schema_columns:
         study_mistake_schema.validate(conn)
+    if 'exam_workspace' in schema_columns:
+        exam_workspace.validate(conn)
     if 'review_mark_state' in schema_columns:
         review_mark_schema.validate_state(conn)
     if 'certification_state' in schema_columns:
@@ -370,6 +381,7 @@ def _validate_current_database_schema(
         certification_schema.validate_date_contract(conn)
 
 
+# Reject newer or incomplete schemas before migration; validate a current database without rewriting it.
 def bootstrap_database(
     db_path,
     *,
@@ -382,6 +394,7 @@ def bootstrap_database(
     read_schema_version,
     validate_current_schema,
     sqlite_module=None,
+    verify_before_migration=None,
 ):
     """Create or migrate one already-validated DLMS database path."""
     sqlite_module = sqlite3 if sqlite_module is None else sqlite_module
@@ -390,6 +403,11 @@ def bootstrap_database(
     conn.row_factory = sqlite_module.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
+        # The offline upgrade must compare the exact backed-up old facts
+        # under the live SQLite write transaction, before migration writes.
+        if verify_before_migration is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            verify_before_migration(conn)
         from .schema_programs import validate_schema_programs
         validate_schema_programs(conn)
         tables = database_table_names(conn)
@@ -419,7 +437,9 @@ def bootstrap_database(
             validate_current_schema(conn)
             return {"status": "current", "version": version}
 
-        conn.execute("BEGIN IMMEDIATE")
+        # Hold the write lock while stepping through legacy versions and validating the final schema.
+        if verify_before_migration is None:
+            conn.execute("BEGIN IMMEDIATE")
         if "schema_meta" not in tables:
             conn.execute("""
                 CREATE TABLE schema_meta (

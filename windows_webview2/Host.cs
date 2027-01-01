@@ -642,6 +642,7 @@ sealed partial class DesktopRenderer : Form {
         }
         averyInitialNavigation=true;return true;
     }
+    // Cancel the pending open and close its child without retiring the main browser.
     async Task RetireAvery() {
         var lease=averyOpening;var child=averyChild??(lease==null?null:lease.Child);
         if(lease!=null){lease.Cancelled=true;CompleteAvery(lease,false);}
@@ -668,6 +669,7 @@ sealed partial class DesktopRenderer : Form {
         // Never wait for shared BrowserProcessExited or release parent pins.
     }
 
+    // The root and print child share setup; validate the mode and origin before exposing either renderer.
     public DesktopRenderer(Dictionary<string,object> settings) : this(settings,null) {}
     DesktopRenderer(Dictionary<string,object> settings,DesktopRenderer owner) {
         averyParent=owner;config=settings;origin=TextValue(config,"origin").TrimEnd('/');mode=TextValue(config,"mode");token=TextValue(config,"token");

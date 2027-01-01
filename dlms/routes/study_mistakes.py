@@ -2,7 +2,7 @@
 import sqlite3
 import uuid
 from flask import Blueprint, jsonify, render_template, request
-from dlms.services import study_mistakes as mistakes, learning
+from dlms.services import study_mistakes as mistakes, learning, session_misses, study_sessions as study
 
 
 def create_study_mistake_blueprint(*, get_db, options, publish, registry_lock, app_version, portal_title):
@@ -54,6 +54,8 @@ def create_study_mistake_blueprint(*, get_db, options, publish, registry_lock, a
     @bp.post('/api/quiz-composer/study-mistakes/create')
     def create():
         data = request.get_json()
+        if isinstance(data, dict) and str(data.get('request_id', '')).startswith(session_misses.PREFIX):
+            raise ValueError('This request identity belongs to completed Study review practice.')
         conn = get_db()
         try:
             with registry_lock:
@@ -80,6 +82,43 @@ def create_study_mistake_blueprint(*, get_db, options, publish, registry_lock, a
                                   publication_record=mistakes.publication_callback(data, opts), publication_rollback=rolled_back)
                 mistakes.finalize(conn, data['request_id'])
                 return jsonify(url='/quizzes/' + html, title=data['title'], replayed=False)
+        finally:
+            conn.close()
+
+    @bp.post('/api/study/practice-misses')
+    def session_practice():
+        # Desktop Local publication requires its own managed action envelope.
+        # Never use this browser workflow to bypass that recovery boundary.
+        if not study.inline_question_edit_allowed():
+            return jsonify(error="Practice from a completed review is available in browser or Desktop Server mode only."), 409
+        credentials = request.get_json(silent=True)
+        conn = get_db()
+        try:
+            with registry_lock:
+                opts = options()
+                previous, payload, recorded, included, request_id, corrected = session_misses.prepare(conn, credentials, opts)
+                counts = dict(recorded=recorded, included=included, skipped=recorded-included)
+                if corrected:
+                    counts["corrected"] = corrected
+                if previous:
+                    url = mistakes.destination(previous, opts)
+                    if previous['state'] == 'published' and url:
+                        return jsonify(ok=True, url=url, replayed=True, **counts)
+                    raise mistakes.Conflict("The saved practice is pending or unavailable. Retry this same completed review after recovery; no duplicate quiz was created.")
+                if not payload:
+                    return jsonify(ok=True, url=None, **counts)
+                def rolled_back():
+                    recovery = get_db()
+                    try:
+                        mistakes.release(recovery, request_id)
+                    finally:
+                        recovery.close()
+                _, html = publish('Study missed questions', payload, filename_prefix='smart_review',
+                                  generation_kind='smart_review', snapshot_existing_assets=True,
+                                  publication_record=session_misses.publication_callback(credentials, request_id, options),
+                                  publication_rollback=rolled_back)
+                mistakes.finalize(conn, request_id)
+                return jsonify(ok=True, url='/quizzes/' + html, replayed=False, **counts)
         finally:
             conn.close()
 

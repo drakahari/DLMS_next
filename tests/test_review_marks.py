@@ -48,6 +48,42 @@ class ReviewMarkTests(unittest.TestCase):
         c=self.context()
         return dict(request_id=uuid.uuid4().hex,generation=c['generation'],revision=c['revision'],ids=ids or [m['id'] for m in self.rows()])
 
+    def test_native_obsolete_mark_archive_requires_same_generation_no_receipt(self):
+        import threading
+        from desktop.requests import PendingRequests
+        from desktop.recovery import RecoveryFailure
+        authority={"uuid":"synthetic", "epoch":1}
+        payload=self.mark_data()
+        envelope=dict(kind="review_save",payload=payload,context={"profile_uuid":"synthetic","epoch":1})
+        with mock.patch("desktop.requests.read_manifest",return_value=authority):
+            requests=PendingRequests({"root":Path(dlms.APP_DATA_DIR)}, "synthetic",dlms,threading.RLock())
+            requests.accept(envelope)
+            active=requests._path("review_save",payload["request_id"])
+            saved=active.read_bytes()
+            # A currently valid mark is retryable, not an obsolete no-write case.
+            with self.assertRaises(RecoveryFailure):
+                requests.resolve_stale_review_mark(envelope)
+            entry=next(row for row in dlms.load_registry() if row["id"]==self.quiz_id)
+            _,filename=dlms._quiz_artifact_names(entry)
+            with (Path(dlms.DATA_FOLDER)/filename).open("ab") as file:
+                file.write(b" ")
+            proof=requests.status(envelope)
+            self.assertEqual(proof["state"],"stale")
+            self.assertTrue(proof["retained"] and proof["no_write"])
+            with mock.patch.object(requests,"_source_journals",return_value=True):
+                self.assertEqual(requests.status(envelope)["state"],"unknown")
+                with self.assertRaises(RecoveryFailure):
+                    requests.resolve_stale_review_mark(envelope)
+            with self.assertRaises(RecoveryFailure):
+                requests.resolve_stale_review_mark(envelope | {"payload":payload | {"marked":False}})
+            self.assertTrue(requests.resolve_stale_review_mark(envelope)["archived_unsaved"])
+            self.assertFalse(active.exists())
+            self.assertEqual(requests._rejected_review_path(payload["request_id"]).read_bytes(),saved)
+            self.assertEqual(requests.status(envelope)["state"],"rejected")
+            with self.assertRaises(RecoveryFailure):
+                requests.accept(envelope)
+        self.assertEqual(self.rows(),[])
+
     def test_mark_retry_conflict_no_learning_or_completion(self):
         d=self.mark_data(); first=self.client.post('/api/review-marks/save',json=d,headers=self.headers)
         self.assertEqual(first.json,self.client.post('/api/review-marks/save',json=d,headers=self.headers).json)
@@ -81,6 +117,36 @@ class ReviewMarkTests(unittest.TestCase):
         saved=self.client.post('/api/study/session',json=claim,headers=self.headers)
         self.assertEqual(saved.json['session']['purpose'],'focused')
 
+    def test_marked_practice_library_presentation_completion_and_reset(self):
+        self.mark()
+        data = self.action_data()
+        generated = self.client.post('/api/review-marks/generate', json=data, headers=self.headers)
+        self.assertEqual(generated.status_code, 200, generated.json)
+        with closing(dlms.get_db()) as conn:
+            quiz_id = conn.execute("SELECT id FROM quizzes WHERE generation_kind='marked_practice'").fetchone()[0]
+        library = self.client.get('/library').get_data(as_text=True)
+        self.assertIn('data-generation-kind="marked_practice"', library)
+        self.assertIn('Marked Questions practice', library)
+        self.assertIn('data-generated-practice-group="true"', library)
+        self.assertIn('Source: <strong>Due review</strong>', library)
+        smart = self.client.get('/library?smart=generated-practice').get_data(as_text=True)
+        self.assertIn('data-generation-kind="marked_practice"', smart)
+        fixture = foundation.lifecycle.GeneratedPracticeLifecycleTests
+        saved = fixture.save_study(self, quiz_id, selected=['A'], was_correct=True)
+        self.assertEqual(saved.status_code, 200, saved.json)
+        completion = self.client.post('/api/generated-practice/complete',
+            json=fixture.completion_payload(self, quiz_id), headers=self.headers)
+        self.assertEqual(completion.status_code, 200, completion.json)
+        library = self.client.get('/library').get_data(as_text=True)
+        self.assertIn('Completed Generated Practice', library)
+        self.assertIn('Completed <time', library)
+        reset = self.client.post('/api/reset_quiz_library', headers=self.headers)
+        self.assertEqual(reset.status_code, 200, reset.json)
+        self.assertIn('Source deleted or unavailable', self.rows()[0]['practice_reason'])
+        self.assertEqual(self.client.post('/api/review-marks/generate', json=data, headers=self.headers).status_code, 409)
+        self.publish('Replacement identical wording', kind=None)
+        self.assertIn('Source deleted or unavailable', self.rows()[0]['practice_reason'])
+
     def test_excluded_unsupported_changed_deleted_and_renamed(self):
         self.mark(); registry=dlms.load_registry();registry[0]['title']='Renamed';registry[0]['folder']='Later';dlms.save_registry(registry)
         with closing(dlms.get_db()) as conn, conn:conn.execute("UPDATE quizzes SET title='Renamed' WHERE id=?",(self.quiz_id,))
@@ -107,6 +173,7 @@ class ReviewMarkTests(unittest.TestCase):
         stale={**d,'request_id':uuid.uuid4().hex,'marked':False}
         self.assertEqual(self.client.post('/api/review-marks/save',json=stale,headers=self.headers).status_code,409)
 
+    # Reset and restore must distinguish old browser actions from the active data generation.
     def test_reset_backup_restore_generation_and_migration(self):
         self.save(self.payload(1,correct=False))
         self.mark();d=self.action_data();oldrows=self.rows()
@@ -135,6 +202,7 @@ class ReviewMarkTests(unittest.TestCase):
         self.assertEqual(self.rows(),[])
         self.assertEqual(self.client.post('/api/review-marks/context',json=dict(quiz_id=self.quiz_id,fingerprint=self.fingerprint(self.quiz_id)),headers=self.headers).status_code,409)
 
+    # A lost or failed write is not proof of publication; retry must not create a duplicate.
     def test_write_failure_and_publication_rollback_retry(self):
         d=self.mark_data()
         with closing(dlms.get_db()) as conn, conn:conn.execute("CREATE TRIGGER fail_mark BEFORE INSERT ON review_marks BEGIN SELECT RAISE(ABORT,'simulated write failure'); END")
@@ -353,6 +421,7 @@ d.bootstrap_database(sys.argv[1],schema_version=6,legacy_schema_version=1,legacy
         self.assertEqual(send(transfer),200)  # Lost legacy acknowledgement, not a new mark.
         self.assertEqual(self.rows(),[])
 
+    # Preview exact eligibility and explain rejected entries without changing the marks.
     def test_selection_preview_exact_types_reasons_and_stale_scope(self):
         self.mark()
         match,_=self.publish(title='Matching',questions=[self.matching()],kind=None);self.mark(match)

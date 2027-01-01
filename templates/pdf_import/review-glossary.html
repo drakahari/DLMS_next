@@ -9,6 +9,8 @@
 .pdf-term-review-card { min-width:0; }
 .pdf-term-review-grid { display:grid;grid-template-columns:minmax(180px,.7fr) minmax(0,2fr);gap:12px;align-items:start; }
 .pdf-term-review-grid textarea { min-height:96px; }
+#pdfTermReviewForm [aria-invalid="true"] { border-color:var(--semantic-error-border); }
+#pdfTermReviewForm .pdf-term-field-error { color:var(--semantic-error-text); }
 .pdf-term-page { color:var(--theme-muted-text,#b8c2cc);font-size:11px; }
 .pdf-review-bulk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0 16px;}
 .pdf-review-bulk-bar button{width:auto;}
@@ -22,9 +24,18 @@
 <aside class="dashboard-sidebar" id="dashboardSidebar"><div class="dashboard-brand"><div class="dashboard-brand-mark" aria-hidden="true"><svg class="dlms-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#library"></use></svg></div><div><div class="dashboard-brand-title">DLMS</div><div class="dashboard-brand-subtitle">Training Center</div></div></div><nav class="dashboard-nav"><a class="dashboard-nav-item" href="/"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#home"></use></svg><span>Dashboard</span></a><a class="dashboard-nav-item" href="/library"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#library"></use></svg><span>Quiz Library</span></a><a class="dashboard-nav-item active" href="/upload"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#build"></use></svg><span>Build Quiz</span></a><a class="dashboard-nav-item" href="/study-packs"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#study"></use></svg><span>Study Packs</span></a><a class="dashboard-nav-item" href="/it"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#it"></use></svg><span>IT Study</span></a><a class="dashboard-nav-item" href="/law"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#law"></use></svg><span>Law Study</span></a><a class="dashboard-nav-item" href="/medical"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#medical"></use></svg><span>Medical Study</span></a><a class="dashboard-nav-item" href="/history"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#history"></use></svg><span>History</span></a><a class="dashboard-nav-item" href="/dashboard"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#analytics"></use></svg><span>Analytics</span></a></nav><div class="dashboard-nav-section-label"><span>System</span></div><nav class="dashboard-nav dashboard-nav-system"><a class="dashboard-nav-item" href="/settings"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#settings"></use></svg><span>Settings</span></a><a class="dashboard-nav-item" href="/content-packs"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#content"></use></svg><span>Content Packs</span></a><a class="dashboard-nav-item" href="/admin/image-editor"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#image"></use></svg><span>Image Study Editor</span></a><a class="dashboard-nav-item" href="/help"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#help"></use></svg><span>Help</span></a><a class="dashboard-nav-item" href="/admin/maintenance"><svg class="dlms-icon dashboard-nav-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#maintenance"></use></svg><span>Maintenance</span></a></nav><div class="dashboard-sidebar-version">Terminology Review</div></aside>
 <main class="dashboard-main pdf-import-main">
 {% with messages=get_flashed_messages(with_categories=true) %}{% if messages %}<div class="pdf-import-flash-stack">{% for category,message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}{% endwith %}
-<header class="dashboard-header"><button class="dashboard-menu-button" id="menuButton" type="button" aria-label="Toggle navigation" aria-controls="dashboardSidebar" aria-expanded="false"><svg class="dlms-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#menu"></use></svg></button><div><div class="build-eyebrow">PDF &amp; IMAGE IMPORT · TERMINOLOGY</div><h1>Review &amp; Repair</h1><p>{{ draft.source_name }} · {{ draft.page_count }} page{% if draft.page_count != 1 %}s{% endif %}. {% if draft.recovery_mode or draft.detection.recovery_mode %}Automatic parsing confidence was low, so DLMS preserved recoverable text for manual term/definition reconstruction.{% else %}Review every detected term/definition pair before saving the reusable terminology bank.{% endif %}</p></div></header>
+<header class="dashboard-header"><button class="dashboard-menu-button" id="menuButton" type="button" aria-label="Toggle navigation" aria-controls="dashboardSidebar" aria-expanded="false"><svg class="dlms-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#menu"></use></svg></button><div><div class="build-eyebrow">PDF &amp; IMAGE IMPORT · TERMINOLOGY</div><h1>Review &amp; Repair</h1><p>{{ draft.source_name }} · {{ draft.page_count }} page{% if draft.page_count != 1 %}s{% endif %}. {% if draft.recovery_mode or (draft.detection|default({})).recovery_mode %}Automatic parsing confidence was low, so DLMS preserved recoverable text for manual term/definition reconstruction.{% else %}Review every detected term/definition pair before saving the reusable terminology bank.{% endif %}</p></div></header>
+{% include "pdf_import/_review-interpretation.html" %}
 <section class="pdf-import-summary-grid"><article class="dashboard-stat-card"><span>Detected</span><strong>{{ draft.summary.detected }}</strong><small>terms</small></article><article class="dashboard-stat-card"><span>Complete</span><strong>{{ draft.summary.complete }}</strong><small>ready</small></article><article class="dashboard-stat-card"><span>Review</span><strong>{{ draft.summary.review }}</strong><small>needs attention</small></article><article class="dashboard-stat-card"><span>Incomplete</span><strong>{{ draft.summary.incomplete }}</strong><small>repair or exclude</small></article></section>
-<div class="pdf-import-filter-row" role="group" aria-label="Filter terms"><button type="button" data-filter="all" class="active" aria-pressed="true">All</button><button type="button" data-filter="complete" aria-pressed="false">Complete</button><button type="button" data-filter="review" aria-pressed="false">Needs Review</button><button type="button" data-filter="incomplete" aria-pressed="false">Incomplete</button></div>
+{% set review_filter = draft.review_filter|default("all") %}
+{% if draft.save_rejected %}
+<div class="pdf-import-flash-stack"><div class="flash error" role="alert">{{ draft.form_error or "Nothing was saved. Your edits are still here. Fix the marked fields and try again." }}</div></div>
+{% endif %}
+<div class="pdf-import-filter-row" role="group" aria-label="Filter terms">
+{% for key, label in (("all", "All"), ("complete", "Complete"), ("review", "Needs Review"), ("incomplete", "Incomplete")) %}
+<button type="button" data-filter="{{ key }}"{% if review_filter == key %} class="active"{% endif %} aria-pressed="{{ 'true' if review_filter == key else 'false' }}">{{ label }}</button>
+{% endfor %}
+</div>
 <details class="pdf-review-bulk-help">
 <summary>How filters and bulk actions work</summary>
 <div class="pdf-review-bulk-help-body">
@@ -33,14 +44,26 @@
 </div>
 </details>
 <div class="dashboard-panel pdf-review-bulk-bar" aria-label="Bulk terminology actions"><div class="pdf-review-bulk-actions"><button type="button" class="build-secondary-link" id="pdfTermSelectAllVisible">Select All Visible</button><button type="button" class="build-secondary-link" id="pdfTermClearSelection">Clear Selection</button><button type="button" class="build-secondary-link" id="pdfTermExcludeSelected">Exclude Selected</button><button type="button" class="build-secondary-link" id="pdfTermKeepSelected">Keep Selected</button></div><span class="pdf-review-bulk-status" id="pdfTermSelectionCount" aria-live="polite">0 selected</span></div>
-<form method="POST" action="/pdf-import/save/{{ draft.id }}" id="pdfTermReviewForm"><input type="hidden" name="term_review_payload" id="pdfTermReviewPayload">
-<section class="dashboard-panel pdf-import-finalize"><div class="build-two-column-fields"><label class="build-field"><span>Terminology bank title</span><input name="quiz_title" value="{{ draft.quiz_title }}" required></label><label class="build-field"><span>Default exam timer</span><input type="number" name="exam_minutes" min="1" max="1440" value="{{ draft.exam_minutes }}"></label></div><div class="pdf-import-source-note">Source: user-provided PDF · redistribution status: not cleared for redistribution</div></section>
+<form method="POST" action="{{ url_for('pdf_import.pdf_import_save', draft_id=draft.id, review_as=draft.review_as|default(none)) }}" id="pdfTermReviewForm">
+<input type="hidden" name="term_review_payload" id="pdfTermReviewPayload"><input type="hidden" name="term_review_filter" id="pdfTermReviewFilter" value="{{ review_filter }}">
+<section class="dashboard-panel pdf-import-finalize"><div class="build-two-column-fields">
+<label class="build-field"><span>Terminology bank title</span><input name="quiz_title" value="{{ draft.quiz_title }}" required{% if draft.title_error %} aria-invalid="true" aria-describedby="pdfTermTitleError"{% endif %}>{% if draft.title_error %}<small class="pdf-term-field-error" id="pdfTermTitleError">{{ draft.title_error }}</small>{% endif %}</label>
+<label class="build-field"><span>Default exam timer</span><input type="number" name="exam_minutes" min="1" max="1440" value="{{ draft.exam_minutes }}"></label>
+</div><div class="pdf-import-source-note">Source: user-provided PDF · redistribution status: not cleared for redistribution</div></section>
 <div class="pdf-term-review-list">
 {% for t in draft.terms %}
-<article class="dashboard-panel pdf-term-review-card status-{{ t.status }}" data-status="{{ t.status }}" data-term-index="{{ loop.index0 }}" data-term-number="{{ t.number }}">
-<div class="pdf-import-question-head"><div><label class="pdf-review-select-toggle"><input type="checkbox" data-term-role="select"><span>Select</span></label><span class="pdf-status {{ t.status }}">{{ t.status|upper }}</span><strong>Term {{ t.number }}</strong><small class="pdf-term-page">PDF page{% if t.pages|length != 1 %}s{% endif %} {{ t.pages|join(", ") }}</small></div><label class="pdf-delete-toggle"><input type="checkbox" data-term-role="exclude"><span>Exclude term</span></label></div>
+<article class="dashboard-panel pdf-term-review-card status-{{ t.status }}" data-status="{{ t.status }}" data-term-index="{{ loop.index0 }}" data-term-number="{{ t.number }}"{% if t.field_errors %} data-term-error{% endif %}>
+<div class="pdf-import-question-head"><div><label class="pdf-review-select-toggle"><input type="checkbox" data-term-role="select"{% if t.selected %} checked{% endif %}><span>Select</span></label><span class="pdf-status {{ t.status }}">{{ t.status|upper }}</span><strong>Term {{ t.number }}</strong><small class="pdf-term-page">PDF page{% if t.pages|length != 1 %}s{% endif %} {{ t.pages|join(", ") }}</small></div><label class="pdf-delete-toggle"><input type="checkbox" data-term-role="exclude"{% if t.excluded %} checked{% endif %}><span>Exclude term</span></label></div>
 {% if t.issues %}<div class="pdf-import-issues">{% for issue in t.issues %}<div><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#warning"></use></svg> {{ issue }}</div>{% endfor %}</div>{% endif %}
-<div class="pdf-term-review-grid"><label class="build-field"><span>Term</span><input data-term-role="term" value="{{ t.term }}"></label><label class="build-field"><span>Definition</span><textarea data-term-role="definition" rows="4">{{ t.definition }}</textarea></label></div>
+{% set errors = t.field_errors|default({}) %}
+<div class="pdf-term-review-grid">
+<label class="build-field"><span>Term</span><input data-term-role="term" value="{{ t.term }}"{% if errors.term %} aria-invalid="true" aria-describedby="pdfTermError-{{ loop.index0 }}-term"{% endif %}>{% if errors.term %}<small class="pdf-term-field-error" id="pdfTermError-{{ loop.index0 }}-term">{{ errors.term }}</small>{% endif %}</label>
+<label class="build-field"><span>Definition</span><textarea data-term-role="definition" rows="4"{% if errors.definition %} aria-invalid="true" aria-describedby="pdfTermError-{{ loop.index0 }}-definition"{% endif %}>
+{{ t.definition }}</textarea>{% if errors.definition %}<small class="pdf-term-field-error" id="pdfTermError-{{ loop.index0 }}-definition">{{ errors.definition }}</small>{% endif %}</label>
+{% if t.boundary_confirmation_required %}
+<label class="build-field"><span><input type="checkbox" data-term-role="boundary-confirmed"{% if t.boundary_confirmed %} checked{% endif %}{% if errors.boundary %} aria-invalid="true" aria-describedby="pdfTermError-{{ loop.index0 }}-boundary"{% endif %}> I checked the term and definition split</span>{% if errors.boundary %}<small class="pdf-term-field-error" id="pdfTermError-{{ loop.index0 }}-boundary">{{ errors.boundary }}</small>{% endif %}</label>
+{% endif %}
+</div>
 </article>
 {% endfor %}
 </div>
@@ -52,12 +75,40 @@ const pdfTermCards=[...document.querySelectorAll(".pdf-term-review-card")];
 const pdfTermSelectionCount=document.getElementById("pdfTermSelectionCount");
 function pdfTermUpdateSelectionCount(){const selected=pdfTermCards.filter(card=>card.querySelector('[data-term-role="select"]')?.checked).length;if(pdfTermSelectionCount)pdfTermSelectionCount.textContent=`${selected} selected`;}
 function pdfTermSelectedCards(){return pdfTermCards.filter(card=>card.querySelector('[data-term-role="select"]')?.checked);}
-document.querySelectorAll(".pdf-import-filter-row button").forEach(btn=>btn.addEventListener("click",()=>{document.querySelectorAll(".pdf-import-filter-row button").forEach(b=>{const selected=b===btn;b.classList.toggle("active",selected);b.setAttribute("aria-pressed",String(selected))});const f=btn.dataset.filter;pdfTermCards.forEach(card=>card.hidden=f!=="all"&&card.dataset.status!==f)}));
+const pdfTermFilters=[...document.querySelectorAll(".pdf-import-filter-row button")];
+const pdfTermFilter=document.getElementById("pdfTermReviewFilter");
+function pdfTermShowFilter(filter) {
+    pdfTermFilter.value=filter;
+    pdfTermFilters.forEach(button=>{
+        const active=button.dataset.filter===filter;
+        button.classList.toggle("active",active);
+        button.setAttribute("aria-pressed",String(active));
+    });
+    // A retry keeps the previous filter, but never hides a flagged field.
+    pdfTermCards.forEach(card=>{
+        card.hidden=filter!=="all"&&card.dataset.status!==filter&&!card.hasAttribute("data-term-error");
+    });
+}
+pdfTermFilters.forEach(button=>button.addEventListener("click",()=>pdfTermShowFilter(button.dataset.filter)));
+pdfTermShowFilter(pdfTermFilter.value);
 pdfTermCards.forEach(card=>card.querySelector('[data-term-role="select"]')?.addEventListener("change",pdfTermUpdateSelectionCount));
 document.getElementById("pdfTermSelectAllVisible")?.addEventListener("click",()=>{pdfTermCards.filter(card=>!card.hidden).forEach(card=>{const box=card.querySelector('[data-term-role="select"]');if(box)box.checked=true;});pdfTermUpdateSelectionCount();});
 document.getElementById("pdfTermClearSelection")?.addEventListener("click",()=>{pdfTermCards.forEach(card=>{const box=card.querySelector('[data-term-role="select"]');if(box)box.checked=false;});pdfTermUpdateSelectionCount();});
 document.getElementById("pdfTermExcludeSelected")?.addEventListener("click",()=>{const cards=pdfTermSelectedCards();if(!cards.length)return;if(!confirm(`Exclude ${cards.length} selected term(s) from generated practice?`))return;cards.forEach(card=>{const box=card.querySelector('[data-term-role="exclude"]');if(box)box.checked=true;});});
 document.getElementById("pdfTermKeepSelected")?.addEventListener("click",()=>{pdfTermSelectedCards().forEach(card=>{const box=card.querySelector('[data-term-role="exclude"]');if(box)box.checked=false;});});
 pdfTermUpdateSelectionCount();
-document.getElementById("pdfTermReviewForm")?.addEventListener("submit",()=>{const payload=[];pdfTermCards.forEach(card=>payload.push({index:Number(card.dataset.termIndex||0),number:Number(card.dataset.termNumber||0),exclude:!!card.querySelector('[data-term-role="exclude"]')?.checked,term:card.querySelector('[data-term-role="term"]')?.value||"",definition:card.querySelector('[data-term-role="definition"]')?.value||""}));document.getElementById("pdfTermReviewPayload").value=JSON.stringify(payload)});
+const pdfTermForm=document.getElementById("pdfTermReviewForm");
+pdfTermForm?.querySelector('[aria-invalid="true"]')?.focus();
+pdfTermForm?.addEventListener("submit",()=>{
+    // Include every card, even cards hidden by the active filter.
+    const payload=pdfTermCards.map(card=>({
+        index:Number(card.dataset.termIndex),
+        exclude:!!card.querySelector('[data-term-role="exclude"]')?.checked,
+        selected:!!card.querySelector('[data-term-role="select"]')?.checked,
+        boundary_confirmed:!!card.querySelector('[data-term-role="boundary-confirmed"]')?.checked,
+        term:card.querySelector('[data-term-role="term"]')?.value||"",
+        definition:card.querySelector('[data-term-role="definition"]')?.value||"",
+    }));
+    document.getElementById("pdfTermReviewPayload").value=JSON.stringify(payload);
+});
 </script><script src="/static/nav-normalize.js"></script></body></html>

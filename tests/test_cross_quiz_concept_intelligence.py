@@ -13,7 +13,8 @@ ensure_test_data_isolation()
 import app as dlms
 from dlms.services.learning import _concept_performance_trend
 from tests.csrf_test_utils import csrf_headers
-from tests.current_schema import seed_current_quiz
+from tests.current_schema import link_generated_question, seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class CrossQuizConceptIntelligenceTests(unittest.TestCase):
@@ -75,6 +76,7 @@ class CrossQuizConceptIntelligenceTests(unittest.TestCase):
     ):
         dlms._record_learning_event(
             cursor,
+            response={"question_revision": question_revision(cursor, question_id)} if event_type == "exam_answer" else None,
             event_type=event_type,
             quiz_id=quiz_id,
             question_id=question_id,
@@ -260,6 +262,7 @@ class CrossQuizConceptIntelligenceTests(unittest.TestCase):
         )
         conn = dlms.get_db()
         cur = conn.cursor()
+        link_generated_question(cur, source_question, clone_question)
         self._record(
             cur,
             quiz_id=clone_quiz,

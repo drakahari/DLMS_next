@@ -28,6 +28,7 @@
 })();
 /* Optional requirements editor: load only after explicit review. */
 (() => {
+    // Let the user review a preset before applying it to the editable requirements.
     const apply=document.querySelector('#applyCertPreset');
     if (!apply) return;
     const form=apply.closest('form'), categories=document.querySelector('#certCategories');

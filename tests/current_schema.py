@@ -80,6 +80,19 @@ def _insert_question_concepts(cursor, question_id, names):
         )
 
 
+def link_generated_question(cursor, source_id, copy_id):
+    """Give synthetic Exam copies the same source link as published practice."""
+    from dlms.services.question_identity import lineage_for_insert
+    values = lineage_for_insert(
+        cursor, {"_lineage": {"source_question_id": source_id}}, generation_kind="smart_review"
+    )
+    cursor.execute("""
+        UPDATE questions SET question_uid=:question_uid, source_question_uid=:source_question_uid,
+            canonical_question_uid=:canonical_question_uid, is_generated_copy=:is_generated_copy
+        WHERE id=:copy_id
+    """, dict(values, copy_id=copy_id))
+
+
 def seed_current_quiz(
     connection_factory,
     title,

@@ -49,8 +49,15 @@ def migrate(conn):
 
 def preserve_legacy(conn, event_id=None):
     where = " AND id = ?" if event_id is not None else ""
-    conn.execute("""INSERT OR IGNORE INTO study_legacy_responses
-        SELECT id, quiz_id, question_id, attempt_id, session_id, mode, was_correct, response_json, occurred_at
+    columns = "id, quiz_id, question_id, attempt_id, session_id, mode, was_correct, response_json, occurred_at"
+    selected = columns
+    # Migration 4 runs before the v14 table exists. Current writes include
+    # the live link, but historical copies retain their original ID verbatim.
+    if "live_question_id" in {r[1] for r in conn.execute("PRAGMA table_info(study_legacy_responses)")}:
+        columns += ", live_question_id"
+        selected += ", (SELECT q.id FROM questions q WHERE q.id=e.question_id AND q.quiz_id=e.quiz_id)"
+    conn.execute(f"""INSERT OR IGNORE INTO study_legacy_responses ({columns})
+        SELECT {selected}
         FROM learning_events e WHERE event_type = 'study_answer'
         AND NOT EXISTS (SELECT 1 FROM study_responses r WHERE r.event_id = e.attempt_id)""" + where,
                  (event_id,) if event_id is not None else ())

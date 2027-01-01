@@ -11,6 +11,21 @@
   const count = document.getElementById('markSelectionCount');
   const eligibility = document.getElementById('markEligibility');
   const retryPreview = document.getElementById('retryMarkPreview');
+  const pageLinks = root.querySelector('nav[aria-label="Marked question pages"]');
+
+  // Totals normally fit the reserved space. Exclusions, wrapped lines or a
+  // failed check can add more rows. If that happens above the viewport,
+  // keep a visible page link in place without moving focus or hiding details.
+  function updatePreview(renderPreview) {
+    const before = pageLinks?.getBoundingClientRect();
+    const keepPosition = before && before.bottom > 0 && before.top < window.innerHeight
+      && eligibility.getBoundingClientRect().bottom <= 0;
+    renderPreview();
+    if (keepPosition) {
+      const shift = pageLinks.getBoundingClientRect().top - before.top;
+      if (shift) window.scrollBy({top: shift, behavior: 'instant'});
+    }
+  }
   let preview = null, previewIds = '', previewSequence = 0;
   function requestId() {
     if (typeof window.crypto?.randomUUID === 'function') return window.crypto.randomUUID();
@@ -22,6 +37,7 @@
     }
     throw new Error('This browser cannot create a safe request ID. Use a browser with cryptographic random-number support.');
   }
+  // Discard stale previews when the user changes the selected marks before a response arrives.
   async function checkSelection() {
     const sequence=++previewSequence, ids=[...selected];
     preview=null; retryPreview.hidden=true;
@@ -34,22 +50,26 @@
       const result=await response.json();
       if (sequence!==previewSequence) return;
       if (!response.ok) throw new Error(result.error || 'Could not check the selected questions.');
-      preview=result; previewIds=JSON.stringify(ids); eligibility.replaceChildren();
-      for (const [action,label,button] of [['practice','Practice','practiceMarks'],['anki','Anki','exportMarks']]) {
-        const row=result[action], line=document.createElement('p');
-        line.textContent=`${label}: ${row.included} included · ${row.excluded} excluded.`; eligibility.append(line);
-        if (row.reasons.length) {
-          const detail=document.createElement('details'), summary=document.createElement('summary'), list=document.createElement('ul');
-          summary.textContent=`Why ${label.toLowerCase()} excludes ${row.excluded}`;
-          for (const item of row.reasons) {const li=document.createElement('li');li.textContent=`${item.count}: ${item.reason}`;list.append(li);}
-          detail.append(summary,list);eligibility.append(detail);
+      updatePreview(() => {
+        preview=result; previewIds=JSON.stringify(ids); eligibility.replaceChildren();
+        for (const [action,label,button] of [['practice','Practice','practiceMarks'],['anki','Anki','exportMarks']]) {
+          const row=result[action], line=document.createElement('p');
+          line.textContent=`${label}: ${row.included} included · ${row.excluded} excluded.`; eligibility.append(line);
+          if (row.reasons.length) {
+            const detail=document.createElement('details'), summary=document.createElement('summary'), list=document.createElement('ul');
+            summary.textContent=`Why ${label.toLowerCase()} excludes ${row.excluded}`;
+            for (const item of row.reasons) {const li=document.createElement('li');li.textContent=`${item.count}: ${item.reason}`;list.append(li);}
+            detail.append(summary,list);eligibility.append(detail);
+          }
+          document.getElementById(button).disabled=row.excluded>0 || row.included===0;
         }
-        document.getElementById(button).disabled=row.excluded>0 || row.included===0;
-      }
-      if (result.practice.excluded || result.anki.excluded) {const note=document.createElement('p');note.textContent='Deselect excluded questions before that action. Nothing will be skipped automatically.';eligibility.append(note);}
+        if (result.practice.excluded || result.anki.excluded) {const note=document.createElement('p');note.textContent='Deselect excluded questions before that action. Nothing will be skipped automatically.';eligibility.append(note);}
+      });
     } catch (error) {
       if (sequence!==previewSequence) return;
-      eligibility.textContent=error.message+' Your selection and marks are retained.';retryPreview.hidden=false;
+      updatePreview(() => {
+        eligibility.textContent=error.message+' Your selection and marks are retained.';retryPreview.hidden=false;
+      });
     }
   }
   retryPreview.onclick=checkSelection;
@@ -97,6 +117,7 @@
     if(desktopContext) localStorage.removeItem(pendingKey);
     sessionStorage.removeItem(pendingKey); pending=null;
   }
+  // Desktop can reconcile this tab’s pending request with the local recovery records.
   async function checkDesktopRecovery() {
     try {
       const contextResponse=await fetch('/_desktop/request/context',{headers:{'X-DLMS-Recovery-Client':'1'},cache:'no-store'});

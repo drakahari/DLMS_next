@@ -146,9 +146,15 @@ checkpoint as finished. The results panel shows the score and percentage and
 offers **Review This Attempt**, **View Full History**, **Retake Exam**, and
 **Return to Dashboard**.
 
-If the final attempt cannot be persisted, the result explicitly says it was
-not saved and offers **Retry Saving Attempt**. The exact pending attempt remains
-recoverable; DLMS does not clear it merely because a score appeared on screen.
+Wait for confirmation before closing the tab. If saving fails, keep the
+attempt open and follow the message. Use **Retry Saving Attempt** to resend
+the same attempt. If you see **Check This Attempt in History**, check for a
+saved result before taking another action.
+
+Editing the quiz in another tab can prevent a browser
+Exam from saving against changed questions. Keep the original tab open. Retry
+only when the original quiz is available again. The score on the screen alone
+does not confirm a save.
 
 ![Exam Mode in progress on a multi-answer question with timer and navigation controls](images/UM-08-exam-mode.png)
 
@@ -179,6 +185,11 @@ DLMS validates a checkpoint against the current playable quiz. A checkpoint
 that has expired, is malformed, or no longer matches an edited quiz is not
 silently applied to incompatible content.
 
+A title-only edit or an unchanged rebuild
+can preserve the current checkpoint if the playable question content is unchanged.
+A prior checkpoint that is already incompatible is not repaired, and changes to
+playable question content can still require a new review.
+
 Study Mode clears a completed checkpoint only after **Finish Review** is
 acknowledged. Saving every response alone does not finish it. Exam Mode clears its checkpoint only after
 the final attempt is successfully persisted. If you leave on an unanswered
@@ -189,7 +200,9 @@ final question or a save fails, recovery remains available.
 ### Durable resume and another browser
 
 A supported current quiz can also resume acknowledged partial Study progress
-from DLMS. This differs from a browser checkpoint, which can include unsaved
+from DLMS. On the Dashboard, **Continue studying** includes recent verified
+**Server-saved Study** reviews, including generated or mixed practice. Older
+reviews remain in Study History. This differs from a browser checkpoint, which can include unsaved
 responses and an Exam in progress. When both refer to the same Study session,
 DLMS shows one browser **Resume** action: it restores the checkpoint, retries
 pending saves and uses newer acknowledged server answers. A separate **Resume
@@ -213,8 +226,8 @@ installation.
 | Shared from the DLMS host after refresh | Local to one browser profile |
 | --- | --- |
 | Completed Exam Mode attempts and History | Interrupted Study or Exam checkpoint |
-| Successfully saved Study Mode learning activity | **This browser** Resume action |
-| Due Questions counts and scheduling state | Current question position and unsaved recovery details |
+| Successfully saved Study Mode learning activity and acknowledged Study position | **This browser** Resume action |
+| Due Questions counts and scheduling state | Unacknowledged position and unsaved recovery details |
 | Learning Intelligence and other persisted recommendations | Recovery state from a different browser or device |
 
 Two clients can therefore show different unfinished quizzes while correctly

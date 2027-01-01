@@ -85,7 +85,10 @@ The External AI workflows do not connect DLMS directly to ChatGPT, Gemini,
 Claude, or another provider. DLMS creates a bounded prompt; the user manually
 copies it to a chosen conversational AI service, then manually pastes or uploads
 the returned structured content to DLMS. DLMS does not require an AI-provider
-API key and does not automatically transmit the source or prompt.
+API key and does not automatically transmit the source or prompt. The optional
+AI Study Package downloads one plain-text Markdown document with explicitly
+selected subject evidence and tutor instructions. Review it before sharing; no
+upload, provider contact, or grade/history change occurs automatically.
 
 The user's act of pasting material into a third-party service is a disclosure
 to that provider. Before doing so:

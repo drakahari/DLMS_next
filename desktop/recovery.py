@@ -98,6 +98,45 @@ class DurableActions:
         revision = self.app._study_service.assessment_revision(cur, quiz_id)
         return revision
 
+    def _study_fence(self, cur, payload, carrier):
+        """Verify the current source separately from the immutable Study evidence.
+
+        This does not enable Local editing. The service's owned() policy must
+        independently authorize continuation for this exact review.
+        """
+        try:
+            study = self.app._study_service
+            session = study.owned(cur, payload)
+            revision, fingerprint = study.continuation_descriptor(session)
+            original = session["assessment_revision"]
+            if payload.get("assessmentRevision") != original:
+                raise RecoveryFailure("Study evidence identity changed", 409)
+            if (revision, fingerprint) != (original, session["fingerprint"]):
+                manifest = json.loads(session["manifest_json"])
+                continuation = manifest[0].get("study_continuation", {})
+                # Only a server-bound edited regular review can use its own
+                # original, current, or previously acknowledged page carrier.
+                if (session["purpose"] != "regular" or session["completed_at"]
+                        or not any("study_edit" in item for item in manifest)
+                        or carrier not in {session["fingerprint"], fingerprint,
+                                           continuation.get("carrier_fingerprint")}):
+                    raise RecoveryFailure("Study continuation carrier is stale", 409)
+            elif carrier != fingerprint:
+                raise RecoveryFailure("Study page identity changed", 409)
+            if self._source(cur, session["quiz_id"], fingerprint) != revision:
+                raise RecoveryFailure("Study continuation revision changed", 409)
+            return original, revision, fingerprint
+        except self.app._study_service.LearningPayloadError as exc:
+            raise RecoveryFailure(f"Study action is stale; no action was retained: {exc}", 409) from exc
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise RecoveryFailure("Study continuation evidence is invalid", 409) from exc
+
+    def _check_exam_workspace(self, cur, payload):
+        from dlms.persistence import exam_workspace
+        if not exam_workspace.accepts(cur, payload.get("workspaceGeneration")):
+            detail = self.app._attempt_service.ExamWorkspaceChanged()
+            raise RecoveryFailure(str(detail), 409, "exam_workspace_changed")
+
     def _validated_exam(self, cur, payload):
         return self.app._validate_attempt_payload(cur, payload)
 
@@ -159,14 +198,13 @@ class DurableActions:
                         prior = {"kind": kind, "id": identifier, "validated_exam": validated_prior}
                         if self._already_committed(conn, prior):
                             return {"ok": True, "attempt_id": identifier, "already_recorded": True}, 200
-                revision = self._source(cur, quiz_id, fingerprint)
-                if kind == "study" and payload.get("assessmentRevision") != revision:
-                    raise RecoveryFailure("Study source revision changed; reload before saving", 409)
+                if kind == "exam":
+                    self._check_exam_workspace(cur, payload)
+                # Bind an accepted action to the exact assessment revision before retaining it.
                 if kind == "study":
-                    try:
-                        self.app._study_service.owned(cur, payload)
-                    except self.app._study_service.LearningPayloadError as exc:
-                        raise RecoveryFailure(f"Study action is stale; no action was retained: {exc}", 409) from exc
+                    revision, continuation_revision, continuation_fingerprint = self._study_fence(cur, payload, fingerprint)
+                else:
+                    revision = self._source(cur, quiz_id, fingerprint)
                 if kind == "exam":
                     try:
                         validated = self._validated_exam(cur, payload)
@@ -179,10 +217,17 @@ class DurableActions:
                     validated = None
             finally:
                 conn.close()
+            # The journal binds the action to both the profile generation and the assessment it came from.
             record = {"version": 1, "kind": kind, "id": identifier,
                       "profile_uuid": manifest["uuid"], "epoch": manifest["epoch"],
                       "fingerprint": fingerprint, "assessment_revision": revision,
                       "payload": payload, "validated_exam": validated, "payload_hash": digest(payload)}
+            # Version 1 remains the unchanged record for ordinary Study and
+            # Exam. A corrected Study alone needs both identities on replay.
+            if kind == "study" and (continuation_revision, continuation_fingerprint) != (revision, fingerprint):
+                record["version"] = 2
+                record["continuation_revision"] = continuation_revision
+                record["continuation_fingerprint"] = continuation_fingerprint
             record["record_hash"] = digest(record)
             try:
                 if len(canonical(record).encode()) > MAX_BODY:
@@ -195,15 +240,27 @@ class DurableActions:
             self._pause_for_test("accepted", identifier)
             return self._apply(path, record, manifest)
 
+    # Verify the payload, envelope, and filename agree before trusting an on-disk record.
     def _read(self, path: Path) -> dict:
         assert_safe_leaf(path)
         try:
             if path.stat().st_size > MAX_BODY:
                 raise ValueError("oversize")
             record = json.loads(path.read_text(encoding="utf-8"))
-            if (not isinstance(record, dict) or set(record) != {"version", "kind", "id", "profile_uuid", "epoch",
-                    "fingerprint", "assessment_revision", "payload", "validated_exam", "payload_hash", "record_hash"}
-                    or record["version"] != 1 or digest(record["payload"]) != record["payload_hash"]
+            keys = {"version", "kind", "id", "profile_uuid", "epoch", "fingerprint",
+                    "assessment_revision", "payload", "validated_exam", "payload_hash", "record_hash"}
+            if not isinstance(record, dict):
+                raise ValueError("invalid record")
+            if record.get("version") == 2:
+                keys |= {"continuation_revision", "continuation_fingerprint"}
+                if (record.get("kind") != "study" or record.get("validated_exam") is not None
+                        or not isinstance(record.get("continuation_revision"), str)
+                        or not isinstance(record.get("continuation_fingerprint"), str)
+                        or not re.fullmatch(r"sha256:[0-9a-f]{64}", record["continuation_fingerprint"])):
+                    raise ValueError("invalid continuation record")
+            elif record.get("version") != 1:
+                raise ValueError("invalid version")
+            if (set(record) != keys or digest(record["payload"]) != record["payload_hash"]
                     or digest({key: value for key, value in record.items() if key != "record_hash"}) != record["record_hash"]):
                 raise ValueError("invalid record")
             payload_id, _ = self._identity(record["kind"], record["payload"])
@@ -215,6 +272,7 @@ class DurableActions:
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise RecoveryFailure(f"Recovery record needs inspection: {path.name}", 500) from exc
 
+    # Retain unusable evidence for inspection rather than replaying or deleting it.
     def _quarantine(self, path: Path, reason: str):
         if self.quarantine.is_symlink() or (self.quarantine.exists() and not self.quarantine.is_dir()):
             raise RecoveryFailure("Desktop recovery quarantine is unsafe", 500)
@@ -227,6 +285,7 @@ class DurableActions:
         fsync_directory(self.quarantine)
         self.warnings.append(f"Quarantined {path.name}: {reason}")
 
+    # A retry must match the committed content, not just reuse the same action ID.
     def _already_committed(self, conn, record):
         cur = conn.cursor()
         if record["kind"] == "study":
@@ -248,6 +307,7 @@ class DurableActions:
             raise RecoveryFailure("Committed Exam identity has different content", 409)
         return True
 
+    # Check the dataset generation again before replay; restore can retire an old action.
     def _apply(self, path: Path, record: dict, manifest: dict) -> tuple[dict, int]:
         kind, identifier = record["kind"], record["id"]
         if record["profile_uuid"] != manifest["uuid"] or record["epoch"] != manifest["epoch"]:
@@ -261,7 +321,14 @@ class DurableActions:
             else:
                 cur = conn.cursor()
                 try:
-                    revision = self._source(cur, record["payload"]["quizId"], record["fingerprint"])
+                    if record["version"] == 2:
+                        original, current, fingerprint = self._study_fence(cur, record["payload"], record["fingerprint"])
+                        if (original, current, fingerprint) != (record["assessment_revision"],
+                                record["continuation_revision"], record["continuation_fingerprint"]):
+                            raise RecoveryFailure("Accepted Study continuation changed", 409)
+                        revision = original
+                    else:
+                        revision = self._source(cur, record["payload"]["quizId"], record["fingerprint"])
                 except RecoveryFailure as exc:
                     self._quarantine(path, str(exc))
                     raise
@@ -280,6 +347,7 @@ class DurableActions:
                             validate_attempt_payload=self.app._validate_attempt_payload,
                             attempt_retry_matches_existing=self.app._attempt_retry_matches_existing,
                             record_learning_event=self.app._record_learning_event,
+                            enforce_exam_workspace=True,
                             json_module=json, print_message=print,
                         )
                 except self.app._study_service.LearningPayloadError as exc:
@@ -298,6 +366,7 @@ class DurableActions:
             return {"ok": False, "retained": True, "error": "Action retained for recovery; application save is not yet confirmed."}, 202
         finally:
             conn.close()
+        # A cleanup failure does not undo a committed database write.
         try:
             if os.environ.get("DLMS_DESKTOP_TEST_FAIL_ACTION_CLEANUP") == "1":
                 raise OSError("Synthetic recovery cleanup failure")

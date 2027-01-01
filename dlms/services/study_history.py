@@ -47,8 +47,9 @@ def page_rows(cur, *, legacy=False, before=0, after=0, old_page=1):
 
 def session_summaries(cur, rows):
     for row in rows:
-        count, sequence = cur.execute('SELECT count(*),coalesce(max(sequence),0) FROM study_responses WHERE session_id=?', (row['id'],)).fetchone()
-        row['sequence_complete'] = count == sequence
+        count, sequence, distinct, minimum = cur.execute('SELECT count(*),coalesce(max(sequence),0),count(DISTINCT sequence),coalesce(min(sequence),1) FROM study_responses WHERE session_id=?', (row['id'],)).fetchone()
+        row['sequence_complete'] = (count == sequence == distinct and minimum == 1
+            and not cur.execute("SELECT 1 FROM study_responses WHERE session_id=? AND typeof(sequence)!='integer' LIMIT 1", (row['id'],)).fetchone())
         row['saved_count'] = count
         row['total'] = len(json.loads(row['manifest_json']))
         row['reviewed'] = cur.execute('''SELECT count(*) FROM study_responses r

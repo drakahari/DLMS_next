@@ -16,6 +16,14 @@ from .isolation import PROJECT, assert_safe_leaf, profile_paths
 from .frozen_runtime import source_import_path
 from .processes import reap_owned_group
 
+PUBLICATION_RECOVERY_EXIT = 78
+HISTORY_UPGRADE_EXIT = 79
+PUBLICATION_RECOVERY_MESSAGE = (
+    "Quiz publication recovery needs attention. This Local profile was not opened. "
+    "Keep backups and recovery files. Check disk space and data access, then reopen DLMS "
+    "to retry recovery. If the message remains, seek help before deleting anything or resetting."
+)
+
 
 class TrackedIterable:
     """Own a WSGI result and release its outer gate on every close path."""
@@ -68,6 +76,8 @@ def acquire_writer_lock(path):
             else:
                 import fcntl
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            from .platform_files import register_writer_handle
+            register_writer_handle(handle)
             return handle
         except OSError as exc:
             if exc.errno not in {errno.EACCES, errno.EAGAIN} or time.monotonic() >= deadline:
@@ -99,10 +109,12 @@ def main() -> int:
     port = int(os.environ["DLMS_DESKTOP_PORT"])
     if not 1024 <= port <= 65535:
         raise ValueError("Invalid desktop loopback port")
+    # Use the launcher’s reserved socket so there is no gap between choosing and binding the port.
     bound = socket.socket(fileno=socket_fd)
     if bound.family != socket.AF_INET or bound.getsockname() != ("127.0.0.1", port):
         raise RuntimeError("Inherited socket is not the reserved Desktop loopback endpoint")
 
+    # Tie the backend lifetime to the launcher, even if the launcher cannot shut down cleanly.
     def parent_watchdog():
         try:
             os.read(parent_pipe, 1)  # EOF only when the owning launcher exits.
@@ -119,7 +131,16 @@ def main() -> int:
 
     threading.Thread(target=parent_watchdog, name="desktop-parent-watchdog", daemon=True).start()
     writer_lock = acquire_writer_lock(paths["root"] / "backend-writer.lock")
+    from dlms.persistence import history_upgrade
+    try:
+        history_upgrade.desktop_preflight(paths, name, writer=writer_lock)
+    except history_upgrade.UpgradeRequired as exc:
+        print(f"{history_upgrade.DESKTOP_MESSAGE} {exc}", file=sys.stderr, flush=True)
+        writer_lock.close()
+        bound.close()
+        return HISTORY_UPGRADE_EXIT
     from .maintenance import read_marker, serve_transition
+    # An incomplete maintenance job may expose a reconciliation page, but never the normal app.
     maintenance = read_marker(name)
     if maintenance is not None:
         if maintenance["phase"] not in {"committed", "browser_check_pending"}:
@@ -138,10 +159,20 @@ def main() -> int:
     from .webview2_runtime import configure_backend_stdio
     configure_backend_stdio()
     source_import_path()
-    import app as captured_app  # noqa: PLC0415
+    try:
+        with history_upgrade.desktop_authority(paths["backend"], writer_lock):
+            import app as captured_app  # noqa: PLC0415
+    except history_upgrade.UpgradeRequired as exc:
+        print(f"{history_upgrade.DESKTOP_MESSAGE} {exc}", file=sys.stderr, flush=True)
+        writer_lock.close()
+        bound.close()
+        return HISTORY_UPGRADE_EXIT
     publication_startup = captured_app._quiz_publication_startup_report
     if publication_startup.get("unsafe") or publication_startup.get("failed"):
-        raise RuntimeError("Quiz publication recovery is unresolved; this Desktop profile remains closed for inspection")
+        print(PUBLICATION_RECOVERY_MESSAGE, file=sys.stderr, flush=True)
+        writer_lock.close()
+        bound.close()
+        return PUBLICATION_RECOVERY_EXIT
     from .import_operations import unresolved_count
     from .pack_operations import reconcile as reconcile_pack_installs
     from .profile_state import read_manifest
@@ -196,7 +227,11 @@ def main() -> int:
     from .profile_state import atomic_json
     from .requests import PendingRequests, KINDS
 
+    # Settle a pending restore before replaying actions against the resulting dataset.
     finalize(paths, name, captured_app, pre_restore_journal)
+    # Source startup reconciliation completed above. Enable only this protected
+    # backend's Study continuation, before replaying any accepted V2 response.
+    captured_app._study_service.enable_desktop_local_edit_recovery()
     actions = DurableActions(paths, name, captured_app)
     actions.reconcile()  # accepted files are authority even if Chromium lost storage
     pending_requests = PendingRequests(paths, name, captured_app, actions.lock)
@@ -262,10 +297,11 @@ def main() -> int:
             try:
                 with actions.lock:
                     if path == "/_desktop/request/context" and method == "GET":
-                        value, code = {"enabled": True, "context": pending_requests.context()}, 200
+                        value, code = {"enabled": True, "context": pending_requests.context(), "study_question_edit": True,
+                                       "pending_study_edit": pending_requests.study_edit_recovery_notice()}, 200
                     elif path == "/_desktop/request/list" and method == "GET":
                         value, code = {"records": pending_requests.list_records()}, 200
-                    elif path in {"/_desktop/request/status", "/_desktop/request/action", "/_desktop/request/ack"} and method == "POST":
+                    elif path in {"/_desktop/request/status", "/_desktop/request/action", "/_desktop/request/ack", "/_desktop/request/study-edit-open", "/_desktop/request/discard-study-edit", "/_desktop/request/resolve-stale-review-mark"} and method == "POST":
                         if (request_origin != origin or not environ.get("CONTENT_TYPE", "").startswith("application/json")):
                             return denied(start_response)
                         length = int(environ.get("CONTENT_LENGTH") or "0")
@@ -276,35 +312,84 @@ def main() -> int:
                             value, code = pending_requests.status(envelope), 200
                         elif path.endswith("/ack"):
                             value, code = pending_requests.acknowledge(envelope), 200
+                        elif path.endswith("/discard-study-edit"):
+                            value, code = pending_requests.discard_study_edit(envelope), 200
+                        elif path.endswith("/resolve-stale-review-mark"):
+                            value, code = pending_requests.resolve_stale_review_mark(envelope), 200
                         else:
-                            target, record = pending_requests.accept(envelope)
-                            if (os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1"
-                                    and os.environ.get("DLMS_DESKTOP_TEST_ABORT_REQUEST") == "accepted"):
-                                os._exit(72)
-                            source_bytes = json.dumps(record["payload"], separators=(",", ":")).encode()
-                            forwarded = dict(environ, PATH_INFO=target, CONTENT_LENGTH=str(len(source_bytes)),
-                                             **{"wsgi.input": io.BytesIO(source_bytes)})
-                            response = {}
-                            def source_start(status, headers, exc_info=None):
-                                response["status"], response["headers"] = status, headers
-                            output = captured_app.app(forwarded, source_start)
-                            try:
-                                source_body = b"".join(output)
-                            finally:
-                                if hasattr(output, "close"):
-                                    output.close()
-                            if len(source_body) > 128 * 1024:
-                                raise RecoveryFailure("Source response is too large; retained request needs inspection", 500)
-                            status_code = int(response["status"].split()[0])
-                            try:
-                                value = json.loads(source_body)
-                            except (ValueError, UnicodeError):
-                                raise RecoveryFailure("Source response was not JSON; retained request needs inspection", 500)
-                            code = status_code
-                            value["desktop_accepted"] = True
-                            if (os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1"
-                                    and os.environ.get("DLMS_DESKTOP_TEST_ABORT_REQUEST") == "committed"):
-                                os._exit(73)
+                            edit_open = path.endswith("/study-edit-open")
+                            is_edit = isinstance(envelope, dict) and envelope.get("kind") == "study_question_edit"
+                            if pending_requests._source_journals() and (edit_open or is_edit):
+                                raise RecoveryFailure("Study source publication is unresolved; reopen before retrying", 503)
+                            if edit_open:
+                                if (not isinstance(envelope, dict) or set(envelope) != {"kind", "payload", "context"}
+                                        or envelope["kind"] != "study_question_edit_open"
+                                        or not isinstance(envelope["payload"], dict)
+                                        or set(envelope["payload"]) != {"quizId", "sessionId", "owner", "answerEncoding",
+                                            "generation", "assessmentRevision", "position", "sequence", "carrierFingerprint"}):
+                                    raise RecoveryFailure("Invalid read-only Study editor request", 400)
+                                pending_requests._require_context(envelope["context"])
+                                if pending_requests.count() or actions.pending_summary()["count"]:
+                                    raise RecoveryFailure("Settle accepted Desktop work before opening the editor", 409)
+                                target, record = "/api/study/question-edit", {"payload": envelope["payload"]}
+                            elif is_edit:
+                                if actions.pending_summary()["count"]:
+                                    raise RecoveryFailure("Settle accepted Study answers before editing", 409)
+                                proof = pending_requests.status(envelope)
+                                if proof["state"] == "committed":
+                                    # A lost reply is not permission to execute the edit again.
+                                    target, record = None, None
+                                    value, code = proof["result"] | {"desktop_accepted": True}, 200
+                                elif proof["state"] != "absent":
+                                    raise RecoveryFailure("Study edit outcome or source is not verified; retain the request", 409)
+                                else:
+                                    target, record = pending_requests.accept(envelope)
+                            else:
+                                if pending_requests.has_study_edit():
+                                    raise RecoveryFailure("Settle the accepted Study correction before another action", 409)
+                                if isinstance(envelope, dict) and envelope.get("kind") == "review_save":
+                                    proof = pending_requests.status(envelope)
+                                    if proof["state"] == "committed":
+                                        target, record = None, None
+                                        value, code = proof["result"] | {"desktop_accepted": True}, 200
+                                    else:
+                                        target, record = pending_requests.accept(envelope)
+                                else:
+                                    target, record = pending_requests.accept(envelope)
+                            if target is not None:
+                                if (not edit_open and os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1"
+                                        and os.environ.get("DLMS_DESKTOP_TEST_ABORT_REQUEST") == "accepted"):
+                                    os._exit(72)
+                                source_bytes = json.dumps(record["payload"], separators=(",", ":")).encode()
+                                forwarded = dict(environ, PATH_INFO=target, CONTENT_LENGTH=str(len(source_bytes)),
+                                                 **{"wsgi.input": io.BytesIO(source_bytes)})
+                                if edit_open or is_edit:
+                                    # A trusted WSGI value, never an HTTP header or browser payload.
+                                    forwarded["dlms.desktop.managed_study_edit"] = True
+                                response = {}
+                                def source_start(status, headers, exc_info=None):
+                                    response["status"], response["headers"] = status, headers
+                                output = captured_app.app(forwarded, source_start)
+                                try:
+                                    source_body = b"".join(output)
+                                finally:
+                                    if hasattr(output, "close"):
+                                        output.close()
+                                if len(source_body) > 128 * 1024:
+                                    raise RecoveryFailure("Study correction exceeds the Local recovery limit" if edit_open
+                                                          else "Source response is too large; retained request needs inspection",
+                                                          413 if edit_open else 500)
+                                status_code = int(response["status"].split()[0])
+                                try:
+                                    value = json.loads(source_body)
+                                except (ValueError, UnicodeError):
+                                    raise RecoveryFailure("Source response was not JSON; retained request needs inspection", 500)
+                                code = status_code
+                                if not edit_open:
+                                    value["desktop_accepted"] = True
+                                    if (os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1"
+                                            and os.environ.get("DLMS_DESKTOP_TEST_ABORT_REQUEST") == "committed"):
+                                        os._exit(73)
                     else:
                         return denied(start_response, "405 Method Not Allowed")
             except RecoveryFailure as exc:
@@ -348,7 +433,10 @@ def main() -> int:
                 if not 0 < length <= 768 * 1024:
                     raise RecoveryFailure("Invalid Desktop action size", 413)
                 request_body = json.loads(environ["wsgi.input"].read(length))
-                result, status = actions.accept(request_body)
+                with actions.lock:
+                    if pending_requests.has_study_edit() or pending_requests.study_source_journal():
+                        raise RecoveryFailure("Study source correction is unresolved; no response was retained", 409)
+                    result, status = actions.accept(request_body)
             except RecoveryFailure as exc:
                 result, status = {"ok": False, "error": str(exc)}, exc.status
                 if exc.code:
@@ -439,21 +527,24 @@ def main() -> int:
         import_request = import_request or (method == "POST" and path.startswith("/content-packs/import/")
                                             and path.rsplit("/", 1)[-1] in {"install", "cancel"})
         gated_request = backup_request or import_request
+        edit_write_guard = method in {"POST", "PUT", "PATCH", "DELETE"}
+        hold_actions = gated_request or edit_write_guard
         if (backup_request and os.environ.get("DLMS_DESKTOP_AUTOMATED") == "1"
                 and (os.environ.get("DLMS_DESKTOP_TEST_PAUSE_PUBLICATION") == "1"
                      or os.environ.get("DLMS_DESKTOP_TEST_PAUSE_SETTINGS_WRITE") == "1")):
             atomic_json(paths["root"] / "blockc-backup-request-entered.json",
                         {"entered": True, "pid": os.getpid()})
-        if gated_request:
+        if hold_actions:
             actions.lock.acquire()  # before Flask's source snapshot permit
         try:
             from .import_operations import unresolved_count
             from .pack_operations import unresolved_count as pending_pack_installs
             from .profile_state import read_manifest
             identity = read_manifest(paths, name)
-            if gated_request and (actions.pending_summary()["count"] or pending_requests.count()
+            if ((edit_write_guard and pending_requests.has_study_edit())
+                    or (gated_request and (actions.pending_summary()["count"] or pending_requests.count()
                                   or (backup_request and (unresolved_count(paths["root"], identity["epoch"])
-                                                          or pending_pack_installs(paths["root"], identity["epoch"])))):
+                                                          or pending_pack_installs(paths["root"], identity["epoch"])))))):
                 body = b"Accepted Desktop actions or an import are unresolved; settle them before another data operation."
                 start_response("409 Conflict", [("Content-Type", "text/plain"), ("Content-Length", str(len(body)))])
                 actions.lock.release()
@@ -473,7 +564,7 @@ def main() -> int:
 
             result = captured_app.app(environ, desktop_start_response)
         except BaseException:
-            if gated_request:
+            if hold_actions:
                 actions.lock.release()
             with condition:
                 active -= 1
@@ -501,7 +592,7 @@ def main() -> int:
 
         def finish():
             nonlocal active
-            if gated_request:
+            if hold_actions:
                 actions.lock.release()
             with condition:
                 active -= 1

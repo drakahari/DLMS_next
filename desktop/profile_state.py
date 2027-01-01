@@ -18,6 +18,7 @@ TRANSITION = "synthetic-epoch-transition.json"
 def atomic_json(path: Path, value: dict) -> None:
     """Publish one private JSON file with fsync and no planted output leaf."""
     assert_safe_leaf(path)
+    # Use a same-directory temporary file so publication is a single replacement.
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(temporary, flags, 0o600)
@@ -29,6 +30,7 @@ def atomic_json(path: Path, value: dict) -> None:
             os.fsync(stream.fileno())
         if os.environ.get("DLMS_DESKTOP_TEST_FAIL_MANIFEST") == "1" and path.name == MANIFEST:
             raise OSError("Synthetic manifest publication failure")
+        # Check the destination again immediately before replacing it.
         assert_safe_leaf(path)
         if os.name == "nt":
             from .windows_files import replace
@@ -45,6 +47,7 @@ def read_manifest(paths: dict[str, Path], profile_name: str) -> dict | None:
         raise RuntimeError("Synthetic epoch transition is incomplete; evidence needs manual inspection before launch")
     path = paths["root"] / MANIFEST
     assert_safe_leaf(path)
+    # Existing browser data without its origin is ambiguous; do not make up a new origin.
     if not path.exists():
         storage = paths["web_storage"]
         if (storage.exists() and any(storage.iterdir())) or (paths["root"] / "recovery-evidence.json").exists():
@@ -60,6 +63,7 @@ def read_manifest(paths: dict[str, Path], profile_name: str) -> dict | None:
     return data
 
 
+# The UUID identifies the profile; the epoch identifies the current generation of its data.
 def new_manifest(name: str, port: int) -> dict:
     return {"version": 1, "name": name, "uuid": str(uuid.uuid4()),
             "epoch": str(uuid.uuid4()), "port": port}
@@ -73,6 +77,7 @@ def synthetic_epoch_change(paths: dict[str, Path], profile_name: str) -> dict:
     """Test-only closed-profile quarantine. This is not backup/restore adoption."""
     from PySide6.QtCore import QLockFile
 
+    # Take both shell and backend locks before moving any browser state.
     instance = QLockFile(str(paths["root"] / "instance.lock"))
     instance.setStaleLockTime(0)
     if not instance.tryLock(0):
@@ -98,6 +103,7 @@ def _synthetic_epoch_change_locked(paths: dict[str, Path], profile_name: str) ->
     quarantine = paths["root"] / "quarantine" / old["epoch"]
     if quarantine.exists() or quarantine.is_symlink():
         raise ValueError("Existing epoch quarantine requires inspection")
+    # Record the transition before moving storage so a partial move blocks normal startup.
     marker = paths["root"] / TRANSITION
     atomic_json(marker, {"old_epoch": old["epoch"], "purpose": "synthetic demonstration"})
     quarantine.mkdir(mode=0o700, parents=True)

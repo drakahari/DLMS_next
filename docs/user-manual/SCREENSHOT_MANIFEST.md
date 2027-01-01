@@ -125,7 +125,7 @@ these images. Per-asset dimensions/hashes and commands are retained in the task
 report; refresh instructions are in [Help screenshot maintenance](../help-screenshots.md).
 
 Representative desktop/narrow Light, Dark and Ethereal application/Help images
-are retained under `/home/drak/.cache/dlms-documentation-20261009-rjfygunb/screenshots`.
+are retained under `~/.cache/dlms-documentation-20261009-rjfygunb/screenshots`.
 The same directory contains local Markdown reading-preview captures; these are
 QA artifacts, not a configured canonical PDF/export pipeline. Older materially
 unchanged UM images remain dated by the original table. The obsolete review-options

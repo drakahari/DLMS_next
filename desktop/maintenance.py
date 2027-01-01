@@ -19,6 +19,8 @@ import stat
 import sys
 import uuid
 
+from dlms.persistence import exam_workspace
+
 from .backend import acquire_writer_lock
 from .isolation import AREA, NAME, PROJECT, assert_safe_leaf, isolated_environment, profile_paths
 from .frozen_runtime import source_environment, source_import_path
@@ -39,8 +41,8 @@ SCOPE_EFFECTS = {
     "exam": "Removes saved Exam attempts and missed-question results. Study history, quizzes and settings remain.",
     "study": "Removes Study sessions, responses and Study learning evidence. Exam attempts, quizzes and settings remain.",
     "learning": "Resets learning estimates and schedules while keeping factual Study and Exam history.",
-    "quiz": "Removes quiz records, generated quiz pages and results. Study Packs, certifications and settings remain.",
-    "source": "Removes removable source packs, imports and drafts. Published quiz dependencies are retained.",
+    "quiz": "Removes quiz records, generated quiz pages and results. Study Packs, certifications and settings remain; saved marks are retained as unavailable records.",
+    "source": "Removes removable source packs, imports and their staging. External AI and OCR Matching reviews and published quiz dependencies are retained.",
     "settings": "Restores appearance, navigation and other application defaults. Quizzes and saved history remain.",
     "fresh": "Creates an empty active dataset while retaining existing backup ZIPs. Browser recovery evidence is quarantined.",
 }
@@ -62,14 +64,14 @@ def _owned_dir(path: Path, *, create: bool = False) -> None:
         raise MaintenanceUnresolved(f"Maintenance directory is not private and owned: {path}")
 
 
-def _external(name: str) -> tuple[Path, Path]:
+def _external(name: str, *, create: bool = True) -> tuple[Path, Path]:
     if not NAME.fullmatch(name):
         raise ValueError("Invalid disposable profile name")
     root = AREA / "maintenance"
     _owned_dir(AREA)
-    _owned_dir(root, create=True)
+    _owned_dir(root, create=create)
     target = root / name
-    _owned_dir(target, create=True)
+    _owned_dir(target, create=create)
     return target / "active.json", target / "lock"
 
 
@@ -89,7 +91,7 @@ def _external_lock(name: str):
 
 
 def read_marker(name: str) -> dict | None:
-    path, _ = _external(name)
+    path, _ = _external(name, create=False)
     assert_safe_leaf(path)
     if not path.exists():
         return None
@@ -165,6 +167,7 @@ def _digest(inventory: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+# Record the closed dataset before making changes, then verify the copy against that inventory.
 def _copy_verified(source: Path, target: Path) -> str:
     before = _file_inventory(source)
     directories = _directory_inventory(source)
@@ -188,13 +191,13 @@ def _copy_verified(source: Path, target: Path) -> str:
     return _digest(before)
 
 
-def _recovery_dir(name: str, operation_id: str) -> Path:
+def _recovery_dir(name: str, operation_id: str, *, create: bool = True) -> Path:
     if not NAME.fullmatch(name) or len(operation_id) != 32 or any(c not in "0123456789abcdef" for c in operation_id):
         raise ValueError("Invalid maintenance recovery identity")
     root = AREA / "recovery"
-    _owned_dir(root, create=True)
+    _owned_dir(root, create=create)
     profile = root / name
-    _owned_dir(profile, create=True)
+    _owned_dir(profile, create=create)
     return profile / operation_id
 
 
@@ -265,6 +268,7 @@ def _close_checkpoint(paths: dict[str, Path], manifest: dict) -> dict | None:
         raise MaintenanceUnresolved("Browser close checkpoint needs inspection") from exc
 
 
+# Persist the browser’s view of pending work before asking the closed backend to change data.
 def browser_preflight(name: str, operation_id: str, snapshot: dict) -> dict:
     """Called by the owning Qt window before it closes its normal page."""
     paths = profile_paths(name, create=False)
@@ -381,6 +385,7 @@ def affected_browser_keys(scope: str, snapshot: dict, *, backend: Path | None = 
     return sorted(keys)
 
 
+# Plan the browser cleanup as a separate step; the backend may have committed already.
 def browser_transition_plan(name: str, observed: dict) -> dict:
     marker = read_marker(name)
     if marker is None or marker["phase"] not in {"committed", "browser_check_pending"}:
@@ -440,6 +445,7 @@ def complete_browser_transition(name: str, observed_after: dict, *, removed_now:
     return marker
 
 
+# Advance the dataset generation only through the recorded maintenance operation.
 def _publish_epoch(name: str, marker: dict) -> dict:
     """Idempotent after a crash on either side of manifest publication."""
     from .profile_state import publish_manifest
@@ -756,9 +762,9 @@ def _apply(app, scope: str, recovery: Path, value: dict, name: str) -> str | Non
         _write(name, value)
         callable_core()
         if scope == "quiz":
-            # The captured quiz reset disables foreign keys while deleting
-            # questions and omits matching_pairs. Remove only these orphaned
-            # child rows before the Desktop result can be committed.
+            # Older quiz reset cores left matching pairs behind. Keep this
+            # fallback for those cores, and only clear pairs once every
+            # question has been removed.
             with closing(sqlite3.connect(app.DB_PATH)) as conn, conn:
                 remaining = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
                 if remaining:
@@ -777,6 +783,13 @@ def _file_sha256(path: Path) -> str:
 
 def _validate_result(scope: str, before: dict[str, list], after: dict[str, list],
                      columns: dict[str, list[str]]) -> None:
+    if scope in {"exam", "quiz", "fresh"}:
+        old_workspace = before.get("exam_workspace", [])
+        new_workspace = after.get("exam_workspace", [])
+        # A scoped clear is not complete until old pending Exams are fenced.
+        if (not exam_workspace.valid_rows(old_workspace) or not exam_workspace.valid_rows(new_workspace)
+                or old_workspace[0][1] == new_workspace[0][1] or new_workspace[0][2] != 1):
+            raise MaintenanceUnresolved("Exam workspace did not advance during the clear")
     if scope == "exam":
         changed = {"attempts", "attempt_answers", "missed_questions"}
         if any(after.get(name) for name in changed):
@@ -834,10 +847,12 @@ def _validate_result(scope: str, before: dict[str, list], after: dict[str, list]
                 raise MaintenanceUnresolved("Quiz reset changed Exam Plan action identity")
     else:  # fresh state intentionally changes nearly everything
         retained_state = {"schema_meta", "study_state", "study_mistake_state", "exam_plan_state",
-                          "review_mark_state", "certification_state"}
+                          "review_mark_state", "certification_state", "exam_workspace"}
         if any(rows for name, rows in after.items() if name not in retained_state):
             raise MaintenanceUnresolved("Fresh-state database is not empty")
         return
+    if scope in {"exam", "quiz"}:
+        changed.add("exam_workspace")
     for name, rows in before.items():
         if name not in changed and after.get(name) != rows:
             raise MaintenanceUnresolved(f"Unrelated table changed during {scope}: {name}")
@@ -862,7 +877,7 @@ def _validate_files(scope: str, before: dict[str, str], after: dict[str, str],
         "quiz": ("results.db", "backups/", "config/quizzes.json", "data/", "quizzes/",
                  "quiz_assets/", "static/logos/"),
         "source": ("results.db", "backups/", "content_packs/", "pdf_question_banks/",
-                   "pdf_terminology_banks/", "pdf_import_drafts/", "external_ai_drafts/",
+                   "pdf_terminology_banks/", "pdf_import_drafts/",
                    "image_builder_drafts/", "content_pack_staging/", "uploads/",
                    "data/", "quizzes/", "quiz_assets/"),
         "settings": ("backups/", "config/portal.json", "static/bg/"),
@@ -886,7 +901,7 @@ def _validate_files(scope: str, before: dict[str, str], after: dict[str, str],
             raise MaintenanceUnresolved(f"Unrelated file changed during {scope}: {key}")
     if scope == "source":
         cleared_prefixes = ("pdf_question_banks/", "pdf_terminology_banks/", "pdf_import_drafts/",
-                            "external_ai_drafts/", "image_builder_drafts/", "content_pack_staging/",
+                            "image_builder_drafts/", "content_pack_staging/",
                             "uploads/")
         if any(key.startswith(cleared_prefixes) for key in after):
             raise MaintenanceUnresolved("Removable source staging or uploads remain")
@@ -972,6 +987,7 @@ def run(name: str, scope: str, operation_id: str) -> dict:
         return _run_locked(name, scope, operation_id, paths, manifest)
 
 
+# Keep the backend writer lock while capturing, changing, and validating the dataset.
 def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path], manifest: dict) -> dict:
     writer = acquire_writer_lock(paths["root"] / "backend-writer.lock")
     try:
@@ -1008,6 +1024,7 @@ def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path]
             _abort(paths, "prepared")
             if _digest(_file_inventory(paths["backend"])) != digest:
                 raise MaintenanceUnresolved("Closed source changed after preimage")
+            # Publish the phase before touching the source so recovery knows a partial write is possible.
             value["phase"] = "mutation_started"
             _write(name, value)
             _abort(paths, "mutation_started")
@@ -1023,6 +1040,7 @@ def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path]
                 after_files = _file_inventory(paths["backend"])
                 _validate_files(scope, before_files, after_files, recovery / "backend")
                 _validate_configuration(app, scope, paths["backend"])
+                # Only mark the change committed after the database, files, and configuration have passed validation.
                 value["postimage_sha256"] = _digest(after_files)
                 value["postimage_directories"] = _digest(_directory_inventory(paths["backend"]))
                 value["phase"] = "committed"
@@ -1037,24 +1055,34 @@ def _run_locked(name: str, scope: str, operation_id: str, paths: dict[str, Path]
         writer.close()
 
 
-def reconcile(name: str) -> dict | None:
-    """Called before captured app import; never guesses a partial outcome."""
+def verified_recovery(name: str, paths: dict[str, Path]) -> tuple[dict, dict, Path]:
+    """Read-only proof of the exact owned, current-version recovery preimage."""
     value = read_marker(name)
     if value is None:
-        return None
-    paths = profile_paths(name, create=False)
+        raise MaintenanceUnresolved("Maintenance recovery journal vanished")
     manifest = read_manifest(paths, name)
     allowed_epochs = {value["epoch"]}
     if value["phase"] in {"epoch_publication_pending", "browser_done"} and value.get("new_epoch"):
         allowed_epochs.add(value["new_epoch"])
     if manifest is None or manifest["uuid"] != value["profile_uuid"] or manifest["epoch"] not in allowed_epochs:
         raise MaintenanceUnresolved("Maintenance profile identity changed")
-    source = _recovery_dir(name, value["operation_id"]) / "backend"
+    source = _recovery_dir(name, value["operation_id"], create=False) / "backend"
+    _owned_dir(source.parent)
+    from dlms.persistence.history_upgrade import require_v14_recovery_preimage
+    require_v14_recovery_preimage(source)
     if _digest(_file_inventory(source)) != value["preimage_sha256"]:
         raise MaintenanceUnresolved("Maintenance preimage is missing or damaged")
-    if (value.get("preimage_directories") is not None
-            and _digest(_directory_inventory(source)) != value["preimage_directories"]):
+    if (_digest(_directory_inventory(source)) != value.get("preimage_directories")):
         raise MaintenanceUnresolved("Maintenance preimage directories changed")
+    return value, manifest, source
+
+
+def reconcile(name: str) -> dict | None:
+    """Called before captured app import; never guesses a partial outcome."""
+    if read_marker(name) is None:
+        return None
+    paths = profile_paths(name, create=False)
+    value, _, source = verified_recovery(name, paths)
     with _external_lock(name):
         return _reconcile_locked(name, value, paths, source)
 
@@ -1062,10 +1090,16 @@ def reconcile(name: str) -> dict | None:
 def _reconcile_locked(name: str, value: dict, paths: dict[str, Path], source: Path) -> dict:
     writer = acquire_writer_lock(paths["root"] / "backend-writer.lock")
     try:
+        # Re-read all authority after acquiring the writer lock. Do not act
+        # on an identity or preimage that changed while waiting for ownership.
+        current, _, current_source = verified_recovery(name, paths)
+        if current != value or current_source != source:
+            raise MaintenanceUnresolved("Maintenance recovery authority changed")
         expected_dirs = value.get("preimage_directories")
         def original(root: Path) -> bool:
             return (_digest(_file_inventory(root)) == value["preimage_sha256"]
                     and (expected_dirs is None or _digest(_directory_inventory(root)) == expected_dirs))
+        # Check the committed result before letting the browser finish its part of the transition.
         if value["phase"] in {"committed", "browser_check_pending", "epoch_publication_pending", "browser_done"}:
             if _digest(_file_inventory(paths["backend"])) != value["postimage_sha256"]:
                 raise MaintenanceUnresolved("Committed maintenance result changed before browser reconciliation")

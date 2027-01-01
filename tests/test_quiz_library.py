@@ -5,6 +5,8 @@ import sqlite3
 import tempfile
 import unittest
 from unittest import mock
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 
 from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
@@ -14,6 +16,102 @@ from tests.csrf_test_utils import csrf_headers
 
 
 class QuizLibraryTests(unittest.TestCase):
+    def test_server_smart_views_validate_only_rendered_cards_with_real_readiness(self):
+        from dlms.services.quiz_readiness import quiz_readiness
+
+        with tempfile.TemporaryDirectory(prefix="dlms-library-readiness-") as directory:
+            db_path = os.path.join(directory, "results.db")
+            portal_config = os.path.join(directory, "portal.json")
+            quiz_registry = os.path.join(directory, "quizzes.json")
+            database = bootstrap_current_schema_database(
+                db_path, bootstrap_database=dlms.bootstrap_database
+            )
+            registry = [
+                {"id": 1, "title": "Recent Ready", "html": "ready.html", "folder": "Main"},
+                {"id": 2, "title": "Recent Broken", "html": "broken.html", "folder": "Main"},
+                {"id": 3, "title": "Search-only Broken", "html": "search-only.html", "folder": "Hidden"},
+                {"id": 4, "title": "Older Due", "html": "due.html", "folder": "Main"},
+                {"id": 5, "title": "Individually Hidden", "html": "hidden.html", "folder": "Main", "hidden": True},
+            ]
+            now = datetime.now(timezone.utc)
+            with closing(database.connect()) as conn, conn:
+                for quiz in registry:
+                    qid = quiz["id"]
+                    age = 90 if qid == 4 else 3
+                    conn.execute(
+                        "INSERT INTO quizzes(id,title,source_file,created_at) VALUES (?,?,?,?)",
+                        (qid, quiz["title"], quiz["html"], (now - timedelta(days=age)).isoformat()),
+                    )
+                    conn.execute(
+                        "INSERT INTO questions(id,quiz_id,question_number,question_text) VALUES (?,?,1,?)",
+                        (qid, qid, f"Synthetic question {qid}?"),
+                    )
+                    conn.execute(
+                        "INSERT INTO choices(question_id,choice_order,label,text,is_correct) VALUES (?,0,'A','First',?)",
+                        (qid, int(qid not in (2, 3))),
+                    )
+                conn.execute(
+                    "INSERT INTO learning_events(event_type,quiz_id,question_id,session_id,mode,was_correct,occurred_at) "
+                    "VALUES ('study_answer',4,4,'synthetic-study','study',0,?)",
+                    ((now - timedelta(days=12)).isoformat(),),
+                )
+            with open(portal_config, "w", encoding="utf-8") as file:
+                json.dump({"quiz_folders": ["Main", "Hidden"], "hidden_quiz_folders": ["Hidden"]}, file)
+            with open(quiz_registry, "w", encoding="utf-8") as file:
+                json.dump(registry, file)
+
+            with closing(database.connect()) as conn:
+                previous = list(conn.iterdump())
+            with mock.patch.object(dlms, "DB_PATH", db_path), \
+                    mock.patch.object(dlms, "PORTAL_CONFIG", portal_config), \
+                    mock.patch.object(dlms, "QUIZ_REGISTRY", quiz_registry), \
+                    mock.patch("dlms.services.quiz_readiness.quiz_readiness", wraps=quiz_readiness) as observed:
+                client = dlms.app.test_client()
+
+                def render(query, validated, rendered):
+                    observed.reset_mock()
+                    response = client.get("/library" + query)
+                    self.assertEqual(200, response.status_code)
+                    html = response.get_data(as_text=True)
+                    self.assertEqual(validated, [call.args[1] for call in observed.call_args_list], query)
+                    self.assertEqual(set(rendered), set(map(int, re.findall(r'data-quiz-id="(\d+)"', html))), query)
+                    return html
+
+                default = render("", [1, 2, 3, 4], [1, 2, 3, 4])
+                all_cards = render("?view=all", [1, 2, 3, 4, 5], [1, 2, 3, 4, 5])
+                recent = render("?smart=recently-added", [1, 2, 3], [1, 2])
+                recent_all = render("?view=all&smart=recently-added", [1, 2, 3, 5], [1, 2, 3, 5])
+                due = render("?smart=needs-review", [4], [4])
+                hidden = render("?view=hidden&smart=recently-added", [3, 5], [3, 5])
+                unfinished = render("?smart=unfinished", [1, 2, 3, 4], [1, 2, 4])
+                empty = render("?smart=low-score", [], [])
+                self.assertIn('library-view-search-only', default)
+                self.assertIn('/edit_quiz/3', default)
+                self.assertIn('/quizzes/ready.html', recent)
+                self.assertNotIn('/quizzes/broken.html', recent)
+                self.assertIn('/edit_quiz/2', recent)
+                self.assertNotIn('/edit_quiz/3', recent)
+                self.assertIn('/edit_quiz/3', recent_all)
+                self.assertEqual(1, recent.count("No correct answer is marked."))
+                self.assertEqual(2, recent_all.count("No correct answer is marked."))
+                self.assertEqual(1, hidden.count("No correct answer is marked."))
+                self.assertEqual(1, unfinished.count("No correct answer is marked."))
+                self.assertEqual(2, all_cards.count("No correct answer is marked."))
+                self.assertEqual(
+                    [1, 2], list(map(int, re.findall(r'data-quiz-id="(\d+)"', recent)))
+                )
+                self.assertRegex(
+                    recent, r'id="libraryThisViewStat"><span>This View</span><strong>2</strong>'
+                )
+                self.assertIn('/quizzes/due.html', due)
+                self.assertNotIn('No correct answer is marked.', due)
+                self.assertNotIn('No correct answer is marked.', empty)
+                blocked = client.get("/quizzes/broken.html")
+                self.assertEqual(409, blocked.status_code)
+                self.assertIn("No correct answer is marked.", blocked.get_data(as_text=True))
+            with closing(database.connect()) as conn:
+                self.assertEqual(previous, list(conn.iterdump()))
+
     def test_completed_generated_practice_has_secondary_group_and_custom_folder_stays_put(self):
         with tempfile.TemporaryDirectory(prefix="dlms-library-completed-review-") as directory:
             config_dir = os.path.join(directory, "config")
@@ -70,6 +168,9 @@ class QuizLibraryTests(unittest.TestCase):
             self.assertIn("Hidden Finished Review", all_quizzes)
             self.assertIn("Finished Review", all_quizzes)
             self.assertIn("Finished Review", smart)
+            self.assertIn("<h2>Generated Practice", smart)
+            self.assertIn("<h2>Completed Generated Practice", smart)
+            self.assertIn('aria-label="Expand Completed Generated Practice" aria-expanded="false"', smart)
             self.assertIn("Course Review", smart)
             self.assertIn("Completed <time datetime=", smart)
             self.assertNotIn("Ordinary Source</h3>", smart)
@@ -320,11 +421,11 @@ class QuizLibraryTests(unittest.TestCase):
             self.assertIn("Due Practice", all_html)
             self.assertIn("Hidden Practice", all_html)
 
-            self.assertNotIn('data-generated-practice-group="true"', generated_html)
+            self.assertEqual(generated_html.count('data-generated-practice-group="true"'), 1)
             for title in ("Due Practice", "Custom Practice", "Hidden Practice"):
                 self.assertIn(title, generated_html)
             self.assertNotIn("Curated Mix", generated_html)
-            self.assertIn("<h2>Uncategorized</h2>", generated_html)
+            self.assertNotIn("<h2>Uncategorized</h2>", generated_html)
             self.assertIn("<h2>Course</h2>", generated_html)
 
             self.assertEqual(registry_after_reads, registry)
@@ -872,15 +973,22 @@ class QuizLibraryTests(unittest.TestCase):
                 }, handle)
             with open(quiz_registry, "w", encoding="utf-8") as handle:
                 json.dump([
-                    {"id": 1, "title": "Visible Quiz", "html": "visible.html", "folder": "Visible Course"},
+                    {"id": 1, "title": "Visible Quiz", "html": "visible.html", "folder": "Visible Course", "logo": "visible.png"},
                     {"id": 2, "title": "Individually Hidden", "html": "individual.html", "folder": "Visible Course", "hidden": True},
-                    {"id": 3, "title": "Searchable Archived Quiz", "html": "archived.html", "folder": "Hidden Course"},
+                    {"id": 3, "title": "Searchable Archived Quiz", "html": "archived.html", "folder": "Hidden Course", "logo": "archived.png"},
                     {"id": 4, "title": "Doubly Hidden", "html": "double.html", "folder": "Hidden Course", "hidden": True},
                     {"id": 5, "title": "Visible Only Quiz", "html": "visible-only.html", "folder": "Visible Only Course"},
                 ], handle)
 
+            from PIL import Image
+            logo_folder = os.path.join(directory, "static", "logos")
+            os.makedirs(logo_folder)
+            for filename in ("visible.png", "archived.png"):
+                Image.new("RGB", (2, 2), "purple").save(os.path.join(logo_folder, filename))
+
             with mock.patch.object(dlms, "PORTAL_CONFIG", portal_config), \
                     mock.patch.object(dlms, "QUIZ_REGISTRY", quiz_registry), \
+                    mock.patch.object(dlms, "APP_DATA_DIR", directory), \
                     mock.patch.object(dlms, "discover_content_packs", return_value={}):
                 client = dlms.app.test_client()
                 visible = client.get("/library?view=visible").get_data(as_text=True)
@@ -893,6 +1001,13 @@ class QuizLibraryTests(unittest.TestCase):
                 visible,
             )
             self.assertIn("Searchable Archived Quiz", visible)
+            for filename in ("visible.png", "archived.png"):
+                logo = (f'<img class="library-quiz-logo" src="/user-static/logos/{filename}" '
+                        'loading="lazy" alt="">')
+                self.assertIn(logo, visible)
+                self.assertIn(logo, all_quizzes)
+            self.assertIn('src="/user-static/logos/archived.png" loading="lazy" alt="">', hidden)
+            self.assertNotIn('src="/user-static/logos/visible.png"', hidden)
             self.assertIn("Folder hidden", visible)
             self.assertNotIn("Individually Hidden", visible)
             self.assertIn("<h2>Visible Only Course</h2>", visible)

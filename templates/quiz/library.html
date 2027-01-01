@@ -1,4 +1,4 @@
-
+{# The Library brings quiz and folder navigation together; quiz taking is a separate workflow. #}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -74,6 +74,7 @@
                 <p>Quiz Library <span>•</span> Organize <span>•</span> Launch <span>•</span> Manage</p>
             </div>
         </header>
+        {% include "settings/_publication-recovery-attention.html" %}
 
         <section class="library-hero dashboard-panel">
             <div>
@@ -85,14 +86,61 @@
                 <a class="library-secondary-action" href="/quiz-bundles">Quiz Bundles</a>
                 <a class="library-secondary-action" href="/library/duplicates">Find Duplicates</a>
                 <a class="library-secondary-action" href="/quiz-composer">Mix Questions</a>
+                <a class="library-secondary-action" href="/study-history">Study History</a>
+                <a class="library-secondary-action" href="/quiz-composer/study-mistakes">Review missed Study questions</a>
                 <a class="library-primary-action" href="/upload"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#plus"></use></svg> Build Quiz</a>
+            </div>
+        </section>
+
+        <section class="library-toolbar dashboard-panel">
+            <div class="library-toolbar-left">
+                <form method="GET" action="/library" class="library-view-switcher" aria-label="Library view">
+                    {% if smart %}<input type="hidden" name="smart" value="{{ smart }}">{% endif %}
+                    <span>View</span>
+                    <label class="library-view-option {% if view == 'visible' %}selected{% endif %}">
+                        <input type="radio" name="view" value="visible" onchange="this.form.submit()" {% if view == 'visible' %}checked{% endif %}>Visible
+                    </label>
+                    <label class="library-view-option {% if view == 'hidden' %}selected{% endif %}">
+                        <input type="radio" name="view" value="hidden" onchange="this.form.submit()" {% if view == 'hidden' %}checked{% endif %}>Hidden
+                    </label>
+                    <label class="library-view-option {% if view == 'all' %}selected{% endif %}">
+                        <input type="radio" name="view" value="all" onchange="this.form.submit()" {% if view == 'all' %}checked{% endif %}>All
+                    </label>
+                </form>
+
+                <div class="library-search-wrap">
+                    <span aria-hidden="true">⌕</span>
+                    <input id="librarySearch" type="search" placeholder="Search quizzes..." autocomplete="off" aria-label="Search quizzes">
+                </div>
+            </div>
+
+            <div class="library-folder-tools">
+                <div class="add-folder-control library-add-folder">
+                    <button type="button" class="library-secondary-action" onclick="showAddFolderForm(event, this)">
+                        <svg class="dlms-folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <path d="M3.5 7.25A2.25 2.25 0 0 1 5.75 5h4.1l2 2h6.4a2.25 2.25 0 0 1 2.25 2.25v7A2.25 2.25 0 0 1 18.25 18.5H5.75A2.25 2.25 0 0 1 3.5 16.25z"/>
+                        </svg> New Folder
+                    </button>
+                    <form method="POST" action="/add_quiz_folder" class="add-folder-form library-inline-form" style="display:none;">
+                        <input type="hidden" name="view" value="{{ view }}">
+                        {% if smart %}<input type="hidden" name="smart" value="{{ smart }}">{% endif %}
+                        <input type="text" name="folder" placeholder="New folder name" aria-label="New folder name" required>
+                        <button type="submit">Save</button>
+                        <button type="button" class="library-quiet-button" onclick="hideAddFolderForm(event, this)">Cancel</button>
+                    </form>
+                </div>
+                {% if not active_smart_view %}
+                <div id="libraryBulkFolderControl" hidden>
+                    <button type="button" id="libraryBulkFolderToggle" class="library-secondary-action" aria-controls="quizList" disabled>Collapse folders</button>
+                </div>
+                {% endif %}
             </div>
         </section>
 
         <section class="library-summary-grid" aria-label="Library summary">
             <div class="library-stat-card"><span>Visible</span><strong>{{ visible_count }}</strong><small>available quizzes</small></div>
             <div class="library-stat-card"><span>Hidden</span><strong>{{ hidden_count }}</strong><small>hidden quizzes</small></div>
-            <div class="library-stat-card" id="libraryFolderStat"><span>Folders</span><strong>{% if active_smart_view and active_smart_view.client_derived %}…{% else %}{{ normal_display_folder_count|default(normal_display_folder_names|length, true) }}{% endif %}</strong><small>folders in this view</small></div>
+            <div class="library-stat-card" id="libraryFolderStat"><span>Folders</span><strong>{% if active_smart_view and active_smart_view.client_derived %}…{% else %}{{ normal_display_folder_count|default(normal_display_folder_names|length) }}{% endif %}</strong><small>folders in this view</small></div>
             <div class="library-stat-card" id="libraryThisViewStat"><span>This View</span><strong>{% if view_quiz_count is none %}…{% else %}{{ view_quiz_count }}{% endif %}</strong><small>{% if active_smart_view %}{{ active_smart_view.label }}{% else %}{{ view|capitalize }} items{% endif %}</small></div>
         </section>
 
@@ -129,43 +177,6 @@
             {% endif %}
         </section>
 
-        <section class="library-toolbar dashboard-panel">
-            <div class="library-toolbar-left">
-                <form method="GET" action="/library" class="library-view-switcher" aria-label="Library view">
-                    {% if smart %}<input type="hidden" name="smart" value="{{ smart }}">{% endif %}
-                    <span>View</span>
-                    <label class="library-view-option {% if view == 'visible' %}selected{% endif %}">
-                        <input type="radio" name="view" value="visible" onchange="this.form.submit()" {% if view == 'visible' %}checked{% endif %}>Visible
-                    </label>
-                    <label class="library-view-option {% if view == 'hidden' %}selected{% endif %}">
-                        <input type="radio" name="view" value="hidden" onchange="this.form.submit()" {% if view == 'hidden' %}checked{% endif %}>Hidden
-                    </label>
-                    <label class="library-view-option {% if view == 'all' %}selected{% endif %}">
-                        <input type="radio" name="view" value="all" onchange="this.form.submit()" {% if view == 'all' %}checked{% endif %}>All
-                    </label>
-                </form>
-
-                <div class="library-search-wrap">
-                    <span aria-hidden="true">⌕</span>
-                    <input id="librarySearch" type="search" placeholder="Search quizzes..." autocomplete="off" aria-label="Search quizzes">
-                </div>
-            </div>
-
-            <div class="add-folder-control library-add-folder">
-                <button type="button" class="library-secondary-action" onclick="showAddFolderForm(event, this)">
-                    <svg class="dlms-folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                        <path d="M3.5 7.25A2.25 2.25 0 0 1 5.75 5h4.1l2 2h6.4a2.25 2.25 0 0 1 2.25 2.25v7A2.25 2.25 0 0 1 18.25 18.5H5.75A2.25 2.25 0 0 1 3.5 16.25z"/>
-                    </svg> New Folder
-                </button>
-                <form method="POST" action="/add_quiz_folder" class="add-folder-form library-inline-form" style="display:none;">
-                    <input type="hidden" name="view" value="{{ view }}">
-                    {% if smart %}<input type="hidden" name="smart" value="{{ smart }}">{% endif %}
-                    <input type="text" name="folder" placeholder="New folder name" aria-label="New folder name" required>
-                    <button type="submit">Save</button>
-                    <button type="button" class="library-quiet-button" onclick="hideAddFolderForm(event, this)">Cancel</button>
-                </form>
-            </div>
-        </section>
 
         <div class="library-tip">{% if active_smart_view %}This dynamic view does not move quizzes or change folder order. Search narrows these results further.{% else %}Drag folder headers to reorder folders. Drag quiz cards to reorder quizzes inside a folder. Use the Up and Down buttons for keyboard reordering. Generated-practice badges mark saved review sessions you can revisit, hide, or ignore for now; Mixed Quiz badges mark reusable curated mixes.{% endif %} <a href="/learning-scope">Manage Learning Scope</a>.</div>
         <div id="libraryReorderStatus" class="library-reorder-status" aria-live="polite" aria-atomic="true"></div>
@@ -241,7 +252,8 @@
                             <div class="library-quiz-title-row">
                                 {% if q['logo'] %}
                                 <div class="library-quiz-logo-frame" aria-hidden="true">
-                                    <img class="library-quiz-logo" src="/user-static/logos/{{ q['logo'] }}" alt="">
+                                    {# Let offscreen and search-only cards load their decorative logo when shown. #}
+                                    <img class="library-quiz-logo" src="/user-static/logos/{{ q['logo'] }}" loading="lazy" alt="">
                                 </div>
                                 {% endif %}
                                 <div class="library-quiz-heading">
@@ -285,6 +297,9 @@
                                 <details><summary>Needs review · {{ q.readiness.issues|length }} issue{% if q.readiness.issues|length != 1 %}s{% endif %}</summary><ul>{% for issue in q.readiness.issues %}<li>Question {{ issue.position }}{% if issue.number != issue.position %} (stored number {{ issue.number }}){% endif %}: {{ issue.reason }}</li>{% endfor %}</ul></details>
                                 <a class="library-primary-action compact" href="/edit_quiz/{{ q['id'] }}">Review and edit</a>
                                 {% else %}<a class="library-primary-action compact" href="/quizzes/{{ q['html'] }}">▶ Open Quiz</a>{% endif %}
+                                {% if not folder_is_virtual and not q.generation %}
+                                <a class="library-secondary-action compact" href="/quiz-composer/study-mistakes?quizzes={{ q['id'] }}">Review missed Study questions</a>
+                                {% endif %}
                                 <a class="library-secondary-action compact" href="/edit_quiz/{{ q['id'] }}"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#build"></use></svg> Edit</a>
                                 <a class="library-secondary-action compact" href="/export/quiz/{{ q['id'] }}.txt" title="Exports a classic choice-question text representation. Use Quiz Bundles to preserve matching, images, and hotspots." aria-label="Export {{ q['title'] }} as classic choice-question text">⇩ Export</a>
 
@@ -374,6 +389,8 @@
 <script id="libraryFolderIdentityData" type="application/json">{{ collapsible_group_names|default(folder_names, true)|tojson }}</script>
 <script>
 const collapsedLibraryFoldersStorageKey = "dlmsCollapsedLibraryFolders";
+// Completed practice defaults to collapsed until the learner explicitly opens it.
+const completedPracticeExpandedStorageKey = "dlmsCompletedGeneratedPracticeExpanded";
 const pendingLibraryFolderMutationStorageKey = "dlmsPendingLibraryFolderMutation";
 const activeLibrarySmartView = document.body.dataset.librarySmartView || "";
 
@@ -392,6 +409,17 @@ function getCollapsedLibraryFolders() {
 function saveCollapsedLibraryFolders(folders) {
     try { localStorage.setItem(collapsedLibraryFoldersStorageKey, JSON.stringify(folders)); }
     catch { /* Collapsing still works when browser storage is unavailable. */ }
+}
+
+function completedPracticeIsExpanded() {
+    try { return localStorage.getItem(completedPracticeExpandedStorageKey) === "true"; }
+    catch { return false; }
+}
+
+function saveCompletedPracticeExpansion(folders, collapsed) {
+    if (!folders.some(folder => folder.dataset.defaultCollapsed === "true")) return;
+    try { localStorage.setItem(completedPracticeExpandedStorageKey, String(!collapsed)); }
+    catch { /* The current disclosure still works without storage. */ }
 }
 
 function getCanonicalLibraryFolderMap() {
@@ -541,6 +569,7 @@ function toggleLibraryFolder(event, header) {
     const collapsedFolders = getCollapsedLibraryFolders();
     const isCollapsed = folder.classList.contains("collapsed");
     setLibraryFolderCollapsed(folder, !isCollapsed);
+    saveCompletedPracticeExpansion([folder], !isCollapsed);
     saveCollapsedLibraryFolders(
         isCollapsed
             ? collapsedFolders.filter(
@@ -548,6 +577,53 @@ function toggleLibraryFolder(event, header) {
             )
             : [...collapsedFolders, folderName]
     );
+    updateLibraryBulkFolderControl();
+}
+
+// Bulk disclosure covers every group in the current unfiltered view, including
+// both automatic practice groups. Hidden search-only groups remain outside
+// the scope; no backend order or membership is changed.
+function libraryBulkFolders() {
+    if (activeLibrarySmartView) return [];
+    return [...document.querySelectorAll(
+        "#quizList > .library-folder:not(.library-view-search-only)"
+    )];
+}
+
+function updateLibraryBulkFolderControl() {
+    const control = document.getElementById("libraryBulkFolderControl");
+    const button = document.getElementById("libraryBulkFolderToggle");
+    if (!control || !button) return;
+    const folders = libraryBulkFolders();
+    // No extra control is necessary when only one folder can be toggled.
+    control.hidden = folders.length < 2;
+    const searching = librarySearchIsActive();
+    const allCollapsed = folders.every(folder => folder.classList.contains("collapsed"));
+    button.disabled = searching || folders.length < 2;
+    button.textContent = searching
+        ? "Clear search to change folders"
+        : allCollapsed ? "Expand folders" : "Collapse folders";
+    button.title = searching
+        ? "Clear search to change folder expansion."
+        : (allCollapsed ? "Expand" : "Collapse") + " folders and practice groups in this view";
+}
+
+function toggleLibraryBulkFolders() {
+    const folders = libraryBulkFolders();
+    if (librarySearchIsActive() || folders.length < 2) return;
+    const collapse = !folders.every(folder => folder.classList.contains("collapsed"));
+    const names = folders.map(folder => folder.dataset.folderName);
+    const identities = new Set(names.map(normalizeLibraryFolderIdentity));
+    // Retain saved states for groups omitted by the current visibility filter.
+    // Save ordinary collapse states and the completed group's explicit preference.
+    const unchanged = getCollapsedLibraryFolders().filter(
+        name => !identities.has(normalizeLibraryFolderIdentity(name))
+    );
+    folders.forEach(folder => setLibraryFolderCollapsed(folder, collapse));
+    saveCompletedPracticeExpansion(folders, collapse);
+    saveCollapsedLibraryFolders(collapse ? [...unchanged, ...names] : unchanged);
+    updateLibraryBulkFolderControl();
+    libraryReorderStatus(`${collapse ? "Collapsed" : "Expanded"} ${folders.length} folders in this view.`);
 }
 
 function showRenameFolderForm(event, button) {
@@ -658,7 +734,9 @@ function updateLibraryFilters() {
         );
         const subtitle = folder.querySelector(".library-folder-subtitle");
         if (activeLibrarySmartView === "unfinished" && subtitle) {
-            subtitle.textContent = `${visibleCards} quiz${visibleCards === 1 ? "" : "zes"}`;
+            subtitle.textContent = folder.classList.contains("library-folder-system")
+                ? `${visibleCards} saved review session${visibleCards === 1 ? "" : "s"} · ready to resume`
+                : `${visibleCards} quiz${visibleCards === 1 ? "" : "zes"}`;
         }
         if (hasSearchResult && folder.classList.contains("collapsed")) {
             folder.dataset.librarySearchWasCollapsed = "true";
@@ -706,7 +784,7 @@ function applyUnfinishedLibraryView() {
         );
         const reason = document.createElement("p");
         reason.className = "library-smart-match-reason";
-        const mode = record?.mode === "exam" ? "Exam" : "Study";
+        const mode = record?.mode === "Exam" ? "Exam" : "Study";
         reason.textContent = `${mode} session saved in this browser · ready to resume`;
         heading?.appendChild(reason);
     });
@@ -717,7 +795,7 @@ function applyUnfinishedLibraryView() {
     });
     const thisViewCount = document.querySelector("#libraryThisViewStat strong");
     if (thisViewCount) thisViewCount.textContent = String(count);
-    const folderCount = [...document.querySelectorAll(".library-folder")].filter(folder =>
+    const folderCount = [...document.querySelectorAll(".library-folder:not(.library-folder-system)")].filter(folder =>
         [...folder.querySelectorAll(".library-quiz-card")].some(card =>
             unfinishedIds.has(String(card.dataset.quizId))
         )
@@ -732,6 +810,13 @@ function applyUnfinishedLibraryView() {
         }
         empty.hidden = count !== 0;
     }
+    // Completed practice stays collapsed in normal browsing. In this view,
+    // reveal a matching unfinished retake without changing saved folder state.
+    document.querySelectorAll(".library-folder-completed-practice").forEach(folder => {
+        if (result.available && folder.querySelector(".library-quiz-card:not(.library-smart-view-excluded)")) {
+            setLibraryFolderCollapsed(folder, false);
+        }
+    });
     document.body.classList.add("library-smart-view-ready");
     updateLibraryFilters();
 }
@@ -860,9 +945,13 @@ document.addEventListener("DOMContentLoaded", function() {
     trackLibraryFolderMutations();
     document.querySelectorAll(".library-folder").forEach(folder => {
         const folderName = folder.getAttribute("data-folder-name");
-        if (folderName && (libraryFolderIsCollapsed(collapsedFolders, folderName) || folder.dataset.defaultCollapsed === "true")) {
-            setLibraryFolderCollapsed(folder, true);
-        }
+        if (!folderName) return;
+        // Completed practice starts collapsed, but an explicit expansion survives
+        // navigation exactly like the disclosure state of every other group.
+        const collapsed = folder.dataset.defaultCollapsed === "true"
+            ? !completedPracticeIsExpanded()
+            : libraryFolderIsCollapsed(collapsedFolders, folderName);
+        setLibraryFolderCollapsed(folder, collapsed);
     });
 
     const search = document.getElementById("librarySearch");
@@ -870,8 +959,11 @@ document.addEventListener("DOMContentLoaded", function() {
         search.addEventListener("input", function() {
             updateLibraryFilters();
             updateLibraryReorderControls();
+            updateLibraryBulkFolderControl();
         });
     }
+    document.getElementById("libraryBulkFolderToggle")?.addEventListener("click", toggleLibraryBulkFolders);
+    updateLibraryBulkFolderControl();
 
     applyUnfinishedLibraryView();
 

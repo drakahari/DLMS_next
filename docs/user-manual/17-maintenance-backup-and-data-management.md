@@ -144,6 +144,10 @@ A backup includes persistent material such as:
 - Law Study content; and
 - other persistent runtime data recorded in the backup manifest.
 
+Portable and safety backup ZIPs exclude unfinished External AI and OCR
+Matching reviews. Use **Download Draft JSON** in External AI Review & Repair
+to save those External AI edits separately.
+
 It deliberately excludes temporary uploads, transient import/staging work,
 temporary logo previews, database sidecar files, atomic working files, and
 older backup archives. An in-progress transient import should therefore be
@@ -296,7 +300,7 @@ created or changed after that snapshot can be lost, including Study history,
 settings, plans, marks, certifications, training and documents. An older backup
 without a feature's records can restore that feature to an empty collection.
 
-This source implementation uses **schema 12**, adding durable Study-mistake composition passes while preserving explicit choice order, existing content and factual history. Applications limited to schema 10 or 11 cannot open a schema-12 profile. Compatible older backups can be upgraded by the
+This source implementation uses **schema 14**, preserving saved Study and historical Exam answers after individual question deletion. Removed questions no longer receive current learning credit or practice. Schema 13 introduced Exam workspace protection; durable Study-mistake composition passes and explicit choice order remain. Applications limited to schema 13 or earlier cannot open a schema-14 profile. Original upgrades are explicitly offline: stop every previous DLMS service, WSGI worker, and other application using the exact data root. Verify those processes are stopped, then run the new binary (or source app) with `--upgrade-history-offline` and the same `QUIZAPP_DATA_DIR` configuration. The command additionally checks the normal port 9001, but cannot detect every arbitrary WSGI port or namespace. It verifies a portable pre-upgrade backup, migrates the database, and exits without launching the server. Restart normally only after success. Desktop Local performs this only in its protected backend; if older pending recovery blocks it, return to the previous Desktop version, settle the work and close normally before retrying. Compatible older backups can be upgraded by the
 supported staged restore flow, but an older application must refuse an upgraded
 database. Replacing the binary alone does not undo a database upgrade.
 
@@ -304,7 +308,7 @@ To roll back safely: stop DLMS normally; preserve the upgraded profile and a
 current backup separately; use the compatible older application and a separate
 supported data root; restore a verified **pre-upgrade backup** through that
 application; verify records/documents before choosing it as the working profile.
-This loses changes made since the old backup. Do not edit schema numbers or
+This loses changes made since the old backup. Keep the upgraded folder and Desktop browser storage separately; the previous version must restore into a separate supported data folder rather than overwrite the upgraded profile or edit its ownership marker. Do not edit schema numbers or
 manually copy individual tables to bypass compatibility checks.
 
 ## Clear saved results only
@@ -363,7 +367,8 @@ tied to the questions, and Quiz Library organization records.
 It preserves reusable source areas and configuration, including installed
 Study Packs and Content Packs, PDF & Image Import banks and drafts, Law Study
 content, settings and backgrounds, and existing backup archives. DLMS creates
-a safety backup first.
+a safety backup first. Saved marks remain as unavailable records after their
+source quizzes are removed; they are never attached to replacement questions.
 
 Because saved source banks and packs remain, you may be able to generate new
 quizzes from them later. Those new quizzes are not restorations of the deleted
@@ -374,8 +379,11 @@ published state.
 
 **Clear Imported / Source Content** removes reusable material used to create
 activities, including non-protected Content Packs, PDF & Image Import question
-and terminology banks, PDF and image-builder drafts, External AI drafts,
+and terminology banks, PDF and image-builder drafts,
 temporary uploads, and import/staging content. Protected packs remain.
+
+Unfinished External AI and OCR Matching reviews are preserved by this cleanup;
+their normal temporary lifetime still applies.
 
 Already-published quizzes are preserved. Before a removable Content Pack is
 deleted, DLMS copies dependencies needed by existing quizzes into quiz-owned

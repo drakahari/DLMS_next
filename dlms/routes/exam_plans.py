@@ -170,7 +170,7 @@ def create_exam_plan_blueprint(dependencies):
                 if not selected:
                     raise plans.PlanConflict('No eligible questions remain for this selection. Reload for current progress or choose optional additional practice.')
                 payload = [plans.learning._question_payload_from_db(cur, c['question_id']) for c in selected]
-                if not all(payload):
+                if not all(payload) or any(plans.is_hotspot_surrogate(item) for item in payload):
                     raise plans.PlanConflict('Source content changed. Reload the plan before generating practice.')
                 for number, item in enumerate(payload, 1):
                     item['number'] = number

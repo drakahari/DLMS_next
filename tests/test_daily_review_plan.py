@@ -13,6 +13,7 @@ from tests._isolation import ensure_test_data_isolation
 ensure_test_data_isolation()
 import app as dlms
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class DailyReviewPlanTests(unittest.TestCase):
@@ -53,6 +54,7 @@ class DailyReviewPlanTests(unittest.TestCase):
                                         mode="Study", was_correct=correct)
         dlms._record_learning_event(cur, event_type="exam_answer", quiz_id=quiz_id,
                                     question_id=question_id, attempt_id="exam-one",
+                                    response={"question_revision": question_revision(cur, question_id)},
                                     mode="Exam", was_correct=True)
         conn.commit()
         event_reads = []
@@ -300,6 +302,7 @@ class DailyReviewPlanTests(unittest.TestCase):
         ).fetchone()[0]
         dlms._record_learning_event(
             cur,
+            response={"question_revision": question_revision(cur, question_id)},
             event_type="exam_answer",
             quiz_id=quiz_id,
             question_id=question_id,

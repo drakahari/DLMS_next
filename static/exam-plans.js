@@ -9,6 +9,7 @@
   }));
   const form = document.getElementById('examPlanForm');
   const token = () => window.dlmsCsrfToken || document.querySelector('[name=csrf_token]')?.value;
+  // Preview and generation use the same JSON and CSRF contract; only generation creates a quiz.
   async function post(url, data) {
     const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': token()}, body: JSON.stringify(data)});
     const result = await response.json();
@@ -16,6 +17,7 @@
     return result;
   }
   if (form) {
+    // A plan can select a folder without overriding its Learning Scope exclusion.
     const warnFolders = () => {
       const selected = [...form.querySelectorAll('[name=folders]:checked')];
       const excluded = selected.filter(n => n.dataset.excluded === 'true');
@@ -33,6 +35,7 @@
       const option = document.createElement('option'); option.value = name;
       document.getElementById('planTimezones').append(option);
     }
+    // Send typed form values to the estimator without saving or editing the plan.
     document.getElementById('previewPlan').addEventListener('click', async () => {
       const status = document.getElementById('planPreview');
       if (!form.reportValidity()) return;
@@ -61,6 +64,7 @@
   function initPractice(practice) {
     if (!practice || practice.dataset.bound) return;
     practice.dataset.bound = 'true';
+    // Keep the same request ID, revision, and options when retrying an uncertain result.
     let pending = null;
     const retry = practice.querySelector('#retryPlanPractice');
     async function send() {

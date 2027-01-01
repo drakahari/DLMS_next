@@ -65,13 +65,29 @@ Each browser test owns its data root, server, Firefox profile, process, and BiDi
 context. Do not replace deterministic readiness checks with retries or fixed
 sleeps. Ensure task-owned Firefox and test-server processes are stopped after a
 failed or interrupted run. See [`tests/browser/README.md`](tests/browser/README.md)
-for the harness contract. The hosted Firefox gate runs weekly and on demand;
-ordinary pull requests use the faster non-browser gate by default.
+for the harness contract. The hosted Firefox gate and Desktop contract matrix
+run only when deliberately dispatched. Automatic GitHub Actions validation is
+one standard Ubuntu job for pull requests targeting protected `main`, including
+documentation-only pull requests. It cancels superseded runs for the same pull
+request and does not run on tag pushes, branch pushes, or scheduled timers.
+Keep local release qualification; hosted checks do not replace actual native
+package acceptance.
 
-The scheduled dependency audit checks the locked runtime, build, and test
-inputs. To reproduce it locally, install `requirements-audit.txt` in an
-isolated environment and run `python -m pip_audit --requirement` against
-`requirements-build.txt` and `requirements-test.txt`.
+The manually dispatched dependency audit checks the locked runtime, build, test and
+Desktop producer inputs. To reproduce it locally, install
+`requirements-audit.txt` in an isolated environment and run
+`python -m pip_audit --requirement` against `requirements-lock.txt`,
+`requirements-build.txt`, `requirements-test.txt` and
+`package_fedora/requirements-build-lock.txt`. Audit the exact macOS and Windows
+producer pins without resolving or installing foreign-platform wheels:
+
+```bash
+python -m pip_audit --requirement package_macos/requirements-resolved.txt --no-deps --disable-pip --strict
+python -m pip_audit --requirement package_windows_webview2/requirements-build-lock.txt --no-deps --disable-pip --strict
+```
+
+The Windows WebView2 manifest includes the Windows base manifest. The Python
+audit does not cover vendored JavaScript or every bundled native library.
 
 ## Test-data privacy
 

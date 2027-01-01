@@ -62,16 +62,8 @@ def validate_rebuild_images(payload, *, resolve_image, validate_image):
             checked.add(path)
 
 
-def equivalent_quiz_json_bytes(path, canonical):
-    """Preserve a current assessment's bytes during a no-op Rebuild only.
-
-    Fingerprints remain byte-bound. Compare the *whole* ordered assessment,
-    filling only absent player defaults; never compare just grading keys or
-    rewrite a session. Hotspots have a separate authoritative-content guard.
-    A missing/broken derived ordinary file can still be regenerated from DB.
-    Unknown fields cannot be proved reconstructible, so refuse rather than
-    silently dropping them. This is not a legacy-checkpoint compatibility path.
-    """
+def _read_regular_quiz_json_bytes(path):
+    """Read an existing local artifact without following a replacement link."""
     try:
         metadata = os.lstat(path)
     except FileNotFoundError:
@@ -83,7 +75,103 @@ def equivalent_quiz_json_bytes(path, canonical):
         opened = os.fstat(source.fileno())
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino):
             raise ValueError('Playable content changed while opening')
-        raw = source.read()
+        return source.read()
+
+
+def _fill_study_defaults(question):
+    """Fill only omitted player defaults produced by ordinary authoring."""
+    # The editor exports these fields even on the first title-only Save.
+    # Work on parsed JSON only. Never alter the bytes bound to a Study session
+    # or replace an explicit value (including null) with an assumed default.
+    # Plain-text imports supply choices but leave the player to infer type.
+    if isinstance(question.get("choices"), list) and question["choices"]:
+        question.setdefault("type", "choice")
+    if question.get("type") not in ("choice", "matching"):
+        return
+    question.setdefault("explanation", "")
+    question.setdefault("concepts", [])
+    if question["type"] == "matching" and isinstance(question.get("pairs"), list):
+        for pair in question["pairs"]:
+            if isinstance(pair, dict):
+                pair.setdefault("category", "")
+                pair.setdefault("explanation", "")
+                pair.setdefault("verification", {})
+
+
+def _remove_verified_answer_mode(question):
+    """Drop only redundant, exact External AI choice mode for comparison."""
+    if "answer_mode" not in question:
+        return True
+    if question.get("type", "choice") != "choice":
+        return False
+    correct, choices = question.get("correct"), question.get("choices")
+    if (not isinstance(correct, list) or not correct or
+            not all(isinstance(label, str) for label in correct)
+            or len(set(correct)) != len(correct) or not isinstance(choices, list)
+            or not all(isinstance(choice, dict) and type(choice.get("is_correct")) is bool
+                       and isinstance(choice.get("label"), str) for choice in choices)):
+        return False
+    labels = [choice["label"] for choice in choices]
+    flags = [choice["label"] for choice in choices if choice["is_correct"]]
+    if len(set(labels)) != len(labels) or set(flags) != set(correct):
+        return False
+    if question["answer_mode"] != ("single" if len(correct) == 1 else "multiple"):
+        return False
+    question.pop("answer_mode")
+    return True
+
+
+def same_playable_quiz_json(current_path, staged_path):
+    """Compare ordered JSON including value types, allowing omitted Study defaults."""
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON object key")
+            result[key] = value
+        return result
+
+    def ordered_shape(raw):
+        if raw is None:
+            return None
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+        if not isinstance(payload, list) or not payload or not all(
+            isinstance(question, dict) for question in payload
+        ):
+            return None
+        for question in payload:
+            if not _remove_verified_answer_mode(question):
+                return None
+            _fill_study_defaults(question)
+        # Sorting object keys leaves question/answer order alone and, unlike
+        # Python equality, distinguishes JSON true, 1, and 1.0.
+        return json.dumps(payload, sort_keys=True, allow_nan=False)
+
+    current_raw = _read_regular_quiz_json_bytes(current_path)
+    if current_raw is None:
+        return False
+    staged_raw = _read_regular_quiz_json_bytes(staged_path)
+    try:
+        current = ordered_shape(current_raw)
+        return current is not None and current == ordered_shape(staged_raw)
+    except (ValueError, RecursionError):
+        # Invalid or ambiguous JSON cannot prove that a review is still current.
+        return False
+
+
+def equivalent_quiz_json_bytes(path, canonical):
+    """Preserve a current assessment's bytes during a no-op Rebuild only.
+
+    Fingerprints remain byte-bound. Compare the *whole* ordered assessment,
+    filling only absent player defaults; never compare just grading keys or
+    rewrite a session. Hotspots have a separate authoritative-content guard.
+    A missing/broken derived ordinary file can still be regenerated from DB.
+    Unknown fields cannot be proved reconstructible, so refuse rather than
+    silently dropping them. This is not a legacy-checkpoint compatibility path.
+    """
+    raw = _read_regular_quiz_json_bytes(path)
+    if raw is None:
+        return None
     try:
         payload = json.loads(raw)
     except (ValueError, UnicodeError):
@@ -114,14 +202,15 @@ def equivalent_quiz_json_bytes(path, canonical):
     for original in payload:
         if not isinstance(original, dict):
             return None
+        original = dict(original)
+        if not _remove_verified_answer_mode(original):
+            raise UnreconstructibleQuizContent('Playable answer mode conflicts with its explicit answer key')
         kind = original.get('type', 'choice')
         allowed = question_keys | ({'pairs', 'round_size', 'direction'} if kind == 'matching' else {'choices', 'correct'})
         if set(original) - allowed:
             raise UnreconstructibleQuizContent('Playable content contains fields not reconstructible from saved records')
         item = dict(original)
         item.setdefault('type', 'choice')
-        item.setdefault('explanation', '')
-        item.setdefault('concepts', [])
         if isinstance(item.get('source'), dict):
             source = dict(item['source'])
             if set(source) - {'organization', 'dataset', 'version', 'url', 'license'}:
@@ -134,18 +223,11 @@ def equivalent_quiz_json_bytes(path, canonical):
             item.setdefault('direction', 'term_to_definition')
             if not isinstance(item.get('pairs'), list):
                 return None
-            pairs = []
             for original_pair in item['pairs']:
                 if not isinstance(original_pair, dict):
                     return None
                 if set(original_pair) - {'left', 'right', 'category', 'explanation', 'verification'}:
                     raise UnreconstructibleQuizContent('Matching content contains fields not reconstructible from saved records')
-                pair = dict(original_pair)
-                pair.setdefault('category', '')
-                pair.setdefault('explanation', '')
-                pair.setdefault('verification', {})
-                pairs.append(pair)
-            item['pairs'] = pairs
         elif item['type'] != 'choice':
             raise UnreconstructibleQuizContent('Unsupported playable question type')
         elif isinstance(item.get('choices'), list):
@@ -154,6 +236,7 @@ def equivalent_quiz_json_bytes(path, canonical):
                     return None
                 if set(choice) - {'label', 'text', 'is_correct'}:
                     raise UnreconstructibleQuizContent('Choice content contains fields not reconstructible from saved records')
+        _fill_study_defaults(item)
         normalized.append(item)
     # JSON comparison distinguishes false from 0, retains list order, and
     # includes all source/media/answer metadata. Object key order is irrelevant.
@@ -493,13 +576,13 @@ def build_quiz_html(
     # Optional logo for mode banner (left/right)
     if logo_filename:
         logo_url = html_attribute(f"/user-static/logos/{logo_filename}")
-        mode_logo = f'<img src="{logo_url}" class="mode-badge">'
+        mode_logo = f'<img src="{logo_url}" class="mode-badge" alt="">'
     else:
         mode_logo = ""
 
 
     html = f"""<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -520,16 +603,16 @@ def build_quiz_html(
 <!-- 🔹 Background is handled by /static/style.css importing /dynamic.css -->
 
 <!-- 🔹 Overlay shown when exam is paused -->
-<div id="pauseOverlay" class="pause-overlay">
+<div id="pauseOverlay" class="pause-overlay" role="dialog" aria-labelledby="pauseOverlayTitle" aria-describedby="pauseOverlayDescription" aria-hidden="true" inert>
     <div class="pause-overlay-content">
-        <h2>Exam Paused</h2>
-        <p>Your time is frozen. Click Resume to continue.</p>
+        <h2 id="pauseOverlayTitle">Exam Paused</h2>
+        <p id="pauseOverlayDescription">Your time is frozen. Click Resume to continue.</p>
         <button onclick="resumeExam()">Resume</button>
     </div>
 </div>
 
 <!-- 🔹 Everything that should blur goes inside this wrapper -->
-<div id="quizWrapper" class="blur-wrapper">
+<main id="quizWrapper" class="blur-wrapper">
     <div class="container">
 
         <!-- Readable Centered Banner -->
@@ -673,7 +756,7 @@ def build_quiz_html(
             </a>
         </div>
 </div>
-</div>
+</main>
 
 <!-- 🔹 Tell script.js which quiz + JSON file to load -->
 <script>

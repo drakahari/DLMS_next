@@ -512,6 +512,7 @@ def rollback_recorded_quiz_publication(
     return success
 
 
+# Check the database, registry, and artifacts together before deciding whether a previous publication can be kept.
 def reconcile_quiz_publication_journal(
     journal_path,
     *,
@@ -650,6 +651,7 @@ def reconcile_quiz_publications(
     return report
 
 
+# Assign source ordinals before artifacts and database rows are published so both outputs refer to the same question order.
 def normalize_quiz_question_ordinals(runtime_questions, db_questions):
     """Return publication copies with one deterministic 1-based identity.
 

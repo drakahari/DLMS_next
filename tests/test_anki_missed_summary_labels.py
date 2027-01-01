@@ -29,12 +29,13 @@ class AnkiMissedSummaryLabelTests(unittest.TestCase):
             "once": 27,
         })
 
-        self.assertRegex(html, r"Questions ever missed</span>\s*<strong>30</strong>")
-        self.assertRegex(html, r"<strong>28</strong>\s*<span>not yet revisited</span>")
-        self.assertRegex(html, r"<strong>2</strong>\s*<span>revisited later</span>")
+        self.assertRegex(html, r"Current missed-question cards</span>\s*<strong>30</strong>")
+        self.assertRegex(html, r"<strong>28</strong>\s*<span>recovery not verified</span>")
+        self.assertRegex(html, r"<strong>2</strong>\s*<span>verified recovered later</span>")
         self.assertRegex(html, r"<strong>3</strong>\s*<span>missed more than once</span>")
         self.assertIn("Repeat count overlaps revisit status.", html)
         self.assertNotRegex(html, r">\s*(?:weak|recovered)\s*<")
+        self.assertNotRegex(html, r">\s*(?:Questions ever missed|not yet revisited|revisited later)\s*<")
 
     def test_summary_metrics_are_semantically_grouped_and_theme_aware(self):
         html = self._render_summary({

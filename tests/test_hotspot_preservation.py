@@ -61,6 +61,88 @@ class HotspotPreservationTests(unittest.TestCase):
         self.assertEqual(result.json, self.client.post('/api/review-marks/save', json=data, headers=self.headers).json)
         return data
 
+    def test_hotspot_surrogates_excluded_from_all_generated_practice(self):
+        """Use the actual source pack and all six generators, plus Exam Plans."""
+        from dlms.services import exam_plans as plans, quiz_composition
+        from datetime import datetime, timezone
+        entry, path, payload = self.pack_quiz()
+        original_bytes = path.read_bytes()
+        hid = entry['id']
+        self.mark(hid)  # Direct source spatial marks remain supported.
+        ordinary, _ = self.publish(title='One real choice', questions=[{
+            'type': 'choice', 'number': 1, 'question': 'A single real choice?',
+            'concepts': payload[0]['concepts'],
+            'choices': [{'label': 'A', 'text': 'Yes', 'is_correct': True}],
+        }], kind=None)
+        with closing(dlms.get_db()) as conn, conn:
+            cur = conn.cursor()
+            hotspot_ids = {r[0] for r in cur.execute('SELECT id FROM questions WHERE quiz_id=?', (hid,))}
+            hot_id = min(hotspot_ids)
+            valid_id = cur.execute('SELECT id FROM questions WHERE quiz_id=?', (ordinary,)).fetchone()[0]
+            other_id = cur.execute('SELECT id FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()[0]
+            concept_id = cur.execute('SELECT concept_id FROM question_concepts WHERE question_id=?', (hot_id,)).fetchone()[0]
+            for qid, quiz in ((hot_id, hid), (valid_id, ordinary)):
+                for index in range(3):
+                    cur.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,session_id,mode,was_correct,occurred_at) VALUES('study_answer',?,?,?,'Study',0,'2026-10-01T12:00:00+00:00')", (quiz, qid, f'synthetic-{qid}-{index}'))
+            catalog = quiz_composition.build_mixed_quiz_catalog(cur, dlms.load_registry())
+            allowed = {row['question_id'] for row in catalog}
+            self.assertFalse(hotspot_ids & allowed)
+            self.assertIn(valid_id, allowed)
+            self.assertFalse(hotspot_ids & {c['question_id'] for c in dlms._adaptive_study_candidates(cur)})
+            schedule = dlms._review_schedule_payload(cur)
+            self.assertEqual(schedule['question_summary']['unsupported_hotspots'], 2)
+            self.assertFalse(hotspot_ids & {c['question_id'] for c in schedule['questions']})
+            config = {**plans.DEFAULTS, 'name': 'Synthetic plan', 'exam_date': '2027-01-30',
+                'calendar_timezone': 'America/Chicago', 'folders': ['uncategorized'], 'weekdays': list(range(7))}
+            report = plans.summary(cur, dict(config=config, revision=0, snapshot={}), **dlms._exam_plan_options(cur))
+            self.assertEqual(report['stats']['unavailable'], 2)
+            self.assertEqual(report['stats']['eligible'], 2)
+            self.assertFalse(hotspot_ids & {c['question_id'] for c in report['candidates']})
+            conn.commit()  # finish synthetic fixture inserts before starting plan authority
+            pid = plans.save(conn, config, generation=plans.state(cur)['generation'], known_folders=['uncategorized'],
+                snapshot=report['snapshot'], active=True, expected_dashboard=plans.dashboard_selection(cur))
+            report = plans.summary(cur, plans.get(cur, pid), **dlms._exam_plan_options(cur))
+            history_before = list(map(tuple, cur.execute('SELECT * FROM learning_events ORDER BY id')))
+        before = {e['id'] for e in dlms.load_registry()}
+        refused = self.client.post('/quiz-composer/create', data={'title': 'No surrogate', 'question_ids': [str(other_id), str(hot_id)]}, headers=self.headers)
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(before, {e['id'] for e in dlms.load_registry()})
+        routes = [
+            ('/quiz-composer/create', {'title': 'Valid mix', 'question_ids': [str(valid_id), str(other_id)]}),
+            ('/adaptive-study/generate', {'question_count': 20}),
+            ('/smart-review/generate', {'question_count': 20}),
+            ('/concept-review/generate', {'question_count': 20, 'concept_id': concept_id}),
+            ('/spaced-review/generate', {'question_count': 20, 'scope': 'due'}),
+            ('/native-spaced-review/generate', {'question_count': 20}),
+        ]
+        def verify(url):
+            generated = next(e for e in dlms.load_registry() if url.endswith(e['html']))
+            items = json.loads(Path(dlms.DATA_FOLDER, dlms._quiz_artifact_names(generated)[1]).read_text())
+            self.assertTrue(items)
+            self.assertTrue(any(q.get('question') == 'A single real choice?' for q in items))
+            self.assertFalse(any(q.get('question', '').endswith('[Image hotspot]') for q in items))
+        for route, data in routes:
+            with self.subTest(route=route):
+                response = self.client.post(route, data=data, headers=self.headers)
+                self.assertEqual(response.status_code, 302, response.data[:300])
+                verify(response.location)
+        plan_response = self.client.post(f'/api/exam-plans/{pid}/generate', json={
+            'request_id': 'synthetic-hotspot-plan-0001', 'revision': report['plan']['revision'],
+            'generation': report['generation'], 'fingerprint': report['fingerprint'], 'mode': 'focused', 'count': 20,
+        }, headers=self.headers)
+        self.assertEqual(plan_response.status_code, 200, plan_response.json)
+        verify(plan_response.json['url'])
+        with closing(dlms.get_db()) as conn:
+            self.assertEqual(history_before, list(map(tuple, conn.execute('SELECT * FROM learning_events ORDER BY id'))))
+        self.assertEqual(path.read_bytes(), original_bytes)
+        self.assertEqual(self.client.post('/api/review-marks/context', json={'quiz_id': hid, 'fingerprint': self.fingerprint(hid)}, headers=self.headers).status_code, 200)
+        # Even if a caller bypasses selection the final publisher rejects the
+        # reserved marker; previously saved/direct spatial quizzes are untouched.
+        with self.assertRaisesRegex(ValueError, 'Image hotspots'):
+            dlms._publish_quiz('Invalid generated copy', [{'type': 'choice', 'number': 1,
+                'question': 'Find target [Image hotspot]', 'choices': [{'label': 'A', 'text': 'Target', 'is_correct': True}]}],
+                generation_kind='adaptive_study')
+
     def test_actual_image_pack_marks_and_rebuild_preserve_exact_runtime_and_database(self):
         entry, path, payload = self.pack_quiz()
         self.mark(entry['id'])
@@ -81,6 +163,126 @@ class HotspotPreservationTests(unittest.TestCase):
         self.assertEqual(result['failed'], [], result)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(json.loads(path.read_bytes()), payload)
+
+    def exam(self, entry, questions, attempt_id, answers):
+        details = []
+        for ordinal, question in enumerate(questions, 1):
+            point, correct = answers[question['target']['type']]
+            details.append(dict(attemptQuestionNumber=ordinal, questionType='hotspot',
+                                selected=point, wasCorrect=correct))
+        score = sum(item['wasCorrect'] for item in details)
+        return dict(quizId=entry['id'], attemptId=attempt_id, mode='Exam',
+                    score=score, total=2, percent=score * 50,
+                    responseDetails=details, missedDetails=[])
+
+    def post_exam(self, data, expected=200):
+        response = self.client.post('/record_attempt', json=data, headers=self.headers)
+        self.assertEqual(response.status_code, expected, response.json)
+        return response.json
+
+    def test_exam_rejects_forged_hotspot_grades_and_choice_surrogate(self):
+        entry, path, questions = self.pack_quiz()
+        before = self.database()
+        cases = [(dict(x=0, y=1), True), (dict(x=.25, y=.5), False),
+                 (None, True), ([dict(x=.25, y=.5)], True)]
+        for index, (point, claimed) in enumerate(cases):
+            with self.subTest(point=point):
+                data = self.exam(entry, questions, f'forged-{index}', {
+                    'circle': (point, claimed), 'polygon': (None, False)})
+                self.post_exam(data, 400)
+        data = self.exam(entry, questions, 'surrogate', {
+            'circle': (None, True), 'polygon': (None, True)})
+        for response in data['responseDetails']:
+            response.update(questionType='choice', selected=['A'])
+        self.post_exam(data, 400)
+        self.assertEqual(self.database(), before)
+
+    def test_exam_saved_grade_and_missed_review_use_the_same_saved_targets(self):
+        entry, path, questions = self.pack_quiz()
+        circle = next(i for i, q in enumerate(questions, 1) if q['target']['type'] == 'circle')
+        polygon = 3 - circle
+        outside = dict(x=1, y=0)
+        for attempt, point in [('outside', outside), ('unanswered', None)]:
+            data = self.exam(entry, questions, attempt, {
+                'circle': (dict(x=.25, y=.5), True), 'polygon': (point, False)})
+            # Use runtime ordinals even if responses arrive out of order.
+            data['responseDetails'].reverse()
+            if point:
+                data['missedDetails'] = [dict(attemptQuestionNumber=polygon, questionType='hotspot',
+                    hotspot=dict(selected=point, target=dict(type='circle', x=1, y=0, radius=.1),
+                                 targetLabel='Untrusted', imageUrl='/wrong'))]
+            self.post_exam(data)
+            self.assertTrue(self.post_exam(data)['already_recorded'])
+            summary = self.client.get('/api/attempts/' + attempt).json
+            self.assertEqual((summary['score'], summary['total'], summary['percent']), (1, 2, 50))
+            missed = self.client.get('/api/missed_questions?attempt=' + attempt).json
+            self.assertEqual([item['attempt_question_number'] for item in missed], [polygon])
+            question = questions[polygon - 1]
+            snapshot = missed[0]['response_data']
+            self.assertEqual(snapshot['selected'], point)
+            self.assertEqual(snapshot['target'], question['target'])
+            self.assertEqual(snapshot['targetLabel'], question['target_label'])
+            self.assertEqual(snapshot['imageUrl'], question['image_url'])
+            self.assertEqual(missed[0]['selected_text'], 'Image location selected' if point else '[No answer]')
+        before = self.database()
+        questions[circle - 1]['target']['x'] = .8
+        path.write_text(json.dumps(questions))
+        self.assertTrue(self.post_exam(data)['already_recorded'])
+        self.post_exam(dict(data, attemptId='new-answer'), 400)
+        data['responseDetails'][0]['selected'] = dict(x=.01, y=.01)
+        self.post_exam(data, 400)
+        self.assertEqual(self.database(), before)
+
+    def test_exam_uses_unrounded_circle_boundary_and_saves_both_misses(self):
+        entry, path, questions = self.pack_quiz()
+        circle = next(q for q in questions if q['target']['type'] == 'circle')
+        circle['target']['radius'] = .1199999
+        path.write_text(json.dumps(questions))
+        # This point would be marked correct if the radius were rounded to six places.
+        data = self.exam(entry, questions, 'precision', {
+            'circle': (dict(x=.37, y=.5), False), 'polygon': (None, False)})
+        self.post_exam(data)
+        self.assertEqual(self.client.get('/api/attempts/precision').json['score'], 0)
+        missed = self.client.get('/api/missed_questions?attempt=precision').json
+        self.assertEqual([m['attempt_question_number'] for m in missed], [1, 2])
+        self.assertEqual([m['response_data']['target'] for m in missed],
+                         [q['target'] for q in questions])
+
+    def test_exam_rejects_invalid_or_misaligned_registered_geometry(self):
+        entry, path, questions = self.pack_quiz()
+        data = self.exam(entry, questions, 'unsafe', {
+            'circle': (dict(x=.25, y=.5), True), 'polygon': (None, False)})
+        before = self.database()
+        invalid = copy.deepcopy(questions)
+        invalid[0]['target'] = dict(type='circle', x=True, y=.5, radius=.1)
+        path.unlink()
+        self.post_exam(data, 400)
+        for contents in ('{', json.dumps(questions[::-1]), json.dumps(invalid)):
+            with self.subTest(contents=contents[:20]):
+                path.write_text(contents)
+                self.post_exam(data, 400)
+        self.assertEqual(self.database(), before)
+
+    def test_exam_mixed_multi_select_and_hotspot(self):
+        self.pack_quiz()
+        dataset = dlms.load_content_pack_image_dataset(PACK_ID, 'lab_targets')
+        dataset['questions'] = [dict(type='hotspot', question='Find blue',
+                                     image_id='lab_diagram', hotspot_id='blue_circle')]
+        with dlms.app.test_request_context():
+            runtime, saved = dlms._quiz_dataset_runtime(PACK_ID, dataset)
+        multi = dict(self.choice(multi=True), number=2)
+        qid, _ = dlms._publish_quiz('Mixed Exam', runtime + [multi], saved + [multi])
+        data = dict(quizId=qid, attemptId='mixed', mode='Exam', score=1, total=2, percent=50,
+                    responseDetails=[
+                        dict(attemptQuestionNumber=1, questionType='hotspot',
+                             selected=dict(x=0, y=0), wasCorrect=False),
+                        dict(attemptQuestionNumber=2, questionType='choice',
+                             selected=['B', 'A'], wasCorrect=True)])
+        self.post_exam(data)
+        missed = self.client.get('/api/missed_questions?attempt=mixed').json
+        self.assertEqual([item['attempt_question_number'] for item in missed], [1])
+        data['responseDetails'][1]['selected'] = ['A']
+        self.post_exam(dict(data, attemptId='partial'), 400)
 
     def save_hotspot_history(self, qid, payload):
         claim = dict(quizId=qid, sessionId='hotspot-history', owner='hotspot-owner',

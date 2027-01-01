@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import learning, study_sessions as study
 from .attempts import LEARNING_QUESTION_TYPES
 from .learning_scope import build_learning_scope
-from .question_identity import is_generated_question, canonical_learning_identity
+from .question_identity import is_generated_question, is_hotspot_surrogate, canonical_learning_identity, valid_question_uid
 from .quiz_mutations import quiz_folder_identity_key
 
 
@@ -302,7 +302,8 @@ def catalog(cur, config, registry, folders, *, data_folder, quiz_folder, artifac
         revision = study.question_revision(cur, qid)
         revisions[qid] = revision
         members[str(qid)] = dict(uid=row['question_uid'], quiz_id=row['quiz_id'], title=row['quiz_title'],
-                                folder=folder, revision=revision, available=bool(quizzes[row['quiz_id']]['url']) and (row['question_type'] or 'choice') in LEARNING_QUESTION_TYPES and media_available(row['media_json']))
+                                folder=folder, revision=revision, available=bool(quizzes[row['quiz_id']]['url']) and not is_hotspot_surrogate(row)
+                                and (row['question_type'] or 'choice') in LEARNING_QUESTION_TYPES and media_available(row['media_json']))
     return rows, members, quizzes, revisions
 
 
@@ -310,7 +311,7 @@ def coverage(cur, members, revisions, now):
     """One factual scan; revisions cached by quiz. Facts never become learning events."""
     history, reviewed, before, full, focused, partial, assisted = set(), set(), set(), set(), set(), set(), set()
     first_mistake, corrected = set(), set()
-    quiz_revisions, contiguous = {}, {}
+    quiz_revisions, contiguous, evidence_cache, source_cache = {}, {}, {}, {}
     sessions = {row['id']: row for row in cur.execute('SELECT * FROM study_sessions')}
     responses = {}
     for row in cur.execute('SELECT * FROM study_responses ORDER BY session_id,sequence'):
@@ -323,7 +324,7 @@ def coverage(cur, members, revisions, now):
                 break
             sequence = record['sequence']
         contiguous[sid] = sequence
-        if not records or len(records) != records[-1]['sequence']:
+        if not records or len(records) != sequence:
             continue
         try:
             manifest = json.loads(session['manifest_json'])
@@ -333,11 +334,31 @@ def coverage(cur, members, revisions, now):
         qz = session['quiz_id']
         if qz not in quiz_revisions:
             quiz_revisions[qz] = study.assessment_revision(cur, qz)
-        unchanged = quiz_revisions[qz] == session['assessment_revision']
+        unchanged = (quiz_revisions[qz] == session['assessment_revision']
+                     and all(r['live_question_id'] == r['question_id'] for r in records))
+        def current(record, item):
+            ordinal = record['ordinal']
+            if (not item or type(ordinal) is not int or not 1 <= ordinal <= len(manifest)
+                    or manifest[ordinal - 1] != item or item.get('id') != record['question_id']
+                    or record['live_question_id'] != record['question_id']):
+                return False
+            proof = study.study_question_evidence_matches(
+                cur, item, question_id=record['question_id'], quiz_id=qz, cache=evidence_cache)
+            if proof is not None:
+                return proof
+            # Missing per-item evidence cannot rescue an older quiz revision.
+            if not unchanged:
+                return False
+            if item.get('source_id'):
+                return study.verified_recorded_source_revision(
+                    cur, record['question_id'], item['source_id'], item.get('source_revision'), cache=source_cache)
+            return True
         latest, first, corrections, actions = {}, {}, set(), set()
         complete_ids = {record['question_id'] for record in records if record['kind'] == 'response' and record['was_correct'] is not None}
         finished = bool(session['completed_at']) and {item['id'] for item in manifest} <= complete_ids
         for record in records:
+            if record['live_question_id'] != record['question_id']:
+                continue
             item = mapping.get(record['question_id'], {})
             source = item.get('source_id') or record['question_id']
             if str(source) not in members:
@@ -354,7 +375,7 @@ def coverage(cur, members, revisions, now):
                     corrections.add(source)
                 history.add(source)
                 stamp = learning._parse_learning_datetime(record['saved_at'])
-                if unchanged and stamp and stamp < now and (not item.get('source_id') or item.get('source_revision') == revisions.get(source)):
+                if stamp and stamp < now and current(record, item):
                     before.add(source)
             else:
                 actions.add(source)
@@ -362,7 +383,7 @@ def coverage(cur, members, revisions, now):
             if record['was_correct'] is None:
                 continue
             item = mapping[record['question_id']]
-            if not unchanged or (item.get('source_id') and item.get('source_revision') != revisions.get(source)):
+            if not current(record, item):
                 continue
             reviewed.add(source)
             if first.get(source) == 0:
@@ -374,7 +395,7 @@ def coverage(cur, members, revisions, now):
                 before.add(source)
             if source in actions:
                 assisted.add(source)
-            if finished:
+            if finished and unchanged:
                 (full if session['purpose'] == 'regular' else focused).add((qz, session['assessment_revision']) if session['purpose'] == 'regular' else sid)
             else:
                 partial.add(sid)
@@ -382,7 +403,7 @@ def coverage(cur, members, revisions, now):
                 first_mistake=len(first_mistake), corrected=len(corrected)), reviewed, before, contiguous
 
 
-def recorded_answer_sources(cur, members):
+def recorded_answer_sources(cur, members, *, answer_events=None):
     """Historical answer presence for labels only; never feeds learning estimates.
 
     Exact rows or explicit generated lineage only. No identical-text inference,
@@ -392,14 +413,42 @@ def recorded_answer_sources(cur, members):
     result = set()
     for row in cur.execute("""SELECT q.id,q.is_generated_copy,q.source_question_uid
         FROM questions q JOIN (
-          SELECT question_id FROM study_responses WHERE kind='response'
-          UNION SELECT question_id FROM study_legacy_responses
-          UNION SELECT question_id FROM attempt_answers
+          SELECT live_question_id AS question_id FROM study_responses WHERE kind='response'
+          UNION SELECT live_question_id FROM study_legacy_responses
+          UNION SELECT live_question_id FROM attempt_answers
         ) f ON f.question_id=q.id"""):
         if not row['is_generated_copy'] and str(row['id']) in members:
             result.add(row['id'])
         elif row['is_generated_copy'] and row['source_question_uid'] in by_uid:
             result.add(by_uid[row['source_question_uid']])
+    # Contemporary Exam receipts live in learning_events, not attempt_answers.
+    # Use the same revision-verified events as the planner; a learning reset
+    # deletes them, so this label never replays or reconstructs discarded facts.
+    if answer_events is None:
+        answer_events = learning._deduplicated_learning_answer_events(cur)
+    exam_proofs = {}
+    for event in answer_events:
+        if event['event_type'] != 'exam_answer' or event['mode'] != 'Exam' or event['was_correct'] is None:
+            continue
+        proof = json.loads(event['response_json'])
+        uid = proof.get('question_uid')
+        if uid is not None and not valid_question_uid(uid):
+            continue
+        exam_proofs.setdefault(event['question_id'], set()).add(uid)
+    if exam_proofs:
+        for row in cur.execute("""SELECT id,is_generated_copy,source_question_uid,question_uid
+            FROM questions WHERE id IN (
+                SELECT question_id FROM learning_events WHERE event_type='exam_answer'
+            )"""):
+            proofs = exam_proofs.get(row['id'], set())
+            # Older verified receipts may have revision proof alone. If a UID
+            # was captured, it must still describe this exact question.
+            if row['question_uid'] not in proofs and None not in proofs:
+                continue
+            if not row['is_generated_copy'] and str(row['id']) in members:
+                result.add(row['id'])
+            elif row['is_generated_copy'] and row['source_question_uid'] in by_uid:
+                result.add(by_uid[row['source_question_uid']])
     return result
 
 
@@ -427,13 +476,18 @@ def summary(cur, plan, *, registry, folders, excluded, data_folder, quiz_folder,
         member['excluded'] = member['folder'] in set(excluded)
     all_keys = {quiz_folder_identity_key(entry.get('folder')) for entry in registry} | {'uncategorized'}
     omitted = all_keys - set(config['folders']) | set(excluded)
-    scope = build_learning_scope(cur, registry, omitted)
-    events = learning._deduplicated_learning_answer_events(cur)
+    # A Plan is an explicit curriculum even when all folders are selected.
+    # Never infer unlinked generated-copy lineage based on another folder's
+    # presence, and keep each unlinked legacy source slot independent.
+    scope = build_learning_scope(cur, registry, omitted, force_scope=True)
+    events = [event for event in learning._deduplicated_learning_answer_events(cur)
+              if event['question_id'] in scope.eligible_question_ids]
     topics = lambda c, now=None, answer_events=None: learning._learning_topics_with_retention(c, now=now, answer_events=answer_events,
         learning_intelligence_topics=lambda c, **kw: learning._learning_intelligence_topics(c, scope=scope, **kw))
-    candidates = learning._adaptive_study_candidates(cur, now=now, scope=scope, answer_events=events, learning_topics_with_retention=topics)
-    # Legacy text grouping is useful to the existing ranker, but is not proof
-    # that two curriculum rows are the same question. Keep their plan slots distinct.
+    candidates = learning._adaptive_study_candidates(cur, now=now, scope=scope, answer_events=events,
+        learning_topics_with_retention=topics, separate_legacy_sources=True)
+    # Each curriculum slot remains distinct, even if explicit lineage groups
+    # multiple sources; unlinked legacy rows have already been separated.
     row_by_id = {row['id']: row for row in rows}
     expanded = []
     for candidate in candidates:
@@ -446,7 +500,8 @@ def summary(cur, plan, *, registry, folders, excluded, data_folder, quiz_folder,
                              'question_number': source['question_number'], 'source_question_ids': [qid],
                              'legacy_grouped': len(source_ids) > 1})
     candidates = expanded
-    schedules = learning._native_spaced_repetition_schedule(cur, now=now, scope=scope, answer_events=events)['questions']
+    schedules = learning._native_spaced_repetition_schedule(cur, now=now, scope=scope, answer_events=events,
+        separate_legacy_sources=True)['questions']
     stats, reviewed, covered_before, contiguous = coverage(cur, members, revisions, midnight)
     question_keys = {row['id']: canonical_learning_identity(row) for row in rows}
     evidence_by_key = {}
@@ -543,7 +598,7 @@ def summary(cur, plan, *, registry, folders, excluded, data_folder, quiz_folder,
                 fit=fit, outstanding=len(outstanding), workload=round(workload,1), low=round(len(outstanding)*config['pace_low']*factor,1),
                 high=round(len(outstanding)*config['pace_high']*factor,1), capacity=round(capacity,1), shortfall=round(max(0,workload-capacity),1),
                 coverage_shortfall=max(0,len(needs)*config['pace']*factor-capacity), estimated_batch=round(len(selected)*config['pace']*factor,1))
-    result['breakdown'] = selected_breakdown(selected, needs=needs, recorded=recorded_answer_sources(cur, members) if selected else set(), missed=missed, due=due)
+    result['breakdown'] = selected_breakdown(selected, needs=needs, recorded=recorded_answer_sources(cur, members, answer_events=events) if selected else set(), missed=missed, due=due)
     result['shortfall_rounded'] = (max(5, round(result['shortfall']/5)*5) if result['shortfall'] >= 5 else math.ceil(result['shortfall']))
     result['estimate_available'] = bool(ids)
     if not ids:

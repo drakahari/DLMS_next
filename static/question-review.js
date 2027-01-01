@@ -17,6 +17,7 @@
   const reviewForm = document.getElementById("pdfReviewForm");
   const labels = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+  // A reviewer approved the previous question and answer set, not later edits.
   function resetCorrectnessConfirmation(card) {
     if (reviewForm?.dataset.reviewResetConfirmationOnEdit !== "true") return;
     const confirmation = card.querySelector(
@@ -43,6 +44,7 @@
     return [...card.querySelectorAll('[data-pdf-role="choice-row"]')];
   }
 
+  // Normalize text for comparisons without changing what the reviewer typed.
   function normalizedReviewText(value) {
     return String(value || "")
       .normalize("NFKC")
@@ -65,6 +67,7 @@
     });
   }
 
+  // Bulk confirmation is a convenience check. The server validates the submitted draft again.
   function currentQuestionIsStructurallyValid(card) {
     if (card.querySelector('[data-pdf-role="delete"]')?.checked) {
       return { valid: false, reason: "excluded" };
@@ -81,9 +84,13 @@
     if (rows.length < 2 || rows.length > 26) {
       return { valid: false, reason: "needs 2–26 choices" };
     }
-    const choiceTexts = rows.map((row) =>
-      normalizedReviewText(row.querySelector('[data-pdf-role="choice"]')?.value),
-    );
+    const choiceTexts = rows.map((row) => {
+      const text = row.querySelector('[data-pdf-role="choice"]')?.value || "";
+      // PDF choices may differ only by a unit, sign or significant punctuation.
+      return reviewForm?.dataset.reviewExactChoices === "true"
+        ? text.normalize("NFC").trim().replace(/\s+/g, " ")
+        : normalizedReviewText(text);
+    });
     if (choiceTexts.some((value) => !value)) {
       return { valid: false, reason: "has an empty choice" };
     }
@@ -133,6 +140,7 @@
     if (status) status.textContent = message;
   }
 
+  // Choice labels follow display order; stable row keys keep feedback with the original choice.
   function syncChoiceEditor(card) {
     const rows = choiceRows(card);
     const mode =
@@ -223,6 +231,7 @@
     return row;
   }
 
+  // Filtering changes visibility, not the existing selection or exclusion flags.
   document.querySelectorAll(".pdf-import-filter-row button").forEach((button) => {
     button.addEventListener("click", () => {
       document
@@ -275,6 +284,7 @@
       if (box) box.checked = false;
     });
   });
+  // Confirm only eligible cards and report exactly why the others were skipped.
   confirmSelectedButton?.addEventListener("click", () => {
     const selected = selectedCards();
     const confirmed = [];
@@ -316,6 +326,7 @@
   });
 
   cards.forEach((card) => {
+    // Keep the checked choice across modes, but do not silently drop extra correct answers.
     const modeSelect = card.querySelector('[data-pdf-role="answer-mode"]');
     let previousMode = modeSelect?.value || "single";
     modeSelect?.addEventListener("change", () => {
@@ -405,7 +416,8 @@
   updateSelectionCount();
 
   if (reviewForm) {
-    reviewForm.addEventListener("submit", () => {
+    // Serialize the final display order and explicit correctness decisions, including hidden cards.
+    const serializeReview = () => {
       const payload = [];
       document.querySelectorAll(".pdf-import-question-card").forEach((card) => {
         const choices = [];
@@ -454,6 +466,8 @@
       });
       const hidden = document.getElementById("pdfReviewPayload");
       if (hidden) hidden.value = JSON.stringify(payload);
-    });
+    };
+    reviewForm.addEventListener("submit", serializeReview);
+    reviewForm.addEventListener("dlms:serialize-review", serializeReview);
   }
 })();

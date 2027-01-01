@@ -85,7 +85,7 @@ through these execution tools; no model/speed technical attestation is claimed.
 Source closure was independently examined here through code/test/hash inspection.
 The separate retained remediation reviewer found and verified correction of the
 missed-snapshot mismatch, legacy retry compatibility and writable ZIP flush
-access. Its [review record](/home/drak/.cache/dlms-audit-remediation-20261008/reports/independent-review.json)
+access. Its [review record](~/.cache/dlms-audit-remediation-20261008/reports/independent-review.json)
 reports no substantiated remaining issue within that batch; it is supporting
 evidence, not a substitute for this reassessment.
 
@@ -105,7 +105,7 @@ Counts summarize specific evidence; they do not measure completeness.
 
 ### Packaged restore substance
 
-The [first acceptance](/home/drak/.cache/dlms-package-restore-20261009-dg77n26s/reports/acceptance.md)
+The [first acceptance](~/.cache/dlms-package-restore-20261009-dg77n26s/reports/acceptance.md)
 preserved 214 quizzes, 7,642 questions, nine Study sessions, 623 responses and
 809 legacy responses; no certifications/PDFs existed there. Two separately
 labeled disposable quizzes then proved wrong → correct Study facts and Finish
@@ -113,8 +113,8 @@ acknowledgement, plus reduced reversed matching Exam persistence. Subsequent
 refresh/restart and second-profile restore retained them. Original owner-copy
 rows remained present; no production record was answered or edited.
 
-The [certification acceptance](/home/drak/.cache/dlms-package-cert-restore-20261009-5tor34c7/reports/acceptance.md)
-and [final verification](/home/drak/.cache/dlms-package-cert-restore-20261009-5tor34c7/reports/final-verification.json)
+The [certification acceptance](~/.cache/dlms-package-cert-restore-20261009-5tor34c7/reports/acceptance.md)
+and [final verification](~/.cache/dlms-package-cert-restore-20261009-5tor34c7/reports/final-verification.json)
 compare all 28 table counts and full digests for 24 non-runtime-state tables.
 Runtime restore generations intentionally change. Nine badges, nine current
 certificate references and one training-evidence reference retained their roles:
@@ -302,12 +302,12 @@ executed during the present task.
 
 - [Original/remediation evidence and failure history](../2026-10-08/remediation.md)
 - [Current change-to-documentation checklist](../../user-manual/UPDATE-COVERAGE-3.3.0.md)
-- [Documentation completion](/home/drak/.cache/dlms-documentation-20261009-rjfygunb/reports/completion.md)
-- [Remediation final inventory](/home/drak/.cache/dlms-audit-remediation-20261008/reports/final-inventory.json)
-- [Full non-browser log](/home/drak/.cache/dlms-audit-remediation-20261008/logs/non-browser-final-3.log)
-- [Full Firefox log](/home/drak/.cache/dlms-audit-remediation-20261008/logs/browser-final-3.log)
-- [Package learning restore acceptance](/home/drak/.cache/dlms-package-restore-20261009-dg77n26s/reports/acceptance.md)
-- [Package certification restore acceptance](/home/drak/.cache/dlms-package-cert-restore-20261009-5tor34c7/reports/acceptance.md)
+- [Documentation completion](~/.cache/dlms-documentation-20261009-rjfygunb/reports/completion.md)
+- [Remediation final inventory](~/.cache/dlms-audit-remediation-20261008/reports/final-inventory.json)
+- [Full non-browser log](~/.cache/dlms-audit-remediation-20261008/logs/non-browser-final-3.log)
+- [Full Firefox log](~/.cache/dlms-audit-remediation-20261008/logs/browser-final-3.log)
+- [Package learning restore acceptance](~/.cache/dlms-package-restore-20261009-dg77n26s/reports/acceptance.md)
+- [Package certification restore acceptance](~/.cache/dlms-package-cert-restore-20261009-5tor34c7/reports/acceptance.md)
 - [Current dashboard image](../../../static/help_assets/dashboard.webp)
 - [Training image](../../../static/help_assets/certifications-training-library.webp)
 - [Expanded Study history image](../../../static/help_assets/study-history-expanded.webp)

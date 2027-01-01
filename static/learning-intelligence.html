@@ -6,6 +6,10 @@
 <title>Learning Intelligence — DLMS</title>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="icon" href="/static/favicon.ico">
+<style>
+/* Action links and flex rows have explicit display rules in the shared stylesheet. */
+[data-review-action-result][hidden] { display: none !important; }
+</style>
 </head>
 <body class="dashboard-home learning-intelligence-page">
 <div class="dashboard-shell">
@@ -47,6 +51,13 @@
   <a class="build-secondary-link" href="/learning-scope">Manage Learning Scope</a>
 </section>
 
+<section class="dashboard-panel learning-intelligence-actions-panel">
+  <div class="learning-intelligence-panel-head">
+    <div><div class="build-eyebrow">SUBJECT STUDY GUIDE</div><h2>AI Study Package</h2><p>Review the saved evidence of your missed questions in one or more subject folders, then download one document for the AI tutor of your choice. DLMS will not send anything automatically.</p></div>
+    <a class="build-secondary-link" href="/ai-study-package">Prepare AI Study Package</a>
+  </div>
+</section>
+
 <section class="learning-intelligence-summary" aria-label="Learning intelligence summary">
   <article class="dashboard-stat-card"><span>TOPICS WITH EVIDENCE</span><strong id="liEvidenceTopics">—</strong><small id="liEvidenceNote">of — concepts</small></article>
   <article class="dashboard-stat-card"><span>AVERAGE ACCURACY</span><strong id="liAverageAccuracy">—</strong><small>across topics with evidence</small></article>
@@ -56,9 +67,14 @@
 
 <section class="dashboard-panel learning-intelligence-panel">
   <div class="learning-intelligence-panel-head">
-    <div><div class="build-eyebrow">CROSS-QUIZ PERFORMANCE</div><h2>Concept performance</h2><p>Coverage spans tagged source quizzes. Study responses are de-duplicated by session/question so repeated clicks do not inflate evidence.</p></div>
-    <button class="build-secondary-link" id="liModelButton" type="button">How mastery works</button>
+    <div><div class="build-eyebrow">CROSS-QUIZ PERFORMANCE</div><h2 id="liConceptTitle">Concept performance</h2></div>
+    <button class="build-secondary-link" id="liConceptToggle" type="button" aria-expanded="true" aria-controls="liConceptBody">Collapse concepts</button>
   </div>
+  <div id="liConceptBody" role="region" aria-labelledby="liConceptTitle">
+    <div class="learning-intelligence-panel-head">
+      <p>Coverage spans tagged source quizzes. Study responses are de-duplicated by session/question so repeated clicks do not inflate evidence.</p>
+      <button class="build-secondary-link" id="liModelButton" type="button">How mastery works</button>
+    </div>
   <div class="learning-intelligence-toolbar" id="liToolbar">
     <div class="learning-intelligence-filters" role="group" aria-label="Topic filters">
       <button type="button" class="active" data-li-filter="all" aria-pressed="true">All</button>
@@ -82,6 +98,7 @@
       <thead><tr><th scope="col">Concept</th><th scope="col">Coverage</th><th scope="col">Results</th><th scope="col">Accuracy</th><th scope="col">Trend</th><th scope="col">Mastery</th><th scope="col">Practice</th></tr></thead>
       <tbody id="liRows"></tbody>
     </table>
+  </div>
   </div>
 </section>
 
@@ -113,6 +130,12 @@
     <button class="build-primary-button" id="liSmartReviewButton" type="submit">Start Smart Review</button>
     <span id="liSmartReviewNote">Uses the weakest tagged concepts first.</span>
   </form>
+  <p id="liSmartReviewStatus" role="status" aria-live="polite"></p>
+  <div id="liSmartReviewAlternatives" class="mixed-builder-bulk-actions" data-review-action-result hidden>
+    <a class="build-secondary-link" href="/library">Practice from Quiz Library</a>
+    <a class="build-secondary-link" href="/learning-scope">Check Learning Scope</a>
+  </div>
+  <a id="liSmartReviewStart" class="build-secondary-link" data-dlms-quick-start="study" data-review-action-result hidden></a>
 </section>
 
 <section class="dashboard-panel learning-intelligence-weak-panel">
@@ -134,6 +157,42 @@
 </div>
 <script>
 const state={topics:[],filter:'all',model:{},hasEvidence:true,showZeroEvidence:false};
+// Review generation is a deliberate form action. Keep errors and the named saved quiz in place.
+document.addEventListener('submit', async event => {
+ const form = event.target;
+ const smart = form.matches('form[action="/smart-review/generate"]');
+ if (!smart && !form.matches('.li-concept-review-form')) return;
+ event.preventDefault();
+ const button = form.querySelector('button[type=submit]');
+ if (button.disabled) return;
+ const status = smart ? document.getElementById('liSmartReviewStatus') : form.querySelector('[data-concept-status]');
+ const next = smart ? document.getElementById('liSmartReviewStart') : form.querySelector('[data-dlms-quick-start]');
+ const alternatives = smart ? document.getElementById('liSmartReviewAlternatives') : null;
+ button.disabled = true;
+ if (alternatives) alternatives.hidden = true;
+ next.hidden = true;
+ status.textContent = 'Preparing focused review…';
+ try {
+  const response = await fetch(form.action, {
+   method: 'POST', headers: {'Accept': 'application/json'}, body: new FormData(form)
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'The review could not be prepared.');
+  const destination = new URL(result.url, location.href);
+  if (destination.origin !== location.origin || !destination.pathname.startsWith('/quizzes/')) {
+   throw new Error('The saved review link is unavailable. Check Quiz Library.');
+  }
+  status.textContent = smart ? `${result.title} is ready. It uses qualifying weak topics.` : `${result.title} is ready.`;
+  next.href = destination.href;
+  next.textContent = `Start Study: ${result.title}`;
+  next.hidden = false;
+ } catch (error) {
+  status.textContent = error instanceof SyntaxError ? 'The review could not be prepared. Reload and try again.' : error.message;
+  if (alternatives) alternatives.hidden = false;
+ } finally {
+  button.disabled = false;
+ }
+});
 const pct=v=>v==null?'—':`${Math.round(v)}%`;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function render(){
@@ -153,12 +212,12 @@ function render(){
    :`${Number(t.trend_delta)>0?'+':''}${Math.round(Number(t.trend_delta||0))} points · last ${t.trend_window_size} vs prior ${t.trend_window_size}`;
   return `<tr>
  <td><strong>${esc(t.name)}</strong><small>Shared across quizzes</small></td>
- <td><strong>${t.question_count} question${t.question_count===1?'':'s'}</strong><small>${t.quiz_count} source quiz${t.quiz_count===1?'':'zes'}</small></td>
+ <td><strong>${t.coverage_question_count ? `${t.coverage_answered_count} of ${t.coverage_question_count} source questions answered` : 'No tagged source questions'}</strong><small>${t.quiz_count} source quiz${t.quiz_count===1?'':'zes'}</small>${t.limited_coverage?'<small>Limited coverage. Repeats do not broaden coverage.</small>':''}</td>
  <td><strong>${t.evidence} response${t.evidence===1?'':'s'}</strong><small>${t.answered_question_count} distinct question${t.answered_question_count===1?'':'s'} answered</small><small>${t.correct} correct · ${t.incorrect} incorrect</small><small>${t.attempt_count} exam attempt${t.attempt_count===1?'':'s'} · ${t.study_session_count} study session${t.study_session_count===1?'':'s'}</small></td>
  <td><span class="li-score ${t.accuracy!=null&&t.accuracy<60?'low':''}">${pct(t.accuracy)} overall</span><small>${t.recent_accuracy==null?'No recent evidence':`${pct(t.recent_accuracy)} recent · last ${t.recent_evidence}`}</small></td>
  <td><span class="li-trend li-trend-${t.trend}">${esc(t.trend_label)}</span><small>${esc(trendDetail)}</small></td>
  <td><div class="li-mastery"><strong>${pct(t.mastery)}</strong><div><span style="width:${t.mastery||0}%"></span></div><small><span class="li-status li-status-${t.status}">${esc(t.status_label)}</span></small></div></td>
- <td>${Number(t.question_count)>0?`<form class="li-concept-review-form" method="post" action="/concept-review/generate"><input type="hidden" name="concept_id" value="${Number(t.concept_id)||0}"><input type="hidden" name="question_count" value="20"><button class="build-secondary-link" type="submit" aria-label="Create focused review for ${esc(t.name)}">Study concept</button></form>`:'<small>No source questions</small>'}</td>
+ <td>${Number(t.question_count)>0?`<form class="li-concept-review-form" method="post" action="/concept-review/generate"><input type="hidden" name="concept_id" value="${Number(t.concept_id)||0}"><input type="hidden" name="question_count" value="20">${t.limited_coverage?'<input type="hidden" name="practice_mode" value="coverage">':''}<button class="build-secondary-link" type="submit" aria-label="${t.limited_coverage?'Try unanswered questions for':'Create focused review for'} ${esc(t.name)}">${t.limited_coverage?'Try unanswered questions':'Study concept'}</button><p data-concept-status role="status" aria-live="polite"></p><a class="build-secondary-link" data-dlms-quick-start="study" data-review-action-result hidden></a></form>`:'<small>No source questions</small>'}</td>
  </tr>`;
  }).join('');
  document.querySelectorAll('#liRows .li-concept-review-form').forEach(form=>window.dlmsProtectForm?.(form));
@@ -189,7 +248,7 @@ fetch('/api/learning-intelligence/topics').then(r=>r.json()).then(data=>{
   <p class="li-mastery-intro"><strong>Mastery is a 0–100 study signal for one concept.</strong> It combines accuracy, recent performance, evidence and recency to guide your next study choice. It is not a course grade.</p>
   <h3>Your score combines four things</h3>
   <ol class="li-mastery-factors">
-   <li><strong><span>55%</span> Overall performance</strong><p>New Study sessions contribute independent first success to mastery; corrections and prior feedback/tool actions do not establish it. Exam and legacy evidence keep their existing interpretation. Repeated saves count once.</p></li>
+   <li><strong><span>55%</span> Overall performance</strong><p>New Study sessions contribute independent first success to mastery; corrections and prior feedback/tool actions do not establish it. Exam answers count when DLMS can verify the current question version. Diagnostics explains exclusions. Repeated saves count once.</p></li>
    <li><strong><span>20%</span> Recent performance</strong><p>The same mastery rule applied to up to five recent counted answers. The table’s accuracy retains actual first correctness, including assisted correct answers.</p></li>
    <li><strong><span>15%</span> Evidence</strong><p>Evidence credit increases with responses, reaching its full value at eight.</p></li>
    <li><strong><span>10%</span> Recency</strong><p>Recent practice receives more credit than older practice.</p></li>
@@ -211,6 +270,16 @@ fetch('/api/learning-intelligence/topics').then(r=>r.json()).then(data=>{
   </details>`;
  render();renderWeak();
 }).catch(()=>{const loading=document.getElementById('liLoading');loading.setAttribute('role','alert');loading.setAttribute('aria-live','assertive');loading.textContent='Learning intelligence could not be loaded.';});
+// Keep the loaded table, search and filters intact while hiding the concept
+// panel so the practice and weak-area sections below are easier to reach.
+const conceptToggle=document.getElementById('liConceptToggle');
+const conceptBody=document.getElementById('liConceptBody');
+conceptToggle.addEventListener('click',()=>{
+ const collapse=!conceptBody.hidden;
+ conceptBody.hidden=collapse;
+ conceptToggle.setAttribute('aria-expanded',String(!collapse));
+ conceptToggle.textContent=collapse?'Expand concepts':'Collapse concepts';
+});
 document.querySelectorAll('[data-li-filter]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-li-filter]').forEach(x=>{const selected=x===b;x.classList.toggle('active',selected);x.setAttribute('aria-pressed',String(selected));});state.filter=b.dataset.liFilter;render();}));
 document.getElementById('liSearch').addEventListener('input',render);
 document.getElementById('liToggleZeroEvidence').addEventListener('click',e=>{state.showZeroEvidence=!state.showZeroEvidence;e.currentTarget.setAttribute('aria-expanded',String(state.showZeroEvidence));e.currentTarget.textContent=state.showZeroEvidence?'Hide preserved tagged concepts':`View ${state.topics.length} preserved tagged concept${state.topics.length===1?'':'s'}`;render();});
@@ -246,4 +315,5 @@ document.addEventListener('keydown',e=>{
 document.getElementById('menuButton')?.addEventListener('click',()=>document.getElementById('dashboardSidebar')?.classList.toggle('open'));
 </script>
 <script src="/static/nav-normalize.js"></script>
+<script src="/static/quiz-quick-start.js" defer></script>
 </body></html>

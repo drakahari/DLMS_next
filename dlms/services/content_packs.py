@@ -3,10 +3,12 @@
 import json
 import os
 import re
+import stat
 import unicodedata
 import zipfile
 from datetime import datetime
 
+# Resolve the path against its pack directory so an asset lookup cannot leave the selected pack.
 def _safe_pack_child(pack_root, relative_path):
     """Resolve a pack-relative path without allowing traversal outside the pack."""
     pack_root = os.path.realpath(pack_root)
@@ -16,6 +18,7 @@ def _safe_pack_child(pack_root, relative_path):
     return candidate
 
 
+# Build the available pack list from recognizable manifests rather than assuming every directory has installable content.
 def discover_content_packs(content_pack_folder, *, expected_schema_version):
     """
     Discover valid content packs under APP_DATA_DIR/content_packs.
@@ -705,6 +708,17 @@ def _safe_zip_member_name(name):
     return "/".join(parts)
 
 
+def _validate_zip_member_kind(info, normalized):
+    """Only ordinary files and directory entries belong in a Study Pack."""
+    kind = stat.S_IFMT((info.external_attr >> 16) & 0xFFFF)
+    if kind == stat.S_IFLNK:
+        raise ValueError(f"ZIP contains a symbolic link: {normalized}")
+    expected = stat.S_IFDIR if info.is_dir() else stat.S_IFREG
+    # Some ZIP writers omit the Unix type bits entirely; allow that format.
+    if kind not in {0, expected}:
+        raise ValueError(f"ZIP contains an unsupported member type: {normalized}")
+
+
 def _inspect_content_pack_zip(
     zip_path,
     *,
@@ -733,9 +747,7 @@ def _inspect_content_pack_zip(
             if key in seen_names:
                 raise ValueError(f"ZIP contains duplicate path: {normalized}")
             seen_names.add(key)
-            unix_mode = (info.external_attr >> 16) & 0xFFFF
-            if (unix_mode & 0o170000) == 0o120000:
-                raise ValueError(f"ZIP contains a symbolic link: {normalized}")
+            _validate_zip_member_kind(info, normalized)
 
             if info.is_dir():
                 continue

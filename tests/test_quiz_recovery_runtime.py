@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 
 
@@ -89,10 +88,13 @@ def test_lifecycle_pages_clear_only_after_successful_destructive_operations():
     assert "clearAllStoredRecords" not in RESTORE_FAILED_TEMPLATE
 
 
+def _checkpoint_builder():
+    start = RECOVERY.index("    function buildSnapshot(")
+    return RECOVERY[start:RECOVERY.index("\n    }", start)]
+
+
 def test_recovery_record_does_not_embed_quiz_content_or_scoring_results():
-    record_block = RECOVERY[
-        RECOVERY.index("const record = {") : RECOVERY.index("if (!validateRecord(record", RECOVERY.index("const record = {"))
-    ]
+    record_block = _checkpoint_builder()
     for forbidden in (
         "rawQuizText",
         "questionText",
@@ -106,6 +108,16 @@ def test_recovery_record_does_not_embed_quiz_content_or_scoring_results():
     ):
         assert forbidden not in record_block
     assert "pendingAttempt: snapshot.pendingAttempt" in record_block
+    # Both checkpoint writers must use the same field-limited builder and
+    # validate the record before passing its serialized bytes to storage.
+    for name in ("writeSnapshot", "replaceEditedStudyCheckpoint"):
+        start = RECOVERY.index(f"    function {name}(")
+        writer = RECOVERY[start:RECOVERY.index("\n    }", start)]
+        assert writer.index("const record = buildSnapshot(") < writer.index(
+            "if (!validateRecord(record, context, now)"
+        ) < writer.index("const raw = JSON.stringify(record)") < writer.index(
+            "localStorage.setItem(storageKey, raw)"
+        )
     assert "responses: quiz.map" in SCRIPT
 
 
@@ -135,14 +147,19 @@ def test_all_study_reviews_require_explicit_finish_before_recovery_is_pruned():
     assert 'record.session.mode === "Study" && completedStudy.has(record.learningSessionId)' in SCRIPT
     assert "data?.session?.id !== record.learningSessionId" in RECOVERY
     assert "!data.session.completed_at" in RECOVERY
-    assert "generatedPracticeStatus?.is_transient === true" in SCRIPT
+    # Unknown generated-practice status must fall back to server verification.
+    assert 'if (generatedPracticeStatus?.is_transient !== false) await requestGeneratedPracticeCompletion("Study", sessionId);' in SCRIPT
     assert 'studyRequest("/api/study/finish"' in SCRIPT
     assert "async function finishGeneratedPracticeReview()" in SCRIPT
     assert "function studyRecoveryRecordIsComplete" in SCRIPT
     assert 'record?.session?.mode !== "Study"' in SCRIPT
     assert "record.unacknowledgedStudyEvents.length !== 0" in SCRIPT
     assert "questions.every" in SCRIPT
-    assert "savedRecord && options.isCompleted?.(savedRecord)" in RECOVERY
+    # A current acknowledged record is pruned, but an older checkpoint is not
+    # automatically discarded or offered for replay against the current quiz.
+    assert "savedRecord && !isOlderQuizRecord(savedRecord) && options.isCompleted?.(savedRecord)" in RECOVERY
+    assert "if (isOlderQuizRecord(parsed)) return includeOlder ? parsed : null;" in RECOVERY
+    assert "if (!older) actions.appendChild(resume);" in RECOVERY
     assert RECOVERY.index("options.isCompleted?.(savedRecord)") < RECOVERY.index(
         "if (savedRecord) renderPanel(savedRecord)"
     )
@@ -154,9 +171,7 @@ def test_all_playable_question_state_shapes_and_exact_matching_variant_are_cover
     assert "sourcePairIndexes" in RECOVERY
     assert "optionOrder" in RECOVERY
     assert "matchingInteractionMode" in RECOVERY
-    assert "matchingPendingRightIndex" not in re.search(
-        r"const record = \{.*?if \(!validateRecord\(record", RECOVERY, re.S
-    ).group(0)
+    assert "matchingPendingRightIndex" not in _checkpoint_builder()
 
 
 def test_timer_is_checkpointed_without_wall_clock_subtraction():

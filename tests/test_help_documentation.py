@@ -173,7 +173,9 @@ class HelpDocumentationTests(unittest.TestCase):
         self.assertIn("Anki Tools → Custom Deck &amp; Printable Cards", anki)
 
         maintenance = self._static("help-maintenance.html")
-        self.assertIn("Current schema 12 adds durable Study-mistake composition passes", maintenance)
+        self.assertIn("Current schema 14 preserves saved Study and historical Exam answers", maintenance)
+        self.assertIn("--upgrade-history-offline", maintenance)
+        self.assertIn("Schema 13 bound pending Exam saves", maintenance)
         self.assertIn("System Tools", maintenance)
         self.assertIn("not a routine update step", maintenance)
         self.assertIn("normally do not need to run it after updating DLMS", maintenance)
@@ -220,7 +222,7 @@ class HelpDocumentationTests(unittest.TestCase):
             "Choose the narrowest reset",
             "Reset Quiz Library &amp; Results",
             "Clear Imported / Source Content",
-            "Packs marked as protected are preserved",
+            "Packs marked as protected and unfinished External AI and OCR Matching reviews are preserved",
             "Reset Application Settings",
             "application lifecycle, and Quiz Library folder preferences",
             "Quizzes keep their existing folder assignments",
@@ -314,7 +316,8 @@ class HelpDocumentationTests(unittest.TestCase):
             "Reopen the same profile through its package launcher",
             "do not use a guessed localhost URL in an external browser",
             "Close the Desktop window normally",
-            "<strong>Shutdown DLMS</strong> in Local",
+            "switch to Server mode to stop its Local backend",
+            "Protected Desktop Local does not use the web <strong>Shutdown DLMS</strong> action",
             "Follow pending-save, download and transition messages rather than forcing termination",
             "browser-presence grace period below is not the Desktop close procedure",
             "<strong>Keep open</strong> is the default when Desktop cannot verify remote save state",
@@ -369,19 +372,28 @@ class HelpDocumentationTests(unittest.TestCase):
 
         downloads = section("help-getting-started.html", "downloads")
         for wording in (
-            "Browser-based DLMS 3.3.1 is the stable release",
-            "separate Linux, Windows and Apple Silicon Mac previews",
-            "https://github.com/drakahari/DLMS_next/releases",
-            "current files, checksums and platform limitations",
-            "Source Help corrections do not update an already downloaded package",
+            "Original DLMS opens in your browser",
+            "DLMS Desktop uses a separate window and Local profile",
+            "https://github.com/drakahari/DLMS_next#downloads",
+            "verify the package against its release checksums",
+            "Online documentation updates do not change Help already bundled in a downloaded app",
             "In Server mode, data belongs to the configured server",
             "Never point two editions at one live data root",
         ):
             with self.subTest(section="edition-downloads", wording=wording):
                 self.assertIn(wording, downloads)
         macos = section("help-getting-started.html", "macos")
-        self.assertIn("stable <strong>browser-based</strong> macOS package, not Desktop", macos)
+        self.assertIn("<strong>Original DLMS</strong> macOS package, not the Desktop DMG", macos)
         self.assertIn("Apple Silicon (<code>arm64</code>), not Intel", macos)
+
+    def test_training_help_explains_filters_and_distinct_totals(self):
+        guide = self._static("help-certifications.html").split('id="training"', 1)[1]
+        training = guide.split("</section>", 1)[0]
+        for label in ("Completion year", "Sort courses", "Apply filters", "Clear filters", "Showing", "Entire library"):
+            with self.subTest(label=label):
+                self.assertIn(f"<strong>{label}</strong>", training)
+        self.assertIn("title or provider", training)
+        self.assertIn("Each course counts once even when used toward several renewals", training)
 
     def test_dashboard_help_distinguishes_sessions_results_and_browser_recovery(self):
         guide = self._static("help-getting-started.html")

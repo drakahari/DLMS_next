@@ -1,37 +1,70 @@
-DLMS 3.3.1
+DLMS 3.4.0
 ==========
+
+Package guide for Original DLMS. This 3.4.0 source candidate is private and
+not a published or platform-qualified release. The target filenames below
+illustrate expected package naming; they are not available download claims.
+See the candidate notes for feature scope.
+
+For published packages only: Check the matching release notes for available
+downloads and the platforms tested for that release.
 
 DLMS is a local-first learning, quiz, study, analytics, and content-import
 application. It runs on your computer and opens its interface in your web
 browser.
 
-RELEASE STATUS
-
-Original DLMS 3.3.1 is the stable browser edition. DLMS Desktop 3.3.1 Preview 1
-remains a separate preview with its own application window and profiles.
-Use the matching official release guide, SHA256SUMS and source/notices companions.
-Platform qualification is limited to the checks disclosed for each package;
-"stable" does not mean every manual workflow was tested on every platform.
-The original stable source adds documentation corrections and a Windows-only
-packaging correction to f507b64e. Shared application/server behavior is unchanged.
-Desktop Preview 1 retains its recorded f507b64e source and platform supplements.
+For private testing, verify the supplied exact filename and SHA-256 receipt.
+For a published package, verify against its matching GitHub release.
+Keep the corresponding source and platform notices with the package.
+Back up your data before upgrading. Test using a disposable profile.
 
 CHOOSE THE PACKAGE FOR YOUR SYSTEM
 
-- Fedora 44: DLMS-3.3.1-fedora44-x86_64.tar.gz
-- Ubuntu 24.04: DLMS-3.3.1-ubuntu24.04-x86_64.tar.gz
-- Ubuntu 26.04: DLMS-3.3.1-ubuntu26.04-x86_64.tar.gz
-- Windows 11: DLMS-3.3.1-windows11-x86_64.zip
-- macOS Apple Silicon: DLMS-3.3.1-macos-arm64.zip
+- Fedora 44: DLMS-3.4.0-fedora44-x86_64.tar.gz
+- Fedora 45: DLMS-3.4.0-fedora45-x86_64.tar.gz
+- Ubuntu 24.04: DLMS-3.4.0-ubuntu24.04-x86_64.tar.gz
+- Ubuntu 26.04: DLMS-3.4.0-ubuntu26.04-x86_64.tar.gz
+- Windows 11: DLMS-3.4.0-windows11-x86_64.zip
+- macOS Apple Silicon: DLMS-3.4.0-macos-arm64.zip
 
-The Linux packages are built and tested separately for the named operating
-system. Do not assume that one Linux build is universal across distributions.
+Linux packages target their named distributions. Check the matching release
+notes for tested configurations; one package is not universal across distributions.
 
 PACKAGE CONTENTS
 
-The five original packages contain the DLMS application for their named platform, this
+Original packages, when built for a target, contain the DLMS application for their named platform, this
 README.txt, and sample_quiz.txt. In the macOS ZIP, DLMS.app, README.txt, and
 sample_quiz.txt are all directly at the archive root, with no wrapper folder.
+
+UPGRADING AN EXISTING ORIGINAL PROFILE TO SCHEMA 14
+
+DLMS 3.4.0 retains schema 14. A working schema 14 profile does not require
+a new migration; keep your normal backup before updating.
+
+Before normal launch, a profile from schema 13 or earlier requires an explicit
+offline upgrade. Stop every previous DLMS service, WSGI worker and other
+application using that exact data root. Verify that they are stopped. The
+upgrade also checks port 9001 but cannot detect other WSGI ports or namespaces.
+
+From the extracted package, after normal OS approval of the verified download,
+run the new executable with --upgrade-history-offline alone. Use the same
+QUIZAPP_DATA_DIR configuration (or the same default data location and account)
+as your previous installation. Examples:
+
+   Linux (use your actual target filename):
+   ./DLMS-3.4.0-fedora44-x86_64 --upgrade-history-offline
+
+   Windows PowerShell:
+   .\DLMS-3.4.0-windows11-x86_64.exe --upgrade-history-offline
+
+   macOS Terminal (from the folder containing DLMS.app):
+   ./DLMS.app/Contents/MacOS/DLMS --upgrade-history-offline
+
+The command verifies and retains a portable pre-upgrade backup, migrates the
+database and exits without starting the server. Start DLMS normally only after
+success. If upgrade fails, preserve the data and recovery evidence; do not
+change schema numbers or bypass the guard. A new, empty profile does not need
+this upgrade.
 
 STARTING DLMS
 
@@ -41,21 +74,21 @@ Linux
 2. Open a terminal in the extracted package folder.
 3. Run the executable, for example:
 
-   ./DLMS-3.3.1-fedora44-x86_64
+   ./DLMS-3.4.0-fedora44-x86_64
 
 The executable permission is preserved by the archive. If another transfer
 method removed it, restore it with:
 
-   chmod +x DLMS-3.3.1-<platform>-x86_64
+   chmod +x DLMS-3.4.0-<platform>-x86_64
 
 Windows 11
 
 1. Extract the ZIP package.
 2. Open the extracted package folder.
-3. Double-click DLMS-3.3.1-windows11-x86_64.exe.
+3. Double-click DLMS-3.4.0-windows11-x86_64.exe.
 
 Windows may display Microsoft Defender SmartScreen for an unsigned download.
-Verify the published SHA-256 checksum and that the file came from the official
+Verify the package SHA-256 checksum and that the file came from the official
 DLMS release before choosing More info and Run anyway.
 
 macOS Apple Silicon
@@ -65,9 +98,9 @@ macOS Apple Silicon
    to Applications.
 3. Open DLMS.app from Finder or Applications.
 
-DLMS 3.3.1 is not notarized, so macOS may require approval in System Settings >
+No notarization is claimed for this candidate. macOS may require approval in System Settings >
 Privacy & Security. Use Open Anyway only when macOS offers it for this app,
-after verifying the published SHA-256 checksum and the official download source.
+after verifying the package SHA-256 checksum and the official download source.
 Follow the displayed confirmation. Stop for malware, damage, unavailable approval,
 or managed-policy blocks. Do not remove quarantine or disable Gatekeeper.
 
@@ -123,8 +156,12 @@ time, estimated credit and user-recorded accepted credit are different. AI
 matching copies only reviewed material for manual paste; it does not renew records.
 
 Restore replaces the workspace with the backup, losing subsequent changes.
-Schema 12 cannot be rolled back by replacing the binary. Keep a verified
-pre-upgrade backup and the compatible older application in a separate profile.
+Schema 14 preserves saved history when individual questions are removed.
+Applications limited to schema 13 or earlier cannot open an upgraded profile.
+Replacing the binary alone does not undo migration. To roll back, stop DLMS,
+preserve the upgraded profile and browser storage separately, and restore a
+verified pre-upgrade backup using a compatible older application in a separate
+supported data root. Restoring that backup loses subsequent changes.
 Clear Saved Results and permanent data removal have no automatic safety backup.
 Permanent removal deletes backups inside the data folder, not the executable.
 See Help > System Tools & Data Management before destructive actions.

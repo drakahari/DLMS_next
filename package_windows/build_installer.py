@@ -14,9 +14,11 @@ def main():
     parser.add_argument("--installer-release",help="isolated same-payload update qualification identity")
     args=parser.parse_args();candidate=(WORK/args.candidate).resolve(strict=True)
     if candidate.parent!=WORK:raise ValueError("Candidate must be a task-local frozen build")
+    # Tie installer creation to acceptance evidence for this exact frozen application.
     payload=candidate/"dist/DLMS-Desktop";acceptance=json.loads(args.acceptance.read_text())
     if Path(acceptance["normal_executable"]).resolve()!=payload/"DLMS-Desktop.exe" or len(acceptance["runs"])<2:
         raise ValueError("Normal executable acceptance does not match the payload")
+    # Refuse a matching executable if any other payload file is missing, extra, or changed.
     inventory=json.loads((candidate/"payload-inventory.json").read_text())
     if {p.relative_to(payload).as_posix() for p in payload.rglob("*") if p.is_file()} != {x["path"] for x in inventory}:
         raise ValueError("Unknown or missing payload files; installer refused")
@@ -34,6 +36,7 @@ def main():
     command.append(str(ROOT/"package_windows/installer.iss"))
     def digest(path):
         with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+    # Record the installer recipe, compiler, tested inputs, and acceptance receipt with the artifacts.
     provenance={"installer_script_sha256":digest(ROOT/'package_windows/installer.iss'),
                 "compiler_sha256":digest(WORK/'inno-portable/ISCC.exe'),
                 "payload_inventory_sha256":digest(candidate/'payload-inventory.json'),

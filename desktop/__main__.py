@@ -44,6 +44,7 @@ def main(argv=None) -> int:
     parser.add_argument("--pause-action", choices=("accepted", "committed"), help=argparse.SUPPRESS)
     parser.add_argument("--fail-action-cleanup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--fail-action-accept", action="store_true", help=argparse.SUPPRESS)
+    # Read the saved Local/Server choice before creating any profile directories.
     args = parser.parse_args(argv)
     try:
         selected = read_config(args.profile)
@@ -67,6 +68,7 @@ def main(argv=None) -> int:
             tombstone = None
         else:
             tombstone = read_tombstone(args.profile)
+        # Finish an interrupted removal instead of quietly creating a replacement dataset.
         if tombstone is not None:
             paths = profile_paths(args.profile, create=False)
             env = isolated_environment(paths)
@@ -85,6 +87,9 @@ def main(argv=None) -> int:
     # recreate that directory and turn a recoverable rename into ambiguity.
     try:
         from .maintenance import read_marker, reconcile as reconcile_maintenance
+        if selected["mode"] == "local":
+            from dlms.persistence.history_upgrade import desktop_preflight
+            desktop_preflight(profile_paths(args.profile,create=False),args.profile)
         marker = read_marker(args.profile) if selected["mode"] == "local" else None
         if marker is not None:
             probe = profile_paths(args.profile, create=False)
@@ -101,6 +106,7 @@ def main(argv=None) -> int:
         paths = paths or profile_paths(args.profile)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
+    # Scope the process to the selected mode before launching the Qt shell.
     env = server_environment(args.profile) if selected["mode"] == "server" else isolated_environment(paths)
     os.environ.clear()
     os.environ.update(env)
@@ -142,6 +148,7 @@ def main(argv=None) -> int:
     # Wayland advertises this exact desktop-file base name as the top-level
     # app ID. It identifies a future launcher; it does not install one.
     configure_application_identity(application)
+    # One verified shell can own a profile; a second launch may only focus it.
     owner_root = shell_root(args.profile)
     instance_path = owner_root / "instance.lock"
     assert_safe_leaf(instance_path)

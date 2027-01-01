@@ -173,10 +173,10 @@ def main():
             db.execute("INSERT INTO attempts(id,quiz_id,user_name,score,total,percent,mode) VALUES(?,?,'Synthetic Clipboard',0,4,0,'Exam')",
                        ('six-clipboard-attempt',rows[0]['quiz_id']))
             for n,(row,item) in enumerate(zip(rows,QUESTION_DATA),1):
-                db.execute('''INSERT INTO missed_questions(attempt_id,question_id,attempt_question_number,
+                db.execute('''INSERT INTO missed_questions(attempt_id,owner_attempt_id,question_id,live_question_id,attempt_question_number,
                     question_text,choices_text,correct_letters,correct_text,selected_letters,selected_text,question_type)
-                    VALUES(?,?,?,?,?,?,?,?,?,'choice')''',
-                    ('six-clipboard-attempt',row['id'],n,item[0],'A. Wrong\nB. Option\nC. Option\nD. Option',item[1],item[2],'A',item[3]))
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,'choice')''',
+                    ('six-clipboard-attempt','six-clipboard-attempt',row['id'],row['id'],n,item[0],'A. Wrong\nB. Option\nC. Option\nD. Option',item[1],item[2],'A',item[3]))
             db.commit()
             before_db='\n'.join(db.iterdump())
         if args.server:

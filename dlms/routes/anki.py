@@ -33,9 +33,7 @@ class AnkiRouteDependencies:
     export_anki_tsv_for_quiz: Dependency
     load_study_export_selection: Dependency
     load_attempt_missed_rows: Dependency
-    load_missed_tsv_rows: Dependency
     attempt_history_context: Dependency
-    format_anki_missed_tsv: Dependency
     log_info: Dependency
 
 
@@ -78,7 +76,7 @@ def anki_tools(dependencies):
         )
         status_titles = {
             "all": "All Missed Questions",
-            "currently_weak": "Currently Weak Questions",
+            "currently_weak": "Recovery Not Verified",
             "repeated": "Repeatedly Missed Questions",
             "recovered": "Recovered Questions",
             "once": "Questions Missed Once",
@@ -88,7 +86,9 @@ def anki_tools(dependencies):
             "Missed Questions",
         )
         if not preview_rows:
-            preview_message = "No missed questions match those filters."
+            preview_message = "No current practice cards match those filters."
+            if getattr(preview_rows, "skipped_misses", 0):
+                preview_message += " Some recorded misses could not be matched to a current question. See Exam History for the original attempts."
 
     missed_summary = dependencies.get_anki_missed_summary()
     total_missed_cards = missed_summary["total"]
@@ -169,6 +169,7 @@ def anki_custom_deck(dependencies):
         preview_rows=preview_rows,
         quiz_groups=quiz_groups,
         missed_cards=missed_cards,
+        skipped_misses=sources.get("skipped_misses", 0),
         selected_missed_count=selected_missed_count,
         law_groups=law_groups,
         selected_quiz=selected_quiz,
@@ -205,6 +206,7 @@ def _chunk_printable_cards(rows, size=3):
     return [rows[index:index + size] for index in range(0, len(rows), size)]
 
 
+# Reorder cards on the back sheet according to the paper’s duplex flip, so each answer aligns with its front.
 def _printable_back_sheet(cards, duplex_flip="long"):
     cards = list(cards or [])
     if duplex_flip == "short":
@@ -329,6 +331,8 @@ def anki_export_quiz(dependencies):
         return "No quiz cards were available to export.", 404
 
     deck_name = f"{quiz_title} - DLMS"
+    if any(row.get("saved_copy") for row in deck_rows):
+        deck_name += " (As saved)"
     apkg_path = dependencies.export_quiz_to_apkg(deck_name, deck_rows)
 
     return dependencies.send_temp_anki_package(
@@ -352,6 +356,9 @@ def anki_export_missed(dependencies):
     )
 
     if not deck_rows:
+        if getattr(deck_rows, "skipped_misses", 0):
+            return ("No current practice cards matched. Some recorded misses could not be matched "
+                    "to a current gradable question. Export the original cards from Exam History (as taken)."), 404
         return "No missed questions matched those filters.", 404
 
     if quiz_id not in ("", "all", None):
@@ -368,7 +375,7 @@ def anki_export_missed(dependencies):
         threshold = 1
 
     status_names = {
-        "currently_weak": "Currently Weak",
+        "currently_weak": "Recovery Not Verified",
         "repeated": "Repeatedly Missed",
         "recovered": "Recovered",
         "once": "Missed Once",
@@ -557,7 +564,7 @@ def export_anki_genanki(dependencies):
             front_parts.append(choices_text)
 
         front = "\n".join(front_parts)
-        back = "Correct Answer\n" + correct_text
+        back = "Correct Answer (as taken)\n" + correct_text
         deck_rows.append({"front": front, "back": back})
 
     quiz_id = rows[0]["quiz_id"]
@@ -580,45 +587,6 @@ def export_anki_genanki(dependencies):
     apkg_path = dependencies.export_quiz_to_apkg(deck_name, deck_rows)
 
     return dependencies.send_temp_anki_package(apkg_path, download_name)
-
-
-def export_anki_missed_tsv(dependencies):
-    data = request.get_json(force=True) or {}
-
-    attempt_id = data.get("attempt_id")
-    attempt_qnums = (
-        data.get("attempt_question_numbers") or data.get("question_numbers") or []
-    )
-
-    if not attempt_id or not attempt_qnums:
-        return {"error": "Missing attempt_id or attempt_question_numbers"}, 400
-
-    attempt_qnums = [
-        int(value)
-        for value in attempt_qnums
-        if value is not None and str(value).isdigit()
-    ]
-
-    if not attempt_qnums:
-        return {"error": "No valid question numbers after filtering"}, 400
-
-    rows = dependencies.load_missed_tsv_rows(attempt_id, attempt_qnums)
-
-    dependencies.log_info(
-        "[ANKI-TSV] Missed TSV rows fetched: %s | attempt_id=%s",
-        len(rows),
-        attempt_id,
-    )
-
-    tsv = dependencies.format_anki_missed_tsv(rows)
-
-    return Response(
-        tsv,
-        mimetype="text/tab-separated-values; charset=utf-8",
-        headers={
-            "Content-Disposition": "attachment; filename=missed_questions_anki.tsv"
-        },
-    )
 
 
 def create_anki_blueprint(dependencies):
@@ -673,12 +641,6 @@ def create_anki_blueprint(dependencies):
             "/export/anki",
             "export_anki_genanki",
             export_anki_genanki,
-            ["POST"],
-        ),
-        (
-            "/export/anki/missed",
-            "export_anki_missed_tsv",
-            export_anki_missed_tsv,
             ["POST"],
         ),
     )

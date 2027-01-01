@@ -18,6 +18,7 @@ from dlms.parsing.external_ai_structured import (
     parse_external_ai_quiz_response,
 )
 from dlms.persistence.external_ai_drafts import (
+    EXTERNAL_AI_DRAFT_MAX_FILE_BYTES,
     create_external_ai_draft,
     prune_external_ai_drafts,
 )
@@ -373,6 +374,7 @@ def build_external_ai_review_draft(
     }
 
 
+# Staging is not publication: keep the response and normalized review data separate from the quiz library.
 def stage_external_ai_quiz_response(
     folder, raw_response, *, choice_shuffler=None, content_type="quiz"
 ):
@@ -387,6 +389,107 @@ def stage_external_ai_quiz_response(
     return draft_id, review_draft
 
 
+EXTERNAL_AI_TRANSFER_MARKER = "dlms-external-ai-draft-transfer"
+EXTERNAL_AI_TRANSFER_MAX_BYTES = EXTERNAL_AI_DRAFT_MAX_FILE_BYTES
+_TRANSFER_FIELDS = {
+    "format", "schema_version", "content_type", "raw_response", "review_payload",
+    "title", "source", "exam_minutes",
+}
+_TRANSFER_SOURCE_FIELDS = {"organization", "dataset", "version", "url", "license"}
+
+
+def _unique_transfer_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("The draft file contains duplicate fields.")
+        result[key] = value
+    return result
+
+
+def _restore_transfer_payload(transfer):
+    """Rebuild authority from raw input; the file carries no stored ID or trusted state."""
+    if (
+        not isinstance(transfer, dict)
+        or set(transfer) != _TRANSFER_FIELDS
+        or transfer["format"] != EXTERNAL_AI_TRANSFER_MARKER
+        or type(transfer["schema_version"]) is not int
+        or transfer["schema_version"] != 1
+        or transfer["content_type"] not in ("quiz", "matching")
+        or any(not isinstance(transfer[key], str) for key in ("raw_response", "review_payload", "title"))
+        or not isinstance(transfer["source"], dict)
+        or set(transfer["source"]) != _TRANSFER_SOURCE_FIELDS
+        or any(not isinstance(value, str) for value in transfer["source"].values())
+        or type(transfer["exam_minutes"]) is not int
+        or not 1 <= transfer["exam_minutes"] <= 1440
+    ):
+        raise ValueError("Choose a supported DLMS External AI draft JSON file.")
+
+    raw_response = transfer["raw_response"]
+    # The original response supplies the question positions and envelope warnings.
+    # The editor payload supplies proposals, never publication authority.
+    base = build_external_ai_review_draft(
+        raw_response, choice_shuffler=lambda choices: None,
+        content_type=transfer["content_type"],
+    )
+    items = question_review.parse_question_review_payload(transfer["review_payload"])
+    for item in items:
+        if isinstance(item, dict):
+            item.pop("correctness_confirmed", None)
+            item.pop("review_confirmed", None)
+    validate = (
+        question_review.validate_matching_review_submission
+        if transfer["content_type"] == "matching"
+        else question_review.validate_quiz_review_submission
+    )
+    result = validate(base, items, title=transfer["title"], source=transfer["source"])
+    review = result["review_draft"]
+    review["exam_minutes"] = transfer["exam_minutes"]
+    # Leave room for the normal repository's fresh ID and storage envelope.
+    stored_bytes = len(json.dumps([raw_response, review], ensure_ascii=False, indent=2).encode("utf-8"))
+    if stored_bytes > EXTERNAL_AI_DRAFT_MAX_FILE_BYTES - 1024:
+        raise ValueError("This draft is too large to restore.")
+    return review, raw_response, items
+
+
+def export_external_ai_draft(stored, review_payload, *, title, source, exam_minutes):
+    """Build a bounded download of current browser edits, without saving or publishing."""
+    review = stored["review_draft"]
+    if review.get("origin") == "ocr_matching" or review.get("draft_type") not in (
+        "external_ai_quiz", "external_ai_matching",
+    ):
+        raise ValueError("Only External AI review drafts can be exported here.")
+    transfer = {
+        "format": EXTERNAL_AI_TRANSFER_MARKER, "schema_version": 1,
+        "raw_response": stored["raw_response"], "content_type": review["content_type"],
+        "review_payload": review_payload, "title": title, "source": source,
+        "exam_minutes": exam_minutes,
+    }
+    _review, _raw, items = _restore_transfer_payload(transfer)
+    # Don't even write checked confirmation boxes into the downloaded file.
+    transfer["review_payload"] = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+    data = json.dumps(transfer, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(data) > EXTERNAL_AI_TRANSFER_MAX_BYTES:
+        raise ValueError("The draft export exceeds the 4 MiB limit.")
+    return data
+
+
+def restore_external_ai_draft(folder, stream):
+    """Read one explicitly selected file and stage a new draft, never replacing one."""
+    data = stream.read(EXTERNAL_AI_TRANSFER_MAX_BYTES + 1)
+    if len(data) > EXTERNAL_AI_TRANSFER_MAX_BYTES:
+        raise ValueError("The draft file exceeds the 4 MiB limit.")
+    try:
+        transfer = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_transfer_object)
+        review, raw_response, _items = _restore_transfer_payload(transfer)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("The draft file was not accepted. Choose a valid DLMS draft JSON (up to 4 MiB).") from exc
+    # Unlike pasting a new response, explicit restore creates a single copy and
+    # does not run opportunistic cleanup on any existing drafts.
+    return create_external_ai_draft(folder, review, raw_response)
+
+
+# Present OCR matching and structured AI drafts through one editor, while retaining their distinct source details.
 def external_ai_review_presentation(stored_draft):
     """Build the common editor model for structured and OCR matching drafts."""
     if not isinstance(stored_draft, dict):

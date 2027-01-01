@@ -43,14 +43,17 @@ class LearningScope:
         )
 
 
-def build_learning_scope(cur, registry, excluded_folders):
+# Resolve exclusions from the registry and question ownership in the database rather than guessing from quiz titles.
+def build_learning_scope(cur, registry, excluded_folders, *, force_scope=False):
     """Resolve source ownership in one DB scan and one registry snapshot."""
     excluded = frozenset(
         quiz_folder_identity_key(name)
         for name in excluded_folders
         if isinstance(name, str) and name.strip()
     )
-    if not excluded:
+    # Exam Plans always require explicit source membership, even if all
+    # folders are selected. Other all-library views keep legacy behavior.
+    if not excluded and not force_scope:
         return None
 
     folders_by_quiz = {

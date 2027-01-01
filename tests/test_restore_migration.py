@@ -382,7 +382,7 @@ class RestoreMigrationTests(unittest.TestCase):
              mock.patch("builtins.print") as logged:
             response = self._confirm(token)
 
-        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.status_code, 409)
         self.assertEqual(apply.call_count, 2)
         self.assertTrue(any("automatic rollback also failed" in str(call) for call in logged.call_args_list))
         self.assertIn(b"Recovery is still required", response.data)

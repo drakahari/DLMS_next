@@ -70,6 +70,75 @@ class StudyMistakeTests(unittest.TestCase):
         return dict(self.payload(1, correct=False), quizId=qid, sessionId=sid, eventId=uuid.uuid4().hex,
                     assessmentRevision=response.json['session']['assessment_revision'], answerEncoding='choice-labels-v1')
 
+    def test_topic_readiness_separates_repeated_performance_from_breadth(self):
+        topic = "Synthetic Breadth"
+        titles = [f"Synthetic coverage question {label}?" for label in "WXYZ"]
+        source_ids = []
+        for offset in (0, 2):
+            questions = [
+                dict(self.choice(), number=index + 1, question=label, concepts=[topic])
+                for index, label in enumerate(titles[offset:offset + 2])
+            ]
+            source_ids.append(self.publish(kind=None, questions=questions)[0])
+
+        def read_topic():
+            payload = self.client.get('/api/learning-intelligence/topics').json
+            return next(item for item in payload['topics'] if item['name'] == topic)
+
+        def answer(quiz_id, number):
+            event = dict(self.claim_quiz(quiz_id), questionOrdinal=number, wasCorrect=True, selected=['A'])
+            self.assertEqual(self.save(event).status_code, 200)
+
+        empty = read_topic()
+        self.assertIsNone(empty['mastery'])
+        self.assertEqual((empty['coverage_answered_count'], empty['coverage_question_count']), (0, 4))
+        self.assertFalse(empty['limited_coverage'])
+
+        for _ in range(8):
+            answer(source_ids[0], 1)
+        repeat = read_topic()
+        self.assertEqual((repeat['mastery'], repeat['evidence'], repeat['quiz_count']), (100.0, 8, 2))
+        self.assertEqual((repeat['coverage_answered_count'], repeat['coverage_question_count']), (1, 4))
+        self.assertEqual(repeat['status_label'], 'Strong on practiced questions')
+        self.assertTrue(repeat['broaden_coverage'])
+        self.assertEqual((repeat['review_state'], repeat['review_interval_days']), ('fresh', 14))
+        profile = self.client.get('/api/learning-profile').json
+        self.assertEqual(profile['recommendation']['kind'], 'broaden_coverage')
+        self.assertNotIn(topic, [row['name'] for row in profile['strongest_topics']])
+        schedule = self.client.get('/api/review-schedule').json
+        scheduled = next(row for row in schedule['topics'] if row['name'] == topic)
+        self.assertTrue(scheduled['broaden_coverage'])
+        self.assertEqual(scheduled['review_interval_days'], 14)
+        from datetime import datetime, timedelta, timezone
+        later = datetime.now(timezone.utc) + timedelta(days=16)
+        overdue = learning._retention_schedule_for_topic(repeat, now=later)
+        self.assertEqual(overdue, learning._retention_schedule_for_topic(dict(repeat, limited_coverage=False), now=later))
+        self.assertTrue(overdue['is_due'])
+        self.assertGreater(overdue['decay_points'], 0)
+        daily = self.client.get('/api/daily-review-plan').json
+        self.assertIn('concept_coverage', json.dumps(daily))
+        self.assertIn('1 of 4 tagged source questions', json.dumps(daily))
+
+        def create_unanswered():
+            return self.client.post('/concept-review/generate', headers={**self.headers, 'Accept': 'application/json'},
+                                    data={'concept_id': repeat['concept_id'], 'question_count': 20, 'practice_mode': 'coverage'})
+
+        generated = create_unanswered()
+        self.assertEqual(generated.status_code, 200, generated.json)
+        with closing(dlms.get_db()) as conn:
+            saved = conn.execute(
+                "SELECT q.question_text FROM questions q JOIN quizzes z ON z.id = q.quiz_id WHERE z.generation_kind = 'concept_review'"
+            )
+            self.assertCountEqual([row[0] for row in saved], titles[1:])
+
+        answer(source_ids[0], 2)
+        answer(source_ids[1], 1)
+        answer(source_ids[1], 2)
+        broad = read_topic()
+        self.assertEqual((broad['coverage_answered_count'], broad['coverage_question_count']), (4, 4))
+        self.assertEqual((broad['mastery'], broad['status_label'], broad['review_interval_days']), (100.0, 'Strong', 14))
+        self.assertEqual(create_unanswered().status_code, 422)
+
     def test_any_wrong_unfinished_corrected_and_later_success(self):
         self.wrong()
         self.save(self.payload(2))
@@ -101,7 +170,7 @@ class StudyMistakeTests(unittest.TestCase):
         self.assertEqual(self.pool()['recorded'], 0)
         with closing(dlms.get_db()) as conn, conn:
             qid = conn.execute('SELECT id FROM questions WHERE quiz_id=?', (self.quiz_id,)).fetchone()[0]
-            conn.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)", (self.quiz_id, qid, json.dumps({'selected': ['C']})))
+            conn.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)", (self.quiz_id, qid, qid, json.dumps({'selected': ['C']})))
         self.assertEqual(self.pool()['eligible'], [])
         self.assertIn('Legacy', self.pool()['unavailable'][0]['reason'])
 
@@ -125,6 +194,142 @@ class StudyMistakeTests(unittest.TestCase):
         with closing(dlms.get_db()) as conn, conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM study_responses').fetchone()[0], 1)
 
+    def edit_study_evidence_fixture(self, quiz_id, change):
+        """Submit the real editor fields, preserving all unspecified content."""
+        with closing(dlms.get_db()) as conn, conn:
+            cur = conn.cursor()
+            form = {"quiz_title": "Study evidence fixture", "exam_minutes": "90"}
+            questions = cur.execute("SELECT * FROM questions WHERE quiz_id=? ORDER BY question_number", (quiz_id,)).fetchall()
+            for question in questions:
+                qid = question["id"]
+                form[f"question_{qid}"] = question["question_text"]
+                form[f"explanation_{qid}"] = question["explanation"] or ""
+                form[f"concepts_{qid}"] = ", ".join(learning._question_concepts(cur, qid))
+                choices = cur.execute("SELECT * FROM choices WHERE question_id=? ORDER BY choice_order,id", (qid,)).fetchall()
+                for choice in choices:
+                    cid = choice["id"]
+                    form[f"label_{cid}"] = choice["label"]
+                    form[f"choice_{cid}"] = choice["text"]
+                    if choice["is_correct"]:
+                        form[f"correct_{cid}"] = "on"
+            change(form, questions, cur)
+        response = self.client.post(f"/edit_quiz/{quiz_id}", data=form, headers=self.headers)
+        self.assertEqual(response.status_code, 302)
+
+    def test_unrelated_and_explanation_edits_keep_weak_topic_and_mistake_mix_evidence(self):
+        first = dict(self.choice(), number=1, question="Which weather station measures wind?", correct=["A"],
+                     concepts=["Synthetic station topic"])
+        second = dict(self.choice(), number=2, question="Which instrument reads air temperature?", correct=["A"],
+                      concepts=["Synthetic instrument topic"])
+        quiz_id, _ = self.publish(title="Study evidence fixture", kind=None, questions=[first, second])
+        selected_scope = self.selection([quiz_id])
+        sessions = []
+        for _ in range(3):
+            event = self.claim_quiz(quiz_id)
+            self.assertEqual(self.save(event).status_code, 200)
+            event2 = dict(event, questionOrdinal=2, sequence=2, eventId=uuid.uuid4().hex)
+            self.assertEqual(self.save(event2).status_code, 200)
+            self.assertEqual(self.client.post("/api/study/finish", json=event2, headers=self.headers).status_code, 200)
+            sessions.append(event["sessionId"])
+
+        def topics():
+            payload = self.client.get("/api/learning-intelligence/topics").json
+            return {row["name"]: row["evidence"] for row in payload["topics"]}
+
+        def history():
+            with closing(dlms.get_db()) as conn, conn:
+                return [tuple(row) for row in conn.execute("""
+                    SELECT r.event_id,r.sequence,r.was_correct,r.payload_json,s.manifest_json,s.completed_at
+                    FROM study_responses r JOIN study_sessions s ON s.id=r.session_id
+                    WHERE s.quiz_id=? ORDER BY r.event_id""", (quiz_id,))]
+
+        self.assertEqual(topics()["Synthetic station topic"], 3)
+        self.assertEqual(topics()["Synthetic instrument topic"], 3)
+        facts = history()
+        self.assertEqual(len(facts), 6)
+        self.assertTrue(all(row[-1] for row in facts))
+        self.assertTrue(all("question_evidence_v1" in item for item in json.loads(facts[0][-2])))
+        self.edit_study_evidence_fixture(quiz_id, lambda form, qs, cur:
+            form.update({f"question_{qs[1]['id']}": "Materially different temperature prompt?"}))
+        self.assertEqual(topics()["Synthetic station topic"], 3)
+        self.assertEqual(topics().get("Synthetic instrument topic", 0), 0)
+        self.edit_study_evidence_fixture(quiz_id, lambda form, qs, cur:
+            form.update({f"explanation_{qs[0]['id']}": "First question has new feedback only."}))
+        self.assertEqual(topics()["Synthetic station topic"], 3)
+        self.assertEqual(len(self.pool(selected_scope)["eligible"]), 1)
+        pass_id = self.start(selected_scope)
+        result = self.create(self.create_data(pass_id, scope=selected_scope))
+        self.assertEqual(result.status_code, 200, result.json)
+        with closing(dlms.get_db()) as conn, conn:
+            qid = conn.execute("""SELECT q.id FROM questions q JOIN quizzes z ON z.id=q.quiz_id
+                                  WHERE z.generation_kind='mixed_quiz'""").fetchone()[0]
+            copied = learning._question_payload_from_db(conn.cursor(), qid)
+            self.assertEqual((copied["question"], copied["correct"]), (first["question"], ["A"]))
+        status = self.client.get(f"/api/study/quiz/{quiz_id}?recover=1&resumeId={sessions[0]}")
+        self.assertEqual(status.json["recovery_blocked"], "completed")
+
+        def change_answer(form, qs, cur):
+            correct, wrong, *_ = cur.execute(
+                "SELECT id FROM choices WHERE question_id=? ORDER BY label", (qs[0]["id"],)
+            ).fetchall()
+            form.pop(f"correct_{correct['id']}")
+            form[f"correct_{wrong['id']}"] = "on"
+
+        self.edit_study_evidence_fixture(quiz_id, change_answer)
+        self.assertEqual(topics().get("Synthetic station topic", 0), 0)
+        self.assertEqual(self.pool(selected_scope)["eligible"], [])
+        self.assertEqual(history(), facts)
+
+    def test_choice_label_change_stops_reusing_prior_answer_mapping(self):
+        qid, _ = self.publish(kind=None, questions=[dict(self.choice(), correct=["A"])])
+        saved = self.claim_quiz(qid)
+        self.assertEqual(self.save(saved).status_code, 200)
+        selected = self.selection([qid])
+        self.assertEqual(len(self.pool(selected)["eligible"]), 1)
+
+        def relabel(form, questions, cur):
+            cid = cur.execute("SELECT id FROM choices WHERE question_id=? AND label='C'",
+                              (questions[0]["id"],)).fetchone()[0]
+            form[f"label_{cid}"] = "D"
+
+        self.edit_study_evidence_fixture(qid, relabel)
+        self.assertEqual(self.pool(selected)["eligible"], [])
+        with closing(dlms.get_db()) as conn, conn:
+            self.assertEqual(learning._deduplicated_learning_answer_events(conn.cursor()), [])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM study_responses").fetchone()[0], 1)
+
+    def test_divergent_projection_cannot_borrow_verified_factual_snapshot(self):
+        qid, _ = self.publish(kind=None, questions=[dict(self.choice(), correct=["A"])])
+        event = self.claim_quiz(qid)
+        self.assertEqual(self.save(event).status_code, 200)
+        with closing(dlms.get_db()) as conn, conn:
+            self.assertEqual(len(learning._deduplicated_learning_answer_events(conn.cursor())), 1)
+            conn.execute("UPDATE learning_events SET was_correct=1 WHERE attempt_id=?", (event["eventId"],))
+            self.assertEqual(learning._deduplicated_learning_answer_events(conn.cursor()), [])
+            self.assertEqual(conn.execute("SELECT was_correct FROM study_responses WHERE event_id=?",
+                                          (event["eventId"],)).fetchone()[0], 0)
+        self.assertEqual(len(self.pool(self.selection([qid]))["eligible"]), 1)
+
+    def test_unstamped_study_fact_stays_strict_after_explanation_edit(self):
+        # Simulate the old on-disk shape, without inferring a missing snapshot.
+        qid, _ = self.publish(kind=None, questions=[dict(self.choice(), correct=["A"])])
+        event = self.claim_quiz(qid)
+        self.assertEqual(self.save(event).status_code, 200)
+        selected = self.selection([qid])
+        with closing(dlms.get_db()) as conn, conn:
+            raw = conn.execute("SELECT manifest_json FROM study_sessions WHERE id=?", (event["sessionId"],)).fetchone()[0]
+            manifest = json.loads(raw)
+            self.assertIsInstance(manifest[0].pop("question_evidence_v1"), dict)
+            conn.execute("UPDATE study_sessions SET manifest_json=? WHERE id=?",
+                         (json.dumps(manifest), event["sessionId"]))
+        self.assertEqual(len(self.pool(selected)["eligible"]), 1)
+        self.edit_study_evidence_fixture(qid, lambda form, qs, cur:
+            form.update({f"explanation_{qs[0]['id']}": "Changed feedback in old record."}))
+        self.assertEqual(self.pool(selected)["eligible"], [])
+        with closing(dlms.get_db()) as conn, conn:
+            self.assertEqual(learning._deduplicated_learning_answer_events(conn.cursor()), [])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM study_responses").fetchone()[0], 1)
+
     def test_generated_lineage_not_prompt_collapse(self):
         second, _ = self.publish(title='Independent same prompt', kind=None)
         with closing(dlms.get_db()) as conn, conn:
@@ -134,6 +339,9 @@ class StudyMistakeTests(unittest.TestCase):
         generated, _ = dlms._publish_quiz('Explicit mix', [payload], generation_kind='mixed_quiz', filename_prefix='mixed_quiz')
         self.save(self.claim_quiz(generated))
         scope = self.selection([self.quiz_id, second])
+        self.assertEqual([source_q], [q['question_id'] for q in self.pool(scope)['eligible']])
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("UPDATE questions SET explanation='New source feedback' WHERE id=?", (source_q,))
         self.assertEqual([source_q], [q['question_id'] for q in self.pool(scope)['eligible']])
         self.save(self.claim_quiz(second))
         self.assertEqual(len(self.pool(scope)['eligible']), 2)
@@ -293,6 +501,7 @@ class StudyMistakeTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn, conn:
             for table in ('study_mistake_members','study_mistake_actions','study_mistake_passes','study_mistake_state'):
                 conn.execute('DROP TABLE ' + table)
+            conn.execute('DROP TABLE exam_workspace')
             conn.execute('UPDATE schema_meta SET version=11')
             before = {t: list(conn.execute('SELECT * FROM ' + t)) for t in ('quizzes','questions','choices','study_responses','learning_events')}
         original = schema.migrate
@@ -304,7 +513,7 @@ class StudyMistakeTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn, conn:
             self.assertEqual(conn.execute('SELECT version FROM schema_meta').fetchone()[0], 11)
             self.assertEqual(conn.execute("SELECT count(*) FROM sqlite_master WHERE name='study_mistake_state'").fetchone()[0], 0)
-        self.assertEqual(dlms.bootstrap_database(str(path), require_owned_root=False)['version'], 12)
+        self.assertEqual(dlms.bootstrap_database(str(path), require_owned_root=False)['version'], dlms.DLMS_SCHEMA_VERSION)
         self.assertEqual(dlms.bootstrap_database(str(path), require_owned_root=False)['status'], 'current')
         with closing(sqlite3.connect(path)) as conn, conn:
             for table, contents in before.items(): self.assertEqual(list(conn.execute('SELECT * FROM ' + table)), contents)
@@ -416,10 +625,10 @@ class StudyMistakeTests(unittest.TestCase):
             rows = conn.execute('SELECT id,question_number FROM questions WHERE quiz_id=? ORDER BY question_number', (qid,)).fetchall()
             for seq, row in enumerate(rows, 1):
                 payload = dict(event, questionOrdinal=row['question_number'], sequence=seq, eventId=uuid.uuid4().hex)
-                conn.execute('INSERT INTO study_responses VALUES(?,?,?,?,?,?,?,?,?)', (payload['eventId'], event['sessionId'], seq, row['id'], row['question_number'], 'response', 0, study.encode(payload), study.utc_now()))
+                conn.execute('INSERT INTO study_responses(event_id,session_id,sequence,question_id,ordinal,kind,was_correct,payload_json,saved_at,live_question_id) VALUES(?,?,?,?,?,?,?,?,?,?)', (payload['eventId'], event['sessionId'], seq, row['id'], row['question_number'], 'response', 0, study.encode(payload), study.utc_now(), row['id']))
         scope = self.selection([qid]); self.assertEqual(len(self.pool(scope)['eligible']), 230)
         html = self.client.get('/quiz-composer/study-mistakes?quizzes='+str(qid)).get_data(as_text=True)
-        self.assertEqual(html.count('<th scope="row" data-label="Source quiz">Large pool</th>'), 20)
+        self.assertEqual(html.count('<th scope="row" data-label="Source quiz">Large pool · Uncategorized</th>'), 20)
         pid = self.start(scope)
         for count, remaining in [(100,130),(100,30),(30,0)]:
             result = self.create(self.create_data(pid, count=count, scope=scope))
@@ -602,12 +811,13 @@ class StudyMistakeTests(unittest.TestCase):
             for t,contents in before.items():self.assertEqual(list(conn.execute('SELECT * FROM '+t+' ORDER BY rowid')),contents)
             for table in ('study_mistake_members','study_mistake_actions','study_mistake_passes','study_mistake_state'):
                 conn.execute('DROP TABLE '+table)
+            conn.execute('DROP TABLE exam_workspace')
             conn.execute('UPDATE schema_meta SET version=11')
         # This old-profile staging fixture has no pass state. The supported
         # restore bootstrap upgrades it without inventing eligibility or usage.
         prepared=dlms._prepare_staged_restore_database(str(staged))
         with closing(sqlite3.connect(prepared['path'])) as conn, conn:
-            self.assertEqual(conn.execute('SELECT version FROM schema_meta').fetchone()[0],12)
+            self.assertEqual(conn.execute('SELECT version FROM schema_meta').fetchone()[0],dlms.DLMS_SCHEMA_VERSION)
             self.assertEqual(conn.execute('SELECT count(*) FROM study_mistake_passes').fetchone()[0],0)
             self.assertEqual(conn.execute('SELECT count(*) FROM study_responses').fetchone()[0],1)
 
@@ -640,7 +850,7 @@ class StudyMistakeTests(unittest.TestCase):
         self.assertEqual(self.save(self.claim_quiz(qid)).status_code,200)
         html=self.client.get('/quiz-composer/study-mistakes?quizzes='+str(qid)).get_data(as_text=True)
         preview=html.split('<table class="study-mistakes-preview">',1)[1].split('</table>',1)[0]
-        self.assertIn('<th scope="row" data-label="Source quiz">Review &lt;script&gt;alert(1)&lt;/script&gt;</th>',preview)
+        self.assertIn('<th scope="row" data-label="Source quiz">Review &lt;script&gt;alert(1)&lt;/script&gt; · Uncategorized</th>',preview)
         self.assertIn('<td data-label="Question text">Which text? &lt;img src=x onerror=alert(1)&gt;</td>',preview)
         self.assertNotIn('<script>',preview)
         self.assertNotIn('<img',preview)
@@ -650,12 +860,42 @@ class StudyMistakeTests(unittest.TestCase):
         self.assertEqual(row['title'],title)
         self.assertEqual(question_row['question_text'],question)
 
+    def test_unselected_sources_are_distinct_from_checked_empty_sources(self):
+        # Keep the direct Library link scoped to one selected quiz even before it has an answer.
+        path = '/quiz-composer/study-mistakes'
+        empty = self.client.get(path).get_data(as_text=True)
+        checked = self.client.get(f'{path}?quizzes={self.quiz_id}').get_data(as_text=True)
+        self.assertIn('id="mistakeScopeEmpty"', empty)
+        self.assertNotIn('id="mistakeEligibleEmpty"', empty)
+        self.assertIn('id="mistakeEligibleEmpty"', checked)
+        self.assertNotIn('id="mistakeScopeEmpty"', checked)
+        library = self.client.get('/library').get_data(as_text=True)
+        self.assertIn(f'{path}?quizzes={self.quiz_id}', library)
+        self.assertIn('href="/study-history"', library)
+
+    def test_folder_identity_remains_visible_for_same_title_sources(self):
+        one, _ = self.publish(title='Shared title', kind=None)
+        two, _ = self.publish(title='Shared title', kind=None)
+        registry = dlms.load_registry()
+        for entry in registry:
+            if entry['id'] in (one, two):
+                entry['folder'] = 'Alpha' if entry['id'] == one else 'Beta'
+        dlms.save_registry(registry)
+        self.assertEqual(self.save(self.claim_quiz(one)).status_code, 200)
+        self.assertEqual(self.save(self.claim_quiz(two)).status_code, 200)
+        scope = self.selection([one, two], ['Alpha'])
+        self.assertEqual({item['folder'] for item in self.pool(scope)['eligible']}, {'Alpha', 'Beta'})
+        self.assertEqual(len(self.pool(scope)['eligible']), 2)
+        html = self.client.get(f'/quiz-composer/study-mistakes?folders=Alpha&quizzes={one}&quizzes={two}').get_data(as_text=True)
+        for folder in ('Alpha', 'Beta'):
+            self.assertIn(f'data-label="Source quiz">Shared title · {folder}</th>', html)
+
     def test_legacy_exclusion_table_groups_reasons_and_bounds_every_page(self):
         questions=[dict(self.choice(),number=n,question='Legacy exclusion '+str(n)) for n in range(1,26)]
         qid,_=self.publish(kind=None,questions=questions)
         with closing(dlms.get_db()) as c, c:
             for row in c.execute('SELECT id FROM questions WHERE quiz_id=?',(qid,)).fetchall():
-                c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)",(qid,row['id'],json.dumps({'selected':['C']})))
+                c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)",(qid,row['id'],row['id'],json.dumps({'selected':['C']})))
         base='/quiz-composer/study-mistakes?quizzes='+str(qid)
         first=self.client.get(base).get_data(as_text=True)
         second=self.client.get(base+'&unavailable_page=2').get_data(as_text=True)

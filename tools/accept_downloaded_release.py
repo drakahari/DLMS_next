@@ -12,7 +12,8 @@ import sys
 import tempfile
 import uuid
 
-from verify_release_artifact import release_version, sha256_file, verify_checksum
+from release_manifest import LAYOUTS, acceptance_plan, verify_materials
+from verify_release_artifact import release_version, sha256_file, verify_checksum, _manifest_entries
 from verify_release_package import (
     clean_extract_and_smoke, expected_packages, verify_release_package,
 )
@@ -34,7 +35,7 @@ def tagged_source(repository: Path, tag: str, destination: Path) -> str:
         path = destination / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
-    if release_version(destination) != tag.removeprefix("v"):
+    if release_version(destination) != LAYOUTS.get(tag, {}).get("version", tag.removeprefix("v")):
         raise ValueError("Local release tag APP_VERSION does not match requested tag")
     return commit
 
@@ -58,7 +59,7 @@ def accept(args) -> tuple[dict, Path]:
     # Exclusive creation protects both completed and failed acceptance evidence.
     output.mkdir(parents=True, exist_ok=False)
     record = {
-        "schema_version": 1, "repository": args.repo, "release_tag": args.tag,
+        "schema_version": 2, "recipient_materials_result": "NOT_RUN", "repository": args.repo, "release_tag": args.tag,
         "release_url": f"https://github.com/{args.repo}/releases/tag/{args.tag}",
         "asset_name": args.asset, "asset_sha256": None,
         "timestamp_utc": now.isoformat(), "source_tag_commit": None,
@@ -73,6 +74,15 @@ def accept(args) -> tuple[dict, Path]:
         with tempfile.TemporaryDirectory(prefix="dlms-download-source-") as temporary:
             source = Path(temporary)
             record["source_tag_commit"] = tagged_source(args.source_root, args.tag, source)
+            stage = "release identity"
+            plan = acceptance_plan(args, record["source_tag_commit"], source)
+            desktop = plan and plan["edition"] == "Desktop"
+            if plan:
+                record["release_manifest"] = plan
+            if desktop and args.smoke:
+                raise ValueError("Desktop requires its own native package checks")
+            if not desktop and args.asset not in expected_packages(release_version(source)):
+                raise ValueError("Unknown Original package for tagged application")
             stage = "asset download"
             download(args.repo, args.tag, args.asset, output)
             package = output / args.asset
@@ -86,11 +96,17 @@ def accept(args) -> tuple[dict, Path]:
             if errors:
                 raise ValueError("; ".join(errors))
             record[stage] = "PASS"
-            stage = "package_verification_result"
-            errors = verify_release_package(package, source)
-            if errors:
-                raise ValueError("; ".join(errors))
-            record[stage] = "PASS"
+            if plan:
+                stage = "recipient_materials_result"
+                verify_materials(plan, output, lambda name: download(args.repo, args.tag, name, output),
+                                 _manifest_entries(manifest))
+                record[stage] = "PASS"
+            if not desktop:
+                stage = "package_verification_result"
+                errors = verify_release_package(package, source)
+                if errors:
+                    raise ValueError("; ".join(errors))
+                record[stage] = "PASS"
             if args.smoke:
                 stage = "native_smoke_result"
                 errors = clean_extract_and_smoke(package, source)
@@ -115,6 +131,7 @@ def report(record, evidence):
     return ("DLMS DOWNLOADED RELEASE ACCEPTANCE\n"
             f"Tag: {record['release_tag']}\nAsset: {record['asset_name']}\n"
             f"Checksum: {record['checksum_manifest_result']}\n"
+            f"Recipient materials: {record['recipient_materials_result']}\n"
             f"Package verification: {record['package_verification_result']}\n"
             f"Native smoke: {record['native_smoke_result']}\n"
             f"Automated acceptance: {record['automated_acceptance']}\n"
@@ -127,6 +144,8 @@ def parser():
     result.add_argument("--repo", required=True, help="GitHub OWNER/REPO")
     result.add_argument("--tag", required=True, help="explicit release tag, e.g. v3.3.0")
     result.add_argument("--asset", required=True, help="one canonical final package filename")
+    result.add_argument("--manifest", type=Path, help="Independent local acceptance manifest for this asset")
+    result.add_argument("--package-readme", type=Path, help="Trusted target-specific Original 3.3.2 RC1 overlay")
     result.add_argument("--source-root", type=Path, default=ROOT,
                         help="local repository containing the trusted release tag")
     result.add_argument("--output-dir", type=Path, help="new directory; never overwritten")
@@ -140,9 +159,9 @@ def main(argv=None):
     args = argument_parser.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", args.repo):
         argument_parser.error("--repo must be OWNER/REPO on github.com")
-    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", args.tag):
+    if args.tag not in LAYOUTS and not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
         argument_parser.error("--tag must be an explicit version tag such as v3.3.0")
-    if args.asset not in expected_packages(args.tag[1:]):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.asset):
         argument_parser.error("--asset must be a supported final package for --tag")
     try:
         record, evidence = accept(args)

@@ -16,8 +16,9 @@ through its documented launcher. Do not guess a fixed localhost address or start
 a second writer. If startup or a save is unresolved, preserve its message and
 recovery evidence; do not remove locks, journals or browser storage to bypass it.
 
-Close the native window normally or use **Shutdown DLMS** in Local; pending-save
-and managed-operation checks can refuse closure. In Server mode, closing Desktop
+Close the native window normally or switch to Server mode to stop the Local
+backend. Pending-save and managed-operation checks can refuse closure. The
+web **Shutdown DLMS** action is not used in protected Desktop Local. In Server mode, closing Desktop
 does not stop the remote service or delete results already saved there. When
 Desktop cannot verify remote saves, **Keep open** is the default. An unreachable
 Server retains its identity and error; return to Local explicitly. See

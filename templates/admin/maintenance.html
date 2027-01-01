@@ -19,7 +19,7 @@
         <div>
             <div class="build-eyebrow">SETTINGS / SYSTEM TOOLS</div>
             <h1>System Tools</h1>
-            <p>Advanced tools for refreshing generated quiz pages and preparing image-based study content.</p>
+            <p>Advanced tools for quiz maintenance and preparing image-based study content.</p>
         </div>
     </header>
 
@@ -35,6 +35,30 @@
             <p id="rebuildStatus" class="system-tools-status" role="status" aria-live="polite" aria-atomic="true"></p>
             <ul id="rebuildFailures" aria-label="Quiz rebuild problems"></ul>
         </section>
+
+        {% if legacy_question_identity_repair_available is defined and legacy_question_identity_repair_available() %}
+        <section class="system-tools-action" aria-labelledby="legacyIdentityTitle">
+            <div>
+                <div class="build-eyebrow">OLDER QUIZZES</div>
+                <h2 id="legacyIdentityTitle">Repair Older Question Identities</h2>
+                <p id="legacyIdentityDescription">Check your whole Quiz Library for older questions that can safely gain the identifiers needed for in-place Study editing. Preview does not change your library.</p>
+                <p class="system-tools-note">Only verified original questions qualify. Repair keeps wording, answer keys, grades, existing IDs, and history unchanged. Existing Study sessions keep their original state. Start a fresh Study to use newly available editing where supported.</p>
+                <p><a href="/help/maintenance#repair-older-questions">Learn about older question repair</a></p>
+            </div>
+            <button id="legacyIdentityPreview" class="build-primary-button" type="button" aria-describedby="legacyIdentityDescription">Preview Older Question Repair</button>
+            <p id="legacyIdentityStatus" class="system-tools-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            <div id="legacyIdentityReport" hidden>
+                <p><strong>Skipped questions</strong></p>
+                <ul id="legacyIdentitySkipped" aria-label="Why questions were skipped"></ul>
+            </div>
+            <div id="legacyIdentityConfirm" class="legacy-identity-confirm" hidden>
+                <p id="legacyIdentityConfirmDescription">This adds identifiers to the verified questions shown above. No identities change unless DLMS can create and verify a safety backup.</p>
+                <button id="legacyIdentityApply" class="build-primary-button" type="button" aria-describedby="legacyIdentityStatus legacyIdentityConfirmDescription">Confirm and Repair</button>
+                <button id="legacyIdentityCancel" class="build-secondary-link" type="button">Cancel</button>
+            </div>
+        </section>
+
+        {% endif %}
 
         <section class="system-tools-action">
             <div>
@@ -101,5 +125,8 @@ rebuildBtn.addEventListener("click", async () => {
 </script>
 
 <script src="/static/nav-normalize.js"></script>
+{% if legacy_question_identity_repair_available is defined and legacy_question_identity_repair_available() %}
+<script src="/static/legacy-question-identity-repair.js"></script>
+{% endif %}
 </body>
 </html>

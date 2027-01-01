@@ -41,9 +41,11 @@ def assert_safe_leaf(path: Path) -> None:
 def profile_paths(name: str, *, create: bool = True) -> dict[str, Path]:
     if not NAME.fullmatch(name):
         raise ValueError("Profile name must be 1–32 lowercase letters, digits, _ or -, starting with a letter.")
+    # The removal receipt prevents ordinary startup from recreating a retired profile.
     tombstone = AREA / "removed" / f"{name}.json"
     if create and (tombstone.exists() or tombstone.is_symlink()):
         raise ValueError(f"Disposable profile {name} has an intentional-removal record. Use a new profile name; it will not be silently recreated")
+    # Check each owned directory before creating children underneath it.
     roots = (AREA, PROFILES, PROFILES / name)
     for path in roots:
         if os.name == "nt":
@@ -59,6 +61,7 @@ def profile_paths(name: str, *, create: bool = True) -> dict[str, Path]:
     resolved = profile.resolve()
     if resolved.parent != PROFILES.resolve():
         raise ValueError("Disposable profile escapes this project.")
+    # Browser storage and the backend dataset live in distinct directories of the same profile.
     paths = {
         "root": profile,
         "backend": profile / "backend",
@@ -72,6 +75,7 @@ def profile_paths(name: str, *, create: bool = True) -> dict[str, Path]:
         "downloads": profile / "downloads",
         "logs": profile / "logs",
     }
+    # Check the path and each component up to the profile boundary.
     for path in paths.values():
         if os.name == "nt":
             from .windows_files import assert_path
@@ -89,6 +93,7 @@ def profile_paths(name: str, *, create: bool = True) -> dict[str, Path]:
 
 
 def isolated_environment(paths: dict[str, Path]) -> dict[str, str]:
+    # Drop inherited app overrides before constructing the profile-scoped environment.
     result = {key: value for key, value in os.environ.items()
               if not key.startswith(("DLMS_", "QUIZAPP_"))
               and key not in {"QTWEBENGINE_DISABLE_SANDBOX", "QTWEBENGINE_CHROMIUM_FLAGS",

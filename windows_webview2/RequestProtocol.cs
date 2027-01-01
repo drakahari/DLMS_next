@@ -23,6 +23,7 @@ public sealed class RequestProtocolCompletion:IRequestProtocolCompletion {
         new TaskCompletionSource<RequestProtocolReply>(TaskCreationOptions.RunContinuationsAsynchronously);
     int invoked,duplicate;
     internal bool Duplicate{get{return Volatile.Read(ref duplicate)!=0;}}
+    // The COM callback may complete only once; duplicate notifications are remembered as invalid.
     public int Invoke(int errorCode,string result){
         if(Interlocked.Exchange(ref invoked,1)!=0){Interlocked.Exchange(ref duplicate,1);return unchecked((int)0x8000FFFF);}
         try{
@@ -71,6 +72,7 @@ sealed class RequestProtocolCall {
 enum RequestProtocolOutcome { Rejected, Acknowledged, Retired }
 
 static class RequestProtocolResult {
+    // Recognize only the expected acknowledgement or the explicit native missing-request result.
     public static RequestProtocolOutcome Decode(string method,int error,string value){
         if(method!="Fetch.continueRequest"&&method!="Fetch.failRequest")return RequestProtocolOutcome.Rejected;
         if(value==null||value.Length>1024)return RequestProtocolOutcome.Rejected;

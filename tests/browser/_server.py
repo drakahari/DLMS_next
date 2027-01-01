@@ -131,13 +131,13 @@ def seed_browser_data():
         connection.execute(
             """
             INSERT INTO missed_questions (
-                attempt_id, question_id, correct_letters, question_text,
+                attempt_id, owner_attempt_id, question_id, live_question_id, correct_letters, question_text,
                 choices_text, selected_letters, selected_text, correct_text,
                 attempt_question_number, question_type
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                "browser-anki-missed-attempt", question["id"], "A",
+                "browser-anki-missed-attempt", "browser-anki-missed-attempt", question["id"], question["id"], "A",
                 question["question_text"], "A. Correct\nB. Incorrect",
                 "B", "B. Incorrect", "A. Correct", question["question_number"], "choice",
             ),
@@ -216,7 +216,9 @@ def main():
         return real_timestamp(signer) + offset
     TimestampSigner.get_timestamp = fixture_timestamp
     fixture_path = Path(dlms.APP_DATA_DIR, "browser_fixture.json")
-    if os.environ.get("DLMS_BROWSER_REUSE_DATA") != "1" or not fixture_path.is_file():
+    if "--empty-profile" in sys.argv:
+        fixture_path.write_text("{}", encoding="utf-8")
+    elif os.environ.get("DLMS_BROWSER_REUSE_DATA") != "1" or not fixture_path.is_file():
         seed_browser_data()
     bind_host = os.environ.get("DLMS_BROWSER_TEST_BIND_HOST", "127.0.0.1")
     test_grace = os.environ.get("DLMS_BROWSER_PRESENCE_TEST_GRACE_SECONDS")

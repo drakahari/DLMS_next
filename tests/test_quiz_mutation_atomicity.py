@@ -170,7 +170,8 @@ class QuizMutationAtomicityTests(unittest.TestCase):
             data=self._edit_form(valid=False),
             headers=csrf_headers(self.client),
         )
-        self.assertEqual(302, response.status_code)
+        self.assertEqual(400, response.status_code)
+        self.assertIn("Changed question", response.get_data(as_text=True))
         self.assertEqual(before, self._snapshot())
         self._assert_no_mutation_staging()
 
@@ -412,6 +413,25 @@ class QuizMutationAtomicityTests(unittest.TestCase):
         self.assertIn(b"Changed quiz", snapshot["html"])
         self._assert_no_mutation_staging()
 
+    def test_logo_change_with_blank_title_preserves_title(self):
+        from io import BytesIO
+        from PIL import Image
+        content = BytesIO()
+        Image.new("RGB", (20, 20), "navy").save(content, format="PNG")
+        content.seek(0)
+        before = self._snapshot()["db"]["quiz"]
+        form = self._edit_form()
+        form["quiz_title"] = ""
+        form["quiz_logo"] = (content, "synthetic-logo.png")
+        response = self.client.post(f"/edit_quiz/{self.quiz_id}", data=form,
+                                    headers=csrf_headers(self.client))
+        self.assertEqual(302, response.status_code)
+        snapshot = self._snapshot()
+        self.assertEqual(before, snapshot["db"]["quiz"])
+        logo = json.loads(snapshot["registry"])[0]["logo"]
+        self.assertTrue((Path(dlms.LOGO_FOLDER) / logo).is_file())
+        self.assertIn(logo.encode(), snapshot["html"])
+
     def test_rebuild_all_regenerates_choice_matching_and_generated_quiz_pages_only(self):
         matching_id, matching_html = dlms._publish_quiz(
             "Matching quiz",
@@ -466,10 +486,10 @@ class QuizMutationAtomicityTests(unittest.TestCase):
             conn.execute(
                 """
                 INSERT INTO attempt_answers
-                    (attempt_id, question_id, selected_labels, was_correct)
-                VALUES ('rebuild-attempt', ?, 'A', 1)
+                    (attempt_id, owner_attempt_id, question_id, live_question_id, selected_labels, was_correct)
+                VALUES ('rebuild-attempt', 'rebuild-attempt', ?, ?, 'A', 1)
                 """,
-                (self.question_id,),
+                (self.question_id,self.question_id),
             )
             conn.execute(
                 """
@@ -539,6 +559,9 @@ class QuizMutationAtomicityTests(unittest.TestCase):
         ):
             rendered = (Path(dlms.QUIZ_FOLDER) / html_name).read_text(encoding="utf-8")
             self.assertIn(f"window.QUIZ_ID = {quiz_id};", rendered)
+            self.assertIn('<html lang="en">', rendered)
+            self.assertIn('<main id="quizWrapper" class="blur-wrapper">', rendered)
+            self.assertIn('role="dialog" aria-labelledby="pauseOverlayTitle"', rendered)
         self._assert_no_mutation_staging()
 
     def test_rebuild_failure_restores_old_pair_and_continues_other_quizzes(self):

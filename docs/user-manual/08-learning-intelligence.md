@@ -16,6 +16,18 @@ Use this area when you want to answer questions such as:
 Learning Intelligence is a guide for choosing study work. Its indicators are
 not course grades, diagnoses, or permanent judgments about what you know.
 
+## Prepare a study package for an AI tutor
+
+Use **Prepare AI Study Package** to turn verified recorded missed responses from
+one or more selected original subject folders into one local Markdown file.
+A later correct response is useful evidence, not proof of mastery. Folder
+visibility and Learning Scope do not change this explicit export selection.
+For the compact dropdown, preview, tutor prompt and privacy steps see
+[Prepare an AI Study Package](12-external-ai-workflows.md#prepare-an-ai-study-package).
+
+Use **Collapse concepts** or **Expand concepts** to change the Concept performance
+section's visibility without changing its saved evidence or filters.
+
 ## Choose your Learning Scope
 
 **Learning Scope** answers “What am I actively studying now?” All folders,
@@ -85,7 +97,9 @@ When you answer a generated Adaptive, Smart, Concept, Due Questions, or Topic
 Retention copy, DLMS credits the source question and its concept instead of
 inflating the source-question or source-quiz counts. New independently authored
 source questions remain separate even when their wording happens to match.
-Older compatible material continues to contribute conservatively.
+For Exam answers, the generated question must still match its linked source.
+An unlinked copy or an image reference DLMS cannot match can prevent credit
+toward current estimates. The saved Exam score remains available.
 
 ## Read the concept table
 
@@ -107,7 +121,7 @@ more detail for each topic.
 | **Status** | **Not enough data**, **Weak area**, **Developing**, **Proficient**, or **Strong** under the current evidence rules. |
 | **Practice** | **Study concept** creates Concept Review for that selected topic when source questions are available. |
 
-New durable Study sessions retain first-response difficulty, corrections and observable assistance separately. The latest outcome can be correct while independent success is not established. Repeated clicks do not become independent wins. Legacy records cannot supply unknown historical first attempts or assistance. A completed Exam contributes its saved responses. See [Study and Review](07-study-and-review.md) for the elapsed-time rule.
+New durable Study sessions retain first-response difficulty, corrections and observable assistance separately. The latest outcome can be correct while independent success is not established. Repeated clicks do not become independent wins. Legacy records cannot supply unknown historical first attempts or assistance. A completed Exam contributes responses that match the current question versions. See [Study and Review](07-study-and-review.md) for the elapsed-time rule.
 
 Use the filters to view all concepts or focus on Weak Areas, Developing,
 Proficient, Strong, or Not Enough Data. Search narrows the visible topic list.
@@ -258,6 +272,14 @@ Choice-confusion analysis applies only where answer choices make sense.
 Matching and hotspot responses are not forced into that model. General
 question-quality classification also waits for enough evidence rather than
 judging a question from one or two responses.
+
+**Diagnostics** shows how many Exam responses in scope DLMS could not
+verify against the current questions. These responses stay out of topic
+estimates, Today’s Review, scheduling and Smart Review. Older Exams may lack
+a question version. Even matching text on a saved miss can reflect an edit
+made while the Exam was open. A change to the quiz title alone keeps verified
+answers eligible. Answer the current question to build fresh evidence.
+Open **Exam History** to see the original saved scores.
 
 ## Interpret common combinations
 

@@ -303,16 +303,23 @@ class LocalSettingsSurface(QFrame):
         portable = self._section(column, "Portable Backup",
             "Create and download one ZIP snapshot containing persistent DLMS data.",
             ["Included: quizzes, history, settings, Study and Content Packs, quiz assets, "
-             "import source banks, drafts, Law Study content, backgrounds and persistent logos.",
-             "Excluded: temporary uploads, staging files, temporary previews and older backup archives. "
-             "Accepted pending Desktop work must settle first."],
+             "import source banks, PDF and image-builder drafts, Law Study content, backgrounds and persistent logos.",
+             "Excluded from portable and safety backup ZIPs: unfinished External AI and OCR Matching reviews, "
+             "temporary uploads, staging files, temporary previews and older backup archives. "
+             "To keep an External AI review, use Download Draft JSON in Review & Repair. "
+             "Accepted pending Desktop work must settle first.",
+             "This ZIP is not encrypted. It can contain private study material, history, and other files in this Local profile. "
+             "Keep it private. DLMS also keeps a copy in this Local profile on this computer."],
             "create_backup", "Save Backup As…", profile, activate)
-        inventory_heading = QLabel("Recent safety backups kept on this device", self)
+        inventory_heading = QLabel("Recent backups kept in this Local profile", self)
         inventory_heading.setObjectName("cardHeading")
         portable.addWidget(inventory_heading)
+        inventory_note = QLabel("Includes manual exports and automatic safety backups.", self)
+        inventory_note.setWordWrap(True)
+        portable.addWidget(inventory_note)
         self.inventory_label = QLabel("Checking recent backups…", self)
         self.inventory_label.setWordWrap(True)
-        self.inventory_label.setAccessibleName("Recent local safety backups")
+        self.inventory_label.setAccessibleName("Recent local backups")
         portable.addWidget(self.inventory_label)
         self._section(column, "Restore from Backup",
             "Select a DLMS portable-backup ZIP. Desktop validates a retained copy before changing this profile.",
@@ -358,7 +365,7 @@ class LocalSettingsSurface(QFrame):
              "Source packs, import banks, certifications, settings and backup archives remain."),
             ("source", "Clear Imported / Source Content",
              "Remove reusable source material without deleting published quizzes.",
-             "Protected packs and published dependencies are preserved; removable packs, banks, drafts and staging are cleared."),
+             "Protected packs, published dependencies, and unfinished External AI and OCR Matching reviews are preserved. Other removable packs, banks and import staging are cleared."),
             ("settings", "Reset Application Settings",
              "Restore appearance, parsing, AI Integration, navigation and folder preferences to defaults.",
              "Quizzes, populated folder assignments, history and learning evidence remain. Empty folders and hidden state reset."),

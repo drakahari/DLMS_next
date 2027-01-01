@@ -6,11 +6,11 @@ and stage the release. It is deliberately small: it verifies the exact archives
 being published and requires real native UAT where desktop behavior cannot be
 established from another operating system.
 
-The development target is 3.3.0; the latest published release is 3.2.2.
-The commands below describe future release execution and do not establish that
-3.3.0 artifacts exist or passed native checks.
+Use the [3.3.4 candidate notes](releases/3.3.4-candidate.md) to check the
+proposed package names and source mapping. Public download links still refer
+to 3.3.3. The 3.3.0 commands below are historical examples for the
+[3.3.0 release review checklist](releases/3.3.0-RELEASE-CHECKLIST.md).
 
-For 3.3.0, follow the [release review checklist](releases/3.3.0-RELEASE-CHECKLIST.md).
 Every public native package must be rebuilt from the exact final frozen release
 commit after the final source/documentation changes are committed. Earlier
 3.2.0 builds and their hashes are not final release artifacts, including builds
@@ -530,6 +530,10 @@ GitHub automatically supplies repository source ZIP and tarball links. Do not
 create or upload `DLMS-3.3.0-source.zip` or another manual source archive.
 
 ## Post-upload byte verification and normal-user UAT
+
+For 3.3.1 and later, use the [stable handoff](releases/3.3.2-stable.md#dlms-137)
+and the exact release layout with an independent --manifest. The older 3.3.0
+example below covers only historical Original checksum and package verification.
 
 DLMS-137 makes this the final acceptance gate for each uploaded package, on a
 draft release or after publication. With GitHub CLI (`gh`) installed and access

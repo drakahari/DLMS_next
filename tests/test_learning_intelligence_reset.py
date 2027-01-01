@@ -49,12 +49,12 @@ class LearningIntelligenceResetTests(unittest.TestCase):
             ("retained-attempt", quiz_id, 0, 1, 0, "Exam"),
         )
         cur.execute(
-            "INSERT INTO attempt_answers (attempt_id, question_id, selected_labels, was_correct) VALUES (?, ?, ?, ?)",
-            ("retained-attempt", question_id, "B", 0),
+            "INSERT INTO attempt_answers (attempt_id, owner_attempt_id, question_id, live_question_id, selected_labels, was_correct) VALUES (?, ?, ?, ?, ?, ?)",
+            ("retained-attempt", "retained-attempt", question_id, question_id, "B", 0),
         )
         cur.execute(
-            "INSERT INTO missed_questions (attempt_id, question_id, question_text) VALUES (?, ?, ?)",
-            ("retained-attempt", question_id, "Retained question"),
+            "INSERT INTO missed_questions (attempt_id, owner_attempt_id, question_id, live_question_id, question_text) VALUES (?, ?, ?, ?, ?)",
+            ("retained-attempt", "retained-attempt", question_id, question_id, "Retained question"),
         )
         dlms._record_learning_event(
             cur,

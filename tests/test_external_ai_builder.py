@@ -215,7 +215,8 @@ class ExternalAIBuilderTests(unittest.TestCase):
         for required in (
             "No API key is required", "does not connect to an AI",
             "AI answers may be wrong", "2–26 choices", "multiple-answer",
-            "raw AI response is retained only", "AI Study Pack Builder",
+            "do not contain these drafts", "plain-text file is not encrypted",
+            "Download Draft JSON", "Restore Draft for Review", "AI Study Pack Builder",
             "downloadable DLMS Study Pack ZIP", "Matching / terminology",
             "confirm every final pairing",
         ):

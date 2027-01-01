@@ -4,7 +4,29 @@ import os
 import re
 
 
-def parse_questions(source, *, parse_log=None, debug_log=None):
+# Keep legacy numbered formats, but also isolate common unsupported headings
+# so those rows cannot disappear into the preceding question's prose.
+_TEXT_BLOCK_START = re.compile(
+    r"(?=^[ \t]*(?:Question[ \t]*#?[ \t]*\d+|Q[ \t]*#?[ \t]*\d+(?=[\s.):\-]|$)|\d+(?:[ \t]*[.) ]|[:\-][ \t]+)))",
+    re.IGNORECASE | re.MULTILINE,
+)
+_TEXT_QUESTION_NUMBER = re.compile(r"^(?:Question[ \t]*#?[ \t]*(\d+)|(\d+)[ \t]*[.) ])", re.IGNORECASE)
+_TEXT_ANSWER = re.compile(r"^(?:correct|suggested)[ \t]+answers?\b", re.IGNORECASE)
+_TEXT_OTHER_KEY = re.compile(r"^(?:answer[ \t]+key\b|answers?[ \t]*[:\-])", re.IGNORECASE)
+_TEXT_KEY_PAYLOAD = re.compile(r"[ \t]*[:\-][ \t]*([A-Za-z]+|[A-Za-z](?:[ \t]*,[ \t]*[A-Za-z])+)[ \t]*\.?")
+_TEXT_CHOICE = re.compile(r"^([A-Za-z])[.)][ \t]+(.+)")
+_TEXT_UNSUPPORTED_CHOICE = re.compile(r"^(?:\([A-Za-z]\)[ \t]*|[A-Za-z]:[ \t]*|[A-Za-z][.)]$)")
+
+
+def is_text_question_structure(line):
+    """Do not let optional cleanup erase source question/choice/key evidence."""
+    line = line.strip()
+    return any(pattern.match(line) for pattern in (
+        _TEXT_BLOCK_START, _TEXT_CHOICE, _TEXT_UNSUPPORTED_CHOICE, _TEXT_ANSWER, _TEXT_OTHER_KEY,
+    ))
+
+
+def parse_questions(source, *, parse_log=None, debug_log=None, issues=None, allow_file=True):
     if parse_log is None:
         parse_log = []
     if debug_log is None:
@@ -14,7 +36,7 @@ def parse_questions(source, *, parse_log=None, debug_log=None):
     debug_log("=== NEW PARSE SESSION STARTED ===")
 
     # Allow BOTH: file paths OR already-loaded quiz text
-    if isinstance(source, str) and os.path.isfile(source):
+    if allow_file and isinstance(source, str) and os.path.isfile(source):
         debug_log("Input detected as FILE path → reading file")
         with open(source, "r", encoding="utf-8", errors="ignore") as f:
             raw = f.read()
@@ -30,40 +52,30 @@ def parse_questions(source, *, parse_log=None, debug_log=None):
     debug_log("BOM stripped (if present)")
 
     # Split into question blocks
-    blocks = re.split(
-        r"(?=^\s*(?:Question\s*#?\s*\d+|\d+\s*[.) ]))",
-        text,
-        flags=re.IGNORECASE | re.MULTILINE
-    )
+    blocks = [block.strip() for block in _TEXT_BLOCK_START.split(text) if block.strip()]
 
     debug_log("Total detected blocks:", len(blocks))
 
     questions = []
     fallback_number = 1
 
-    for block in blocks:
-        original_block = block
-        block = block.strip()
-        if not block:
-            debug_log("Skipped: empty block")
-            continue
-
+    for block_index, block in enumerate(blocks, start=1):
         lines = [l.strip() for l in block.split("\n") if l.strip()]
-        if len(lines) < 2:
-            debug_log("Skipped: too few lines:", repr(lines))
-            continue
-
-        qnum_match = re.match(
-            r'^\s*(?:Question\s*#?\s*(\d+)|(\d+)\s*[.)])',
-            lines[0],
-            re.IGNORECASE
-        )
+        qnum_match = _TEXT_QUESTION_NUMBER.match(lines[0])
 
         source_number = None
         if qnum_match:
             source_number = int(qnum_match.group(1) or qnum_match.group(2))
 
+        # A title or ordinary leading metadata isn't a question to import.
+        # A leading unnumbered block with question structure is still checked.
+        if (block_index == 1 and len(blocks) > 1 and source_number is None
+                and not any(is_text_question_structure(line) or line.endswith("?") for line in lines)):
+            debug_log("Skipped: non-question preamble")
+            continue
+
         q_number = source_number if source_number is not None else fallback_number
+        block_issues = []
 
         debug_log(f"\n--- Parsing Question Candidate #{q_number} ---")
         debug_log(lines[0])
@@ -72,12 +84,13 @@ def parse_questions(source, *, parse_log=None, debug_log=None):
         raw_choices = []
         correct_letters = []
         choices_started = False
+        answer_seen = False
+        if source_number is None and _TEXT_BLOCK_START.match(lines[0]):
+            block_issues.append("Unsupported question heading. Use a number followed by a period or parenthesis, such as 2.")
 
         for line in lines:
-            lower = line.lower()
-
             # -------- Detect Choices --------
-            mchoice = re.match(r"^\s*([A-Za-z])[\.\)]\s+(.*)", line)
+            mchoice = _TEXT_CHOICE.fullmatch(line)
             if mchoice:
                 label = mchoice.group(1).upper()
                 text_choice = mchoice.group(2).strip()
@@ -89,38 +102,48 @@ def parse_questions(source, *, parse_log=None, debug_log=None):
                     "text": text_choice
                 })
                 continue
+            if _TEXT_UNSUPPORTED_CHOICE.match(line):
+                block_issues.append("Unsupported or empty choice. Use a letter followed by a period or parenthesis, such as A. Option text.")
+                continue
 
             # -------- Detect Correct Answer --------
-            if "correct answer" in lower or "suggested answer" in lower:
+            marker = _TEXT_ANSWER.match(line)
+            if marker or _TEXT_OTHER_KEY.match(line):
                 debug_log("Found answer line:", line)
-
-                m = re.search(r"[:\-]\s*([A-Za-z]+)", line)
-                if m:
-                    ans = re.sub(r"[^A-Za-z]", "", m.group(1)).upper()
-                    if ans:
-                        correct_letters = list(dict.fromkeys(list(ans)))
-                        debug_log("Parsed correct letters:", correct_letters)
+                answer_seen = True
+                key = _TEXT_KEY_PAYLOAD.fullmatch(line[marker.end():]) if marker else None
+                if not key:
+                    block_issues.append("Unrecognized answer declaration. Use Correct Answer: A or Correct Answers: A, B.")
+                    continue
+                letters = list(dict.fromkeys(re.findall(r"[A-Z]", key.group(1).upper())))
+                if correct_letters and set(correct_letters) != set(letters):
+                    block_issues.append("Conflicting answer keys. Leave one correct key or make all declarations agree.")
+                elif not correct_letters:
+                    correct_letters = letters
+                debug_log("Parsed correct letters:", letters)
                 continue
 
             # -------- Question Text --------
-            if not choices_started:
-                if not (
-                    lower.startswith("correct answer")
-                    or lower.startswith("suggested answer")
-                ):
-                    q_lines.append(line)
+            if not choices_started and not answer_seen:
+                q_lines.append(line)
 
         # ================================
         # VALIDATION
         # ================================
         if not correct_letters:
             debug_log("!! Skipped: NO correct answer found")
-            debug_log(original_block[:200])
-            continue
+            debug_log(block[:200])
+            if not answer_seen:
+                block_issues.append("No correct answer found. Add a Correct Answer line after the choices.")
 
         if len(raw_choices) < 2:
             debug_log("!! Skipped: Not enough choices:", raw_choices)
-            continue
+            block_issues.append("Fewer than two choices were recognized. Use lettered choices such as A. and B.")
+        choice_labels = {choice["label"] for choice in raw_choices}
+        if len(choice_labels) != len(raw_choices):
+            block_issues.append("Repeated choice letters. Give each choice a unique letter, and number each question separately.")
+        if set(correct_letters) - choice_labels:
+            block_issues.append("The answer key names a letter that has no choice. Correct the key or add the missing choice.")
 
         # Build question text
         question_text = " ".join(q_lines)
@@ -130,6 +153,17 @@ def parse_questions(source, *, parse_log=None, debug_log=None):
             question_text,
             flags=re.IGNORECASE
         ).strip()
+        if not question_text:
+            block_issues.append("No question text was recognized.")
+
+        # The legacy list contract is retained. Save routes pass a separate
+        # issue collector and refuse to publish any partial result.
+        if block_issues:
+            unique_issues = list(dict.fromkeys(block_issues))
+            if issues is not None:
+                issues.append({"block": block_index, "number": source_number, "reasons": unique_issues})
+            debug_log("!! Question rejected:", "; ".join(unique_issues))
+            continue
 
         # ================================
         # FINALIZE CHOICES (ADD is_correct)

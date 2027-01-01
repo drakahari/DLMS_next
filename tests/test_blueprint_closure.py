@@ -33,26 +33,27 @@ TEMPLATE_ROOT = ROOT / "templates"
 class BlueprintClosureTests(unittest.TestCase):
     EXPECTED_BLUEPRINT_RULE_COUNTS = {
         "admin_images": 5,
-        "anki": 12,
+        "anki": 11,
         "content_packs": 8,
         "core": 9,
         "certifications": 23,
         "exam_plans": 7,
         "review_marks": 6,
-        "external_ai": 6,
+        "external_ai": 9,
         "help": 7,
         "history": 14,
         "it": 3,
         "law": 16,
-        "learning": 23,
-        "maintenance": 20,
+        "learning": 24,
+        # 3.3.11 added the legacy question identity preview and apply routes.
+        "maintenance": 22,
         "medical": 6,
         "pdf_import": 29,
         "quiz": 40,
         "settings": 19,
         "study_packs": 9,
-        "study": 7,
-        "study_mistakes": 3,
+        "study": 8,
+        "study_mistakes": 4,
     }
     EXPECTED_FACTORY_NAMES = {
         "create_admin_images_blueprint",
@@ -79,18 +80,18 @@ class BlueprintClosureTests(unittest.TestCase):
     }
     EXPECTED_DEPENDENCY_TYPES = {
         "dlms.routes.admin_images.AdminImageRouteDependencies": 6,
-        "dlms.routes.anki.AnkiRouteDependencies": 22,
+        "dlms.routes.anki.AnkiRouteDependencies": 20,
         "dlms.routes.content_packs.ContentPackRouteDependencies": 20,
-        "dlms.routes.core.CoreRouteDependencies": 17,
+        "dlms.routes.core.CoreRouteDependencies": 18,
         "dlms.routes.exam_plans.ExamPlanDependencies": 4,
         "dlms.routes.certifications.CertificationDependencies": 5,
         "dlms.routes.review_marks.ReviewMarkDependencies": 6,
-        "dlms.routes.external_ai.ExternalAIRouteDependencies": 8,
+        "dlms.routes.external_ai.ExternalAIRouteDependencies": 9,
         "dlms.routes.history.HistoryRouteDependencies": 10,
         "dlms.routes.it.ITStudyDependencies": 5,
         "dlms.routes.law.LawRouteDependencies": 31,
-        "dlms.routes.learning.LearningRouteDependencies": 24,
-        "dlms.routes.maintenance.MaintenanceRouteDependencies": 26,
+        "dlms.routes.learning.LearningRouteDependencies": 25,
+        "dlms.routes.maintenance.MaintenanceRouteDependencies": 28,
         "dlms.routes.medical.MedicalRouteDependencies": 9,
         "dlms.routes.pdf_import.PDFImportRouteDependencies": 56,
         "dlms.routes.quiz.dependencies.QuizAuthoringDependencies": 19,
@@ -99,10 +100,10 @@ class BlueprintClosureTests(unittest.TestCase):
         "dlms.routes.quiz.dependencies.QuizLibraryDependencies": 21,
         "dlms.routes.settings.SettingsRouteDependencies": 12,
         "dlms.routes.study_packs.StudyPackRouteDependencies": 26,
-        "dlms.routes.study.StudyRouteDependencies": 4,
+        "dlms.routes.study.StudyRouteDependencies": 6,
     }
     EXPECTED_ROUTE_SIGNATURE_SHA256 = (
-        "fce9343fa56c078dead01fdb5cdf5796bf0ba77c1fe559240f5405648fda5186"
+        "e8f3e59b2472b33950618925d3781af5b0cf7270b51d7763e8733347e20bf3b5"
     )
     EXPECTED_CANONICAL_ALIASES = {
         "certifications.certification_form": ("/certifications/new", {}),
@@ -159,13 +160,13 @@ class BlueprintClosureTests(unittest.TestCase):
         rows.sort(key=lambda row: (row["rule"], row["endpoint"], row["methods"]))
         return json.dumps(rows, sort_keys=True, separators=(",", ":"))
 
-    def test_entire_explicit_url_map_matches_the_247_rule_closure_signature(self):
+    def test_entire_explicit_url_map_matches_the_280_rule_closure_signature(self):
         rules = self._explicit_rules()
-        self.assertEqual(273, len(rules))
+        self.assertEqual(280, len(rules))
 
         blueprint_rules = [rule for rule in rules if "." in rule.endpoint]
         app_rules = [rule for rule in rules if "." not in rule.endpoint]
-        self.assertEqual(272, len(blueprint_rules))
+        self.assertEqual(279, len(blueprint_rules))
         self.assertEqual([("/api/shutdown", "shutdown_app")], [
             (rule.rule, rule.endpoint) for rule in app_rules
         ])
@@ -290,6 +291,12 @@ class BlueprintClosureTests(unittest.TestCase):
                 name: len(dataclasses.fields(dependency_type))
                 for name, dependency_type in dependency_types.items()
             },
+        )
+        self.assertIn(
+            "quiz_folder",
+            {field.name for field in dataclasses.fields(
+                dependency_types["dlms.routes.study.StudyRouteDependencies"]
+            )},
         )
         self.assertTrue(
             all(

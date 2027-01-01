@@ -67,6 +67,24 @@ class MaintenanceTemplateTests(unittest.TestCase):
         self.assertIn('aria-expanded="false"', page)
         self.assertIn('<script src="/static/nav-normalize.js"></script>', page)
 
+    def test_older_question_repair_has_separate_opt_in_preview_and_help(self):
+        globals_ = dlms.app.jinja_env.globals
+        with mock.patch.dict(globals_, {"legacy_question_identity_repair_available": lambda: True}):
+            page = self._page()
+        self.assertIn("Repair Older Question Identities", page)
+        self.assertIn("Preview Older Question Repair", page)
+        self.assertIn('class="legacy-identity-confirm" hidden', page)
+        self.assertIn("/help/maintenance#repair-older-questions", page)
+        self.assertIn("/static/legacy-question-identity-repair.js", page)
+
+        with mock.patch.dict(globals_, {"legacy_question_identity_repair_available": lambda: False}):
+            local_page = self._page()
+        self.assertNotIn("legacyIdentityPreview", local_page)
+        self.assertIn("Rebuild All Quiz Pages", local_page)
+        help_page = self.client.get("/help/maintenance").get_data(as_text=True)
+        self.assertIn('id="repair-older-questions"', help_page)
+        self.assertIn("Existing Study sessions keep their original state", help_page)
+
     def test_rebuild_javascript_confirmation_request_and_states_are_unchanged(self):
         page = self._page()
 

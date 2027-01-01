@@ -44,6 +44,7 @@ def _allowed(path, forbidden):
     return path
 
 
+# Capture a destination outside managed storage before accepting the file publication.
 def select_destination(path, *, forbidden):
     """Capture the chosen directory identity, refusing every existing leaf."""
     from .windows_files import pinned_parents, owned, identity
@@ -164,6 +165,7 @@ class Context:
                    getattr(owner, '_server_navigation_serial', 0), getattr(view, '_active_generation', None),
                    getattr(view, '_active_navigation', None), bytes(view.url().toEncoded()), identity, root, origin)
 
+# Recheck the originating view after native chooser activity; a mode or document may have changed.
 def _context_valid(context):
     # Avoid a page field/method collision while comparing the complete context.
     from types import SimpleNamespace
@@ -245,6 +247,7 @@ class Export(QObject):
             reason = self.request.interruptReasonString()
             self.terminal('failed', self.label + ' failed: ' + reason, 'error', reason)
 
+    # Keep the completed download private until the user selects an allowed destination.
     def choose(self):
         from .browser_lifetime import browser_dialog
         from .windows_backup_output import publish

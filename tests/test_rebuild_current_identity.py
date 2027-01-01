@@ -3,13 +3,15 @@ from contextlib import closing
 import copy
 import json
 from pathlib import Path
+
+import pytest
 from unittest import mock
 import unittest
 
 from tests import test_study_sessions as foundation
 from tests import test_generated_practice_lifecycle as lifecycle
 from tests.csrf_test_utils import csrf_headers
-from dlms.rendering.quiz_artifacts import equivalent_quiz_json_bytes
+from dlms.rendering.quiz_artifacts import equivalent_quiz_json_bytes, same_playable_quiz_json
 
 dlms = foundation.dlms
 
@@ -41,6 +43,106 @@ class RebuildCurrentIdentityTests(unittest.TestCase):
     def records(self):
         with closing(dlms.get_db()) as conn:
             return list(conn.iterdump())
+
+    def start_short_quiz(self, *, matching=False):
+        # Exercise the actual builder. Its optional fields differ from the
+        # editor's DB export even before the very first Save.
+        form = {
+            'quiz_title': 'Manual practice', 'exam_minutes': '30',
+            'question_type_1': 'choice', 'question_1': 'Select the even numbers.',
+            'choice_1_A': '2', 'choice_1_B': '3', 'choice_1_C': '4',
+            'correct_1_A': 'on', 'correct_1_C': 'on',
+        }
+        variants = {}
+        if matching:
+            form.update(question_type_2='matching', question_2='Match the numbers.',
+                        match_left_2_1='One', match_right_2_1='1',
+                        match_left_2_2='Two', match_right_2_2='2')
+            variants['1'] = dict(sourcePairIndexes=[0, 1], direction='term_to_definition')
+        else:
+            form.update(question_type_2='choice', question_2='What is 2 + 2?',
+                        choice_2_A='4', choice_2_B='5', correct_2_A='on')
+        created = self.client.post('/create_short_quiz', data=form, headers=self.headers)
+        entry, = dlms.load_registry()
+        qid = entry['id']
+        self.assertEqual(created.location, f'/edit_quiz/{qid}')
+        path = Path(dlms.DATA_FOLDER, dlms._quiz_artifact_names(entry)[1])
+        claim = dict(quizId=qid, sessionId='manual-study', owner='first-tab',
+                     generation=self.client.get(f'/api/study/quiz/{qid}').json['generation'],
+                     fingerprint=self.fingerprint(qid), variants=variants)
+        started = self.client.post('/api/study/session', json=claim, headers=self.headers)
+        self.assertEqual(started.status_code, 200, started.json)
+        event = dict(claim, contract=2, assessmentRevision=started.json['session']['assessment_revision'],
+                     eventId='manual-first', sequence=1, questionOrdinal=1, questionType='choice',
+                     wasCorrect=True, selected=['A', 'C'], kind='response')
+        saved = self.client.post('/api/learning-events/study-response', json=event, headers=self.headers)
+        self.assertEqual(saved.status_code, 200, saved.json)
+        return qid, path, claim, event
+
+    def save_quiz_editor(self, qid, *, concepts=''):
+        form = {'quiz_title': 'Renamed practice', 'exam_minutes': str(dlms.load_registry()[0]['exam_minutes'])}
+        with closing(dlms.get_db()) as conn:
+            for key, prompt in conn.execute('SELECT id, question_text FROM questions WHERE quiz_id=?', (qid,)):
+                form[f'question_{key}'] = prompt
+                form[f'explanation_{key}'] = ''
+                form[f'concepts_{key}'] = concepts
+                for cid, label, text, correct in conn.execute(
+                        'SELECT id, label, text, is_correct FROM choices WHERE question_id=?', (key,)):
+                    form[f'label_{cid}'] = label
+                    form[f'choice_{cid}'] = text
+                    if correct:
+                        form[f'correct_{cid}'] = 'on'
+                for pid, left, right in conn.execute(
+                        'SELECT id, left_text, right_text FROM matching_pairs WHERE question_id=?', (key,)):
+                    form[f'match_left_{pid}'] = left
+                    form[f'match_right_{pid}'] = right
+        saved = self.client.post(f'/edit_quiz/{qid}', data=form, headers=self.headers)
+        self.assertEqual(saved.status_code, 302)
+        self.assertEqual(dlms.load_registry()[0]['title'], form['quiz_title'])
+
+    def test_short_quiz_first_title_save_keeps_partial_resume(self):
+        qid, path, claim, _ = self.start_short_quiz()
+        before = path.read_bytes()
+        self.save_quiz_editor(qid)
+        other = dlms.app.test_client()
+        takeover = dict(claim, owner='second-tab', takeover=True)
+        resumed = other.post('/api/study/session', json=takeover, headers=csrf_headers(other))
+        self.assertEqual(resumed.status_code, 200, resumed.json)
+        session = resumed.json['session']
+        self.assertEqual((session['reviewed'], session['total']), (1, 2))
+        self.assertEqual(session['answers']['0']['selected'], ['A', 'C'])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(other.get('/api/dashboard/quiz-activity').json['quiz_sequence']['state'], 'unfinished')
+        # Concepts live outside the question row. Only the artifact check
+        # catches this real change, even though the answer key is identical.
+        self.save_quiz_editor(qid, concepts='Arithmetic')
+        self.assertNotEqual(path.read_bytes(), before)
+        self.assertEqual(other.post('/api/study/session', json=takeover, headers=csrf_headers(other)).status_code, 409)
+
+    def test_short_quiz_first_title_save_keeps_finished_next_with_matching(self):
+        qid, path, _, event = self.start_short_quiz(matching=True)
+        before = path.read_bytes()
+        next_id, _ = self.publish('Next practice', kind=None)
+        second = dict(event, sequence=2, questionOrdinal=2, eventId='manual-second',
+                      questionType='matching', selected={'0': 0, '1': 1})
+        saved = self.client.post('/api/learning-events/study-response', json=second, headers=self.headers)
+        self.assertEqual(saved.status_code, 200, saved.json)
+        finished = self.client.post('/api/study/finish', json=second, headers=self.headers)
+        self.assertEqual(finished.status_code, 200, finished.json)
+        self.save_quiz_editor(qid)
+        sequence = self.client.get('/api/dashboard/quiz-activity').json['quiz_sequence']
+        self.assertEqual(sequence['state'], 'next')
+        self.assertEqual(sequence['anchor']['completed_at'], finished.json['session']['completed_at'])
+        self.assertEqual(sequence['next']['quiz_id'], next_id)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_text_quiz_first_title_save_keeps_implicit_choice_type(self):
+        questions = dlms.parse_questions('1. Select two.\nA. 2\nB. 3\nCorrect Answer: A')
+        self.assertEqual(len(questions), 1)
+        qid, _, path = self.create(questions)
+        before = path.read_bytes()
+        self.save_quiz_editor(qid)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_current_study_survives_two_rebuilds_and_new_http_client(self):
         qid, entry, path = self.create()
@@ -309,3 +411,35 @@ class RebuildCurrentIdentityTests(unittest.TestCase):
             raise
         with self.assertRaisesRegex(ValueError, 'not a regular file'):
             equivalent_quiz_json_bytes(path, canonical)
+
+
+
+@pytest.mark.parametrize(("original", "staged", "unchanged"), [
+    (b'[{"type":"choice","answers":[1,2]}]', b'[{"answers":[1,2], "type":"choice"}]', True),
+    (b'[{"answers":[1,2]}]', b'[{"answers":[2,1]}]', False),
+    (b'[{"correct":true}]', b'[{"correct":1}]', False),
+    (b'[{"value":1}]', b'[{"value":1.0}]', False),
+    (b'[{"correct":["A"],"question":"Before"}]', b'[{"correct":["A"],"question":"After"}]', False),
+    (b'[{"correct":["A"]}]', b'[{"correct":["B"]}]', False),
+    (b'[{"value":1,"value":2}]', b'[{"value":2}]', False),
+    (b'[{"value":NaN}]', b'[{"value":NaN}]', False),
+    (b'[{"value":null}]', b'[{}]', False),
+    (b'[{"type":"choice"}]', b'[{"type":"choice","explanation":null}]', False),
+    (b'[{"type":"choice"}]', b'[{"type":"choice","concepts":{}}]', False),
+    (b'[{"type":null,"choices":[]}]', b'[{"type":"choice","choices":[]}]', False),
+    (b'[{"type":"choice"}]', b'[{"type":"choice","correct":[]}]', False),
+    (b'[{"type":"matching","pairs":[{}]}]', b'[{"type":"matching","pairs":[{"verification":{"id":1}}]}]', False),
+    (b'[{"type":"matching","pairs":[{}]}]', b'[{"type":"matching","pairs":[{"explanation":"New"}]}]', False),
+    (b'[{"type":"matching","pairs":[{}]}]', b'[{"type":"matching","pairs":[{"category":"New"}]}]', False),
+    (b'{"value":1}', b'{"value":1}', False),
+    (b'not JSON', b'not JSON', False),
+])
+def test_quiz_editor_compares_full_json_with_only_serialization_ignored(
+    tmp_path, original, staged, unchanged
+):
+    """Presentation equality never aliases types, omitted fields or ordered arrays."""
+    current = tmp_path / "old.json"
+    current.write_bytes(original)
+    candidate = tmp_path / "new.json"
+    candidate.write_bytes(staged)
+    assert same_playable_quiz_json(current, candidate) is unchanged

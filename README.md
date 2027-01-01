@@ -2,8 +2,9 @@
 
 **Build quizzes. Practice with purpose. Keep your learning history yours.**
 
-> **DLMS 3.3.3 stable is available for Windows, macOS, and Linux.**
-> [Download the builds for this version](#downloads) or see the [current release list](https://github.com/drakahari/DLMS_next/releases).
+> **DLMS 3.4.0** · Original and Desktop. [Choose your package](#downloads) · [What's new](#-what-changed-in-340).
+> The [Releases page](https://github.com/drakahari/DLMS_next/releases) is the authority for available packages; see each release's checksums and notes before installing.
+> These packages come from their release tags, not the protected default branch or unreleased source changes in this checkout.
 
 DLMS is a free, open-source learning workspace for students, certification candidates,
 professionals tracking continuing education, and anyone studying independently.
@@ -23,17 +24,17 @@ window; both support local study.
 
 *The Dashboard brings your next study action, optional exam plan and recent work
 together. Existing repository screenshot with fictional sample data; it illustrates
-an established workflow, not a new 3.3.1 feature. Select it to view full size.*
+an established workflow; it is not a new 3.4.0 screenshot. Select it to view full size.*
 
 ## ✨ Your learning workspace
 
-These are **existing DLMS capabilities**, brought together in both editions.
-The changes in 3.3.3 and earlier 3.3.1 maintenance fixes are listed separately below.
+Study, build, and review in either edition. Some actions depend on Local or Server mode and the version of the connected server.
 
 | Make progress with… | What you can do | Learn more |
 | --- | --- | --- |
 | 📖 Study and assessment | Get explanations in Study Mode, take timed Exam attempts, resume eligible unfinished work, and keep Study History separate from Exam results. | [Taking quizzes](docs/user-manual/06-taking-quizzes.md) |
 | 🧭 Focused review | Start with **Study next**, review due questions and weak concepts, inspect Learning Intelligence, and set optional Exam Plans. | [Study and review](docs/user-manual/07-study-and-review.md) · [Exam Plans](docs/user-manual/exam-plans.md) |
+| 🧠 AI-assisted study | Preview one or several subject folders' verified missed questions, including linked generated and mixed practice, and download one Markdown study package. Choose your own AI tutor; DLMS never uploads it. | [AI Study Package](docs/user-manual/12-external-ai-workflows.md#prepare-an-ai-study-package) |
 | 📥 Content import | Create or paste questions; import text, selectable PDFs, screenshots and supported scans with local OCR. Inspect uncertain content in **Review & Repair** before saving. | [Creating content](docs/user-manual/04-creating-and-importing-content.md) · [PDF and OCR](docs/user-manual/10-pdf-smart-pdf-and-ocr.md) |
 | 🧩 Rich, reusable material | Practice single/multiple-answer questions, matching, terminology, images and hotspots. Organize folders, mix quizzes, inspect duplicates, and reuse Study Packs and subject workspaces. | [Library](docs/user-manual/05-quiz-library-and-organization.md) · [Images and hotspots](docs/user-manual/11-matching-terminology-and-image-based-content.md) · [Study Packs](docs/user-manual/13-study-packs-and-content-packs.md) |
 | 🏅 Certifications and training | Record earned credentials, certificate evidence, training hours and renewal dates. Keep estimated, submitted and user-recorded accepted credit distinct; DLMS does not grant issuer approval. | [Certifications and training](docs/user-manual/certifications-and-training.md) |
@@ -41,8 +42,9 @@ The changes in 3.3.3 and earlier 3.3.1 maintenance fixes are listed separately b
 | 💾 Backups and portability | Create and validate portable backups, review a restore before applying it, and move supported quiz bundles or packs through their own import/export workflows. | [Backup and restore](docs/user-manual/17-maintenance-backup-and-data-management.md) · [Portability](docs/user-manual/15-import-export-and-portability.md) |
 | 🎨 A workspace that fits | Choose among 26 manual themes, personalize dashboard/sidebar visibility, and use keyboard-friendly study controls. | [Settings and runtime](docs/user-manual/16-settings-and-runtime.md) |
 
-**Optional AI, under your control.** DLMS prepares prompts and validates returned
-content; you choose what to copy to an external tool and what to bring back.
+**Optional AI, under your control.** DLMS prepares prompts, exports reviewable
+study evidence and validates returned content; you choose what to share and
+what to bring back.
 There is no automatic provider API submission. Material you deliberately share
 with another service is subject to that service's privacy terms.
 [Explore external AI workflows](docs/user-manual/12-external-ai-workflows.md).
@@ -57,9 +59,9 @@ credit is not automatic issuer acceptance.*
 
 ## 🎬 See DLMS in action
 
-[![Watch the current DLMS 3.3 overview](https://i.ytimg.com/vi/axmym1glqD8/maxresdefault.jpg)](https://www.youtube.com/watch?v=axmym1glqD8)
+[![Watch the DLMS 3.3 overview](https://i.ytimg.com/vi/axmym1glqD8/maxresdefault.jpg)](https://www.youtube.com/watch?v=axmym1glqD8)
 
-- **[DLMS 3.3 overview](https://www.youtube.com/watch?v=axmym1glqD8):** tour Study, practice, Exam Plans and certification tracking in the current 3.3 learning workspace.
+- **[DLMS 3.3 overview](https://www.youtube.com/watch?v=axmym1glqD8):** tour Study, practice, Exam Plans and certification tracking in the earlier 3.3 workspace; the 3.4.0 written guide is authoritative for newer controls.
 - **[DLMS Desktop walkthrough](https://www.youtube.com/watch?v=mPGNbPy56X8):** see Local and Server modes demonstrated on Linux. Use the platform-specific installation notes for Windows or Mac.
 
 ### Learn a workflow
@@ -86,23 +88,22 @@ help you go further. These capabilities predate the 3.3.1 maintenance fixes belo
 
 ## 🌐 Browser or 🖥️ Desktop? Choose what suits you
 
-| | 🌐 Original DLMS 3.3.3 stable | 🖥️ DLMS Desktop 3.3.3 stable |
+| | 🌐 Original DLMS 3.4.0 stable | 🖥️ DLMS Desktop 3.4.0 stable |
 | --- | --- | --- |
 | Your interface | Opens in your preferred web browser. | Opens in its own application window. |
 | Local use | The downloaded application runs on your computer and serves the local browser UI. No separate hosted server is needed. | **Local** starts and manages a backend for the selected Desktop profile. No separate server setup is needed. |
 | Server use | Can deliberately host a dataset on a configured machine; a browser accesses that server's data. | **Server** connects to an existing compatible server; it uses that server's data, not a synchronized Local copy. |
 | Choose it when… | You want your familiar browser or a deliberately managed server. | You prefer a dedicated window and profile/mode controls. |
-| Downloads | Fedora 44, Ubuntu 24.04/26.04, Windows 11 x86_64; Apple Silicon Mac. | Linux x86_64 AppImage, Windows 11 x86_64 installer, Apple Silicon Mac DMG. |
+| Downloads | Fedora 44/45, Ubuntu 24.04/26.04, Windows 11 x86_64; Apple Silicon Mac. | Linux x86_64 AppImage, Windows 11 x86_64 installer, Apple Silicon Mac DMG. |
 
 **A browser is an interface, not a cloud requirement.** Core Local workflows and
 packaged OCR run locally. Remote servers, videos and external services need their
 respective connections. Desktop does **not** automatically import, merge or
 synchronize another edition's data. Keep live data directories separate.
 
-For the new readable-encrypted certificate handling in Server mode, use an
-**Original 3.3.3 server** or its matching corrected shared source. Existing
-3.3.1 servers retain their own behavior; updating Desktop Local does not update
-an older server. Earlier deployments differ by source and may lack fixes. DLMS is a
+To use the 3.4.0 application behavior in Desktop Server mode, connect to a
+matching **Original 3.4.0 server**. Updating Desktop does not update a remote
+server; older deployments keep their own behavior. DLMS is a
 single-user application with no built-in server account authentication or TLS;
 never expose its port directly to the public Internet. See
 [edition, data-location and server guidance](docs/choose-your-dlms.md).
@@ -113,7 +114,7 @@ never expose its port directly to the public Internet. See
 
 <a id="️-download-original-dlms-332-rc1--maintenance-candidate"></a>
 
-## ⬇️ Download Original DLMS 3.3.3
+## ⬇️ Download Original DLMS 3.4.0
 
 Choose the archive for your OS. Extract it, then run DLMS. It opens in your browser and does not require a hosted account.
 On Mac, open the extracted `DLMS.app` in Finder. The Mac ZIP has `DLMS.app`,
@@ -122,26 +123,26 @@ See [installation and first launch](docs/user-manual/02-installation-and-first-l
 
 | Platform | App | Release and checksums |
 | --- | --- | --- |
-| Fedora 44 x86-64 | [Download Fedora archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-fedora44-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Ubuntu 24.04 x86-64 | [Download Ubuntu 24.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-ubuntu24.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Ubuntu 26.04 x86-64 | [Download Ubuntu 26.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-ubuntu26.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Windows 11 x86-64 | [Download Windows ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-windows11-x86_64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
-| Apple Silicon Mac | [Download Mac ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/DLMS-3.3.3-macos-arm64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.3.3/SHA256SUMS.txt) |
+| Fedora 44 x86-64 | [Download Fedora archive](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/DLMS-3.4.0-fedora44-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/SHA256SUMS.txt) |
+| Fedora 45 x86-64 | [Download Fedora 45 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/DLMS-3.4.0-fedora45-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/SHA256SUMS.txt) |
+| Ubuntu 24.04 x86-64 | [Download Ubuntu 24.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/DLMS-3.4.0-ubuntu24.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/SHA256SUMS.txt) |
+| Ubuntu 26.04 x86-64 | [Download Ubuntu 26.04 archive](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/DLMS-3.4.0-ubuntu26.04-x86_64.tar.gz) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/SHA256SUMS.txt) |
+| Windows 11 x86-64 | [Download Windows ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/DLMS-3.4.0-windows11-x86_64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/SHA256SUMS.txt) |
+| Apple Silicon Mac | [Download Mac ZIP](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/DLMS-3.4.0-macos-arm64.zip) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/v3.4.0/SHA256SUMS.txt) |
 
 <a id="download-dlms-desktop--previews"></a>
 
 <a id="️-download-dlms-desktop-332-preview-1"></a>
 
-## ⬇️ Download DLMS Desktop 3.3.3
+## ⬇️ Download DLMS Desktop 3.4.0
 
 Choose this edition for a dedicated app window. Use Local for a local profile, or Server to connect to an existing matching Original server.
 
 | Platform | App | Release and checksums |
 | --- | --- | --- |
-| Windows 11 x86-64 | [Download Windows installer](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-windows/DLMS-Desktop-WebView2-Windows-x86_64-windows-333-stable1-Setup.exe) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-windows) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-windows/SHA256SUMS.txt) |
-| Apple Silicon Mac | [Download Mac DMG](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-macos/DLMS-Desktop-3.3.3-macos-arm64.dmg) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-macos) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-macos/SHA256SUMS.txt) |
-| Linux x86-64 | [Download AppImage](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/DLMS-Desktop-3.3.3-linux-x86_64.AppImage) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/SHA256SUMS.txt) |
-| Linux x86-64 (existing managed installation) | [Download managed package](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/DLMS-Desktop-3.3.3-managed-linux-x86_64.tar.zst) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.3-linux/SHA256SUMS.txt) |
+| Windows 11 x86-64 | [Download Windows installer](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.4.0-windows/DLMS-Desktop-WebView2-Windows-x86_64-windows-340-stable1-Setup.exe) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-windows) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.4.0-windows/SHA256SUMS.txt) |
+| Apple Silicon Mac | [Download Mac DMG](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.4.0-macos/DLMS-Desktop-3.4.0-macos-arm64.dmg) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-macos) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.4.0-macos/SHA256SUMS.txt) |
+| Linux x86-64 | [Download AppImage](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.4.0-linux/DLMS-Desktop-3.4.0-linux-x86_64.AppImage) | [Release](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-linux) · [SHA-256](https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.4.0-linux/SHA256SUMS.txt) |
 
 [Earlier stable and preview packages](https://github.com/drakahari/DLMS_next/releases) remain available in release history.
 
@@ -149,17 +150,18 @@ Choose this edition for a dedicated app window. Use Local for a local profile, o
 
 **Linux:** make the AppImage executable and open it. Normal mounting needs FUSE;
 follow the [Linux opening/extraction guide](docs/choose-your-dlms.md#open-desktop-on-linux)
-if FUSE is unavailable. Keep Chromium sandboxing enabled. The separate managed
-payload is for its existing launcher/profile contract, not a drop-in AppImage upgrade.
+if FUSE is unavailable. Keep Chromium sandboxing enabled. The 3.4.0 Linux Desktop
+release is AppImage-only. Earlier managed payloads use a different launcher/profile
+contract, not a drop-in AppImage upgrade.
 Ubuntu 26.04 can report GVFS/portal/graphics fallback warnings despite successful
 opening and local file selection. These are disclosed integration limits, not
-a failed app test by themselves. [Stable Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux).
+a failed app test by themselves. [Stable Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-linux).
 
 <a id="install-and-open-desktop-on-windows"></a>
 
 **Windows:** requires .NET Framework 4.8 and protected machine-wide WebView2 Evergreen
 **155.0.4283.45 or newer**. Setup installs neither prerequisite; per-user/AppData-only
-WebView2 is unsupported. See the [stable Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-windows) for installation and validation details.
+WebView2 is unsupported. See the [stable Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-windows) for installation and validation details.
 
 <a id="install-and-open-desktop-on-mac"></a>
 <a id="macos-apple-silicon"></a>
@@ -170,18 +172,28 @@ Mac apps are ad hoc signed without Developer ID/notarization. Use only the offer
 per-app **System Settings → Privacy & Security → Open Anyway** approval for a trusted
 download whose checksum matches. Stop on malware, damage or policy blocks; do not
 remove quarantine or disable Gatekeeper. Keep OS protections enabled.
-[Stable Mac Desktop release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-macos).
+[Stable Mac Desktop release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-macos).
 
-## 🛠️ What changed in 3.3.3?
+## 🛠️ What changed in 3.4.0?
 
-- Training Library keeps search, completion year and sorting when saving or cancelling an edit.
-- A new profile can try the included sample quiz without adding anything until confirming the build.
-- Paste preview describes what it actually shows: text cleanup before building questions.
-- Study feedback and Next fit better on shorter laptop screens, with long content still scrollable.
-- The manual and in-app Help reflect current download, setup and Training Library workflows.
+| New or improved | Why it matters |
+| --- | --- |
+| **AI Study Package** | Turn verified missed-question evidence into one local Markdown file. Select one or several subject folders in a compact dropdown, preview exact scope, and optionally add a shared exam date and daily study time. The included tutor prompt is customizable in AI Integration Settings. |
+| **Focused missed-question practice** | After a saved Study review with zero complete graded misses, DLMS shows no missed questions to practice instead of creating an empty round. Earlier incorrect answers still count even if later corrected; unsupported or unverified evidence is not treated as mastery. |
+| **Continue studying across devices** | The Dashboard can discover acknowledged server-saved Study sessions, including generated and mixed practice. Resume explicitly takes ownership; this browser's recovery state remains distinct and stale tabs cannot overwrite newer answers. |
+| **Library & Learning Intelligence** | Search and folder controls are more accessible, with an expand/collapse action for eligible folders and a collapsible Concept performance section. Generated and Completed Generated Practice remain separate groups, not additional subject folders. |
 
-See the [stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) for platform-specific details.
-For the earlier fixes to exam pause, grading and AI prompts, see [3.3.2](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.2).
+**Your saved history is preserved.** 3.4.0 retains database schema 14 and the
+previous dependency pins. A valid schema 14 profile needs no new migration.
+For earlier versions and rollback, see the [backup and upgrade guide](docs/user-manual/17-maintenance-backup-and-data-management.md).
+
+[3.4.0 release notes](docs/releases/3.4.0.md) · [3.3.13 historical release](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.13) · [Earlier release history](https://github.com/drakahari/DLMS_next/releases).
+
+## Published releases and source changes
+
+Package release tags identify the application builds. Unreleased changes in a
+source checkout are not part of published downloads unless a release explicitly
+includes them. Check the appropriate release for package-specific validation.
 
 ## 🛠️ Previous maintenance: what changed in 3.3.1?
 
@@ -208,7 +220,8 @@ Windows installer improvements and Linux/Mac printing/packaging work.
    validation cannot establish educational correctness for you.
 4. **Practice and return.** Choose **Study Mode** for feedback or **Exam Mode** for
    assessment. Use **Study next**, History and Learning Intelligence to revisit material.
-5. **Keep a backup.** Use **Settings → Backup & Restore** and store the archive
+5. **Create an AI study guide if useful.** On Learning Intelligence, choose **Prepare AI Study Package**, select the subjects, preview and download. Review the file before manually attaching it to a tutor of your choice.
+6. **Keep a backup.** Use **Settings → Backup & Restore** and store the archive
    outside your live data directory.
 
 When finished, close Desktop normally and follow pending-work messages. In local
@@ -226,14 +239,14 @@ payload, and close the old app. Use explicit backup/import workflows to transfer
 supported data between editions. Preserve an existing managed Desktop launcher and
 profile; do not replace it with the AppImage's different default namespace.
 
-Upgrade and rollback limits depend on your starting version; replacing an executable
+3.4.0 keeps schema 14. Upgrade and rollback limits still depend on your starting version; replacing an executable
 does not undo a data migration. [Backup, restore and rollback guidance](docs/user-manual/17-maintenance-backup-and-data-management.md).
 
 **Qualification is scoped by package.** Check the release notes for what was tested:
-[Original](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3) ·
-[Desktop for Windows](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-windows) ·
-[Desktop for macOS](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-macos) ·
-[Desktop for Linux](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.3.3-linux).
+[Original](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) ·
+[Desktop for Windows](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-windows) ·
+[Desktop for macOS](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-macos) ·
+[Desktop for Linux](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-linux).
 
 ## 🔎 Go further
 
@@ -252,9 +265,10 @@ See [Desktop licensing](docs/desktop-license.md) and [artwork provenance](deskto
 <details>
 <summary>Source identity and technical release records</summary>
 
-The [shared 3.3.3 source tag](https://github.com/drakahari/DLMS_next/tree/v3.3.3)
-identifies the application build. The [Windows Desktop tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.3.3-windows)
-identifies its packaging revision. The default branch still contains the 3.3.1 runtime source; use the release tags for 3.3.3. The release files include matching source maps,
+The [shared 3.4.0 source tag](https://github.com/drakahari/DLMS_next/tree/v3.4.0)
+identifies the published application build. The [Windows Desktop tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.4.0-windows)
+and [macOS Original packaging source tag](https://github.com/drakahari/DLMS_next/tree/v3.4.0-macos-original-packaging)
+identify those packaging revisions. The release files include matching source maps,
 checksums and notices. The prior [3.3.2 application source](https://github.com/drakahari/DLMS_next/tree/06416f473814b7860063d96b7e88b6f500d7e1d7)
 and [Windows packaging revision](https://github.com/drakahari/DLMS_next/tree/40f7f11e5be8a15cc8d60f06c2843515f397d633)
 remain available, along with the [historical RC1 qualification notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.2-rc1).

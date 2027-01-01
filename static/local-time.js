@@ -3,6 +3,7 @@
     "use strict";
     const zoned = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
     const sqlite = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+    // Normalize a timestamp only when its timezone is known; avoid inventing a local time for legacy data.
     function format(value, {sqliteUTC = false} = {}) {
         const raw = String(value || "").trim();
         if (!raw) return "Time unavailable";

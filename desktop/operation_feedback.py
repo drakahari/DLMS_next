@@ -14,6 +14,7 @@ class OperationFeedback:
         self.action, self.message, self.severity = action, "", "info"
         return self.serial
 
+    # A slow operation must not overwrite a newer operation’s status message.
     def update(self, ticket: int, message: str, severity: str = "info") -> bool:
         if ticket != self.serial:
             return False

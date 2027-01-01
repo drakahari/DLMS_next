@@ -14,6 +14,7 @@ from tests import test_study_sessions as foundation
 from dlms.services import certifications as cert, restore
 from dlms.persistence import certification_schema
 from tests.csrf_test_utils import csrf_headers
+from tests.certificate_pdf_fixtures import restricted_pdf
 
 dlms=foundation.dlms
 
@@ -30,6 +31,16 @@ class CertificationTests(foundation.unittest.TestCase):
 
     def apply(self,payload,uploads=None):
         with closing(dlms.get_db()) as c, c:return cert.apply(c,payload,uploads)
+
+    def apply_reviewed_training_edit(self, payload):
+        # These lifecycle checks intentionally edit linked training. Follow
+        # the same preview/confirmation contract without a browser.
+        with closing(dlms.get_db()) as conn:
+            with self.assertRaises(cert.TrainingEditReview) as preview:
+                cert.apply(conn, payload, training_review_key="synthetic test key")
+            return cert.apply(conn, {
+                **payload, "training_impact_confirmation": preview.exception.token,
+            }, training_review_key="synthetic test key")
 
     def create(self,name='Earned sample'):
         return self.apply(self.request('certification',dict(name=name,issuer='Example issuer',earned='2025-06-01')))['id']
@@ -53,7 +64,7 @@ class CertificationTests(foundation.unittest.TestCase):
         allocation=self.apply(self.request('allocation',dict(hours=6,submitted=5,accepted=3),cycle_id=cycle['id'],training_id=tid))
         with self.assertRaisesRegex(cert.Conflict,'already has'):
             self.apply(self.request('allocation',dict(hours=6,submitted=5,accepted=3),cycle_id=cycle['id'],training_id=tid))
-        self.apply(self.request('training',dict(name='Workshop',completed='2026-09-01',hours=9),id=tid))
+        self.apply_reviewed_training_edit(self.request('training',dict(name='Workshop',completed='2026-09-01',hours=9),id=tid))
         with closing(dlms.get_db()) as c, c:
             self.assertEqual(cert.detail(c.cursor(),cid)['cycles'][0]['totals'],dict(hours=6,submitted=5,accepted=3))
         newer=self.apply(self.request('cycle',dict(start='2026-10-01',expiration='2029-10-01',required=20,unit='CEUs'),certification_id=cid))
@@ -106,6 +117,52 @@ class CertificationTests(foundation.unittest.TestCase):
         self.assertEqual(self.client.get('/certifications/attachments/'+ref).status_code,404)
         self.assertEqual(self.client.get('/certifications/'+other).status_code,200)
         with closing(dlms.get_db()) as c, c:self.assertEqual(c.execute('SELECT COUNT(*) FROM quizzes').fetchone()[0],1)
+
+    def test_restricted_passwordless_certificate_attachment_preserves_bytes_and_failure_is_atomic(self):
+        for algorithm in ('RC4-128', 'AES-128', 'AES-256'):
+            with self.subTest(algorithm=algorithm):
+                content = restricted_pdf(algorithm=algorithm)
+                payload = self.request('certification', dict(name='Synthetic '+algorithm, issuer='Synthetic issuer'))
+                cid = self.apply(payload, {'certificate': content})['id']
+                reference = self.cycle(cid)['data']['certificate']
+                response = self.client.get('/certifications/attachments/'+reference)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, content)
+                with closing(dlms.get_db()) as conn:
+                    before = list(conn.iterdump())
+                for invalid in (restricted_pdf(password='opening-secret'), restricted_pdf(active=True), b'%PDF-broken'):
+                    with self.subTest(invalid_size=len(invalid)):
+                        request = self.request('certification', dict(name='Must not appear', issuer='Synthetic'))
+                        with self.assertRaises(ValueError):
+                            self.apply(request, {'certificate': invalid})
+                        with closing(dlms.get_db()) as conn:
+                            self.assertEqual(list(conn.iterdump()), before)
+
+    def test_http_certificate_upload_accepts_empty_password_and_preserves_locked_error_form(self):
+        for password, accepted in (('', True), ('synthetic-opening-secret', False)):
+            with self.subTest(accepted=accepted):
+                guards = self.request('certification')
+                content = restricted_pdf(password=password)
+                data = {key: str(guards[key]) for key in ('request_id', 'generation', 'revision')}
+                data.update(kind='certification', record_id='', edit_scope='identity', edit_current='yes',
+                            field_name='Synthetic HTTP certificate', field_issuer='Synthetic issuer',
+                            certificate=(BytesIO(content), 'synthetic.pdf'))
+                with closing(dlms.get_db()) as conn:
+                    before = list(conn.iterdump())
+                response = self.client.post('/certifications/save', data=data, headers=self.headers)
+                if accepted:
+                    self.assertEqual(response.status_code, 303)
+                    detail = self.client.get(response.headers['Location'])
+                    self.assertIn(b'/view', detail.data)
+                    with closing(dlms.get_db()) as conn:
+                        row = conn.execute('SELECT content FROM certification_attachments').fetchone()
+                    self.assertEqual(row['content'], content)
+                else:
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(b'requires an opening password', response.data)
+                    self.assertIn(b'Synthetic HTTP certificate', response.data)
+                    with closing(dlms.get_db()) as conn:
+                        self.assertEqual(list(conn.iterdump()), before)
 
     def test_prompt_excludes_notes_attachment_ids_and_unselected_information(self):
         cid=self.create();cycle=self.cycle(cid)
@@ -434,7 +491,7 @@ finally:c.close()
             learning_before={t:[tuple(r) for r in conn.execute('SELECT * FROM '+t)] for t in ('study_sessions','study_responses','learning_events')}
         for cycle in cycles:
             self.apply(self.request('allocation',dict(hours=6,submitted=5,accepted=2.5),cycle_id=cycle['id'],training_id=tid))
-        self.apply(self.request('training',dict(name='Shared workshop',completed='2026-01-01',hours=10),id=tid))
+        self.apply_reviewed_training_edit(self.request('training',dict(name='Shared workshop',completed='2026-01-01',hours=10),id=tid))
         self.apply(self.request('delete',table='certifications',id=first,confirm=True))
         with closing(dlms.get_db()) as conn, conn:
             self.assertEqual(cert.detail(conn.cursor(),second)['cycles'][0]['totals'],dict(hours=6,submitted=5,accepted=2.5))
@@ -564,7 +621,7 @@ finally:c.close()
             self.apply(self.request('allocation',dict(hours=6,proposed=5,reviewed='yes',submitted=4,accepted=2,rationale='Issuer allows field training',source='https://example.org/rules'),cycle_id=period['id'],training_id=activity))
         with self.assertRaisesRegex(cert.Conflict,'already has'):
             self.apply(self.request('allocation',dict(hours=1),cycle_id=one['id'],training_id=activity))
-        self.apply(self.request('training',dict(name='Stream survey',completed='2026-06-10',hours=10),id=activity))
+        self.apply_reviewed_training_edit(self.request('training',dict(name='Stream survey',completed='2026-06-10',hours=10),id=activity))
         with closing(dlms.get_db()) as c, c:
             self.assertEqual(sum(r['data']['hours'] for r in cert.records(c.cursor(),'certification_training')),10)
             self.assertEqual(self.cycle(a)['totals']['accepted'],2)
@@ -578,7 +635,14 @@ finally:c.close()
         for when,credit in [('2026-06-30',10),('2026-07-01',8)]:
             tid=self.apply(self.request('training',dict(name=when,completed=when,hours=10)))['id']
             self.apply(self.request('allocation',dict(hours=10,submitted=credit,accepted=credit,category='Field work'),cycle_id=cycle['id'],training_id=tid))
-        p=self.cycle(cid)['progress'];self.assertEqual([y['accepted'] for y in p['annual']],[10,8,0]);self.assertEqual(p['accepted'],15);self.assertEqual(p['remaining'],25);self.assertEqual(p['categories'][0]['over_cap'],3)
+        p = self.cycle(cid)['progress']
+        self.assertEqual([y['recorded'] for y in p['annual']], [10, 8, 0])
+        self.assertEqual([y['applicable'] for y in p['annual']], [None, None, 0])
+        self.assertEqual([y['shared_cap'] for y in p['annual']], [True, True, False])
+        self.assertEqual([y['remaining'] for y in p['annual']], [None, None, 20])
+        self.assertEqual(p['accepted'], 15)
+        self.assertEqual(p['remaining'], 25)
+        self.assertEqual(p['categories'][0]['over_cap'], 3)
         tid=self.apply(self.request('training',dict(name='Outside',completed='2025-06-30',hours=2)))['id']
         with self.assertRaisesRegex(ValueError,'outside'):
             self.apply(self.request('allocation',dict(hours=1,submitted=1),cycle_id=cycle['id'],training_id=tid))
@@ -596,6 +660,54 @@ finally:c.close()
         from dlms.services.certification_tracking import progress
         fake={**self.cycle(cid),'data':{**cycle['data'],'tracking':{**rules,'reporting_start':'2028-02-28','reporting_end':'2029-03-01','year_anchor':'2028-02-29'}},'allocations':[]}
         years=progress(fake)['annual'];self.assertEqual(years[0]['end'],'2028-02-28');self.assertEqual(years[1]['start'],'2028-02-29');self.assertEqual(years[1]['end'],'2029-02-27')
+
+    def test_annual_progress_renders_recorded_credit_separately_from_capped_credit(self):
+        from datetime import date
+
+        year = date.today().year
+        rules = dict(requirement_known=True, annual_kind='minimum', annual_amount=20,
+                     year_basis='calendar', reporting_start=f'{year}-01-01',
+                     reporting_end=f'{year}-12-31', categories=[dict(name='Course', cap=10)])
+        cid = self.apply(self.request('certification', dict(
+            name='Example credential', issuer='Fictional guild', unit='CPE',
+            required=40, tracking=rules,
+        )))['id']
+        period = self.cycle(cid)
+        tid = self.apply(self.request('training', dict(
+            name='Synthetic workshop', completed=f'{year}-01-01', hours=20,
+        )))['id']
+        self.apply(self.request('allocation', dict(
+            hours=20, proposed=20, submitted=20, accepted=20, category='Course',
+        ), cycle_id=period['id'], training_id=tid))
+        before = self.cycle(cid)
+        html = self.client.get('/certifications/' + cid).get_data(as_text=True)
+        self.assertIn('20.0 CPE in estimated contributions', html)
+        self.assertIn('20.0 CPE recorded as accepted', html)
+        self.assertIn('10.0 CPE count using the rules recorded here', html)
+        self.assertIn('About 10.0 to the annual minimum', html)
+        self.assertNotIn('About 0.0 to the annual minimum', html)
+        self.assertEqual(before, self.cycle(cid))
+
+    def test_partial_reporting_year_has_no_implied_target_or_proration(self):
+        from dlms.services.certification_tracking import progress
+
+        cid = self.create()
+        cycle = self.cycle(cid)
+        cycle['allocations'] = [dict(
+            data=dict(accepted=20, category=''), training=dict(data=dict(completed='2026-07-01')),
+        )]
+        for start, end in (('2026-06-01', '2026-12-31'), ('2026-01-01', '2026-12-27')):
+            with self.subTest(start=start, end=end):
+                cycle['data']['tracking'] = dict(
+                    annual_kind='minimum', annual_amount=20, year_basis='calendar',
+                    reporting_start=start, reporting_end=end, categories=[],
+                )
+                year, = progress(cycle)['annual']
+                self.assertEqual((year['start'], year['end']), (start, end))
+                self.assertEqual(year['recorded'], 20)
+                self.assertEqual(year['applicable'], 20)
+                self.assertTrue(year['partial'])
+                self.assertIsNone(year['remaining'])
 
     def test_directional_relationship_expired_history_and_confirmed_renewal(self):
         a=self.create('Higher credential');b=self.apply(self.request('certification',dict(name='Earlier achievement',issuer='Custom Guild',earned='2025-06-01',expiration='2026-06-01')))['id']
@@ -659,7 +771,14 @@ finally:c.close()
         cid=self.create();cycle=self.cycle(cid)
         row=dict(data=dict(hours=2,submitted=2,accepted=2,category='Typo'),training=dict(data=dict(completed='2026-01-01')))
         cycle['allocations']=[row];cycle['data']['tracking']=dict(requirement_known=True,year_basis='calendar',annual_kind='minimum',annual_amount=1,reporting_start='2026-01-01',reporting_end='2026-12-31',categories=[dict(name='Course',minimum=1,cap=1)])
-        p=progress(cycle);self.assertEqual(p['accepted'],0);self.assertEqual(p['unclassified'],[row]);self.assertEqual(p['annual'][0]['accepted'],2)
+        p = progress(cycle)
+        self.assertEqual(p['accepted'], 0)
+        self.assertEqual(p['unclassified'], [row])
+        year = p['annual'][0]
+        self.assertEqual(year['recorded'], 2)
+        self.assertEqual(year['applicable'], 0)
+        self.assertEqual(year['unclassified'], 2)
+        self.assertIsNone(year['remaining'])
         for fields in ({'annual_kind':'minimum'}, {'year_basis':'anniversary'}, {'categories':[dict(name='A',minimum=2,cap=1)]}):
             with self.subTest(fields=fields),self.assertRaises(ValueError):cert.normalize('cycle',dict(tracking=fields))
         # Import validation preserves the period-order uniqueness safety boundary.
@@ -674,6 +793,216 @@ finally:c.close()
             self.assertEqual(cert.detail(c.cursor(),cid)['cycles'][0]['data']['start'],'')
             cert.validate_restored(c)
         self.assertIn('not recorded',self.client.get('/certifications/'+cid).get_data(as_text=True))
+
+    def test_training_library_browsing(self):
+        import re
+
+        def library(**query):
+            response = self.client.get('/certifications/training', query_string=query)
+            self.assertEqual(response.status_code, 200)
+            return response.get_data(as_text=True)
+
+        def titles(html):
+            return re.findall(r'<article class="cert-log-row"><h2>(.*?)</h2>', html)
+
+        def snapshot():
+            with closing(dlms.get_db()) as conn:
+                return {table: [tuple(row) for row in conn.execute('SELECT * FROM ' + table + ' ORDER BY 1')]
+                        for table in (*cert.TABLES, 'certification_state', 'certification_actions',
+                                      'certification_attachments', 'learning_events')}
+
+        self.assertIn('No training recorded yet.', library())
+        with self.assertRaisesRegex(ValueError, 'Completion date'):
+            cert.normalize('training', dict(name='No completion'))
+
+        def course(name, provider, completed, **fields):
+            return self.apply(self.request('training', dict(name=name, provider=provider,
+                              completed=completed, notes='Hidden search text', **fields)))['id']
+
+        winter = course('Midwinter', 'Pine Studio', '2025-12-31', hours=1.25)
+        course('Zulu', 'Pine Studio', '2026-01-01', duration_minutes=20)
+        shared = course('alpine', 'Other', '2026-01-01', duration_minutes=62.5)
+        course('Delta', '', '2026-01-02', duration_minutes=15)
+        for name in ('Example North', 'Example South'):
+            cid = self.apply(self.request('certification', dict(name=name, issuer='Fictional guild',
+                tracking=dict(reporting_start='2025-07-01', reporting_end='2026-06-30',
+                              year_basis='anniversary', year_anchor='2025-07-01'))))['id']
+            self.apply(self.request('allocation', dict(hours=1, proposed=2, submitted=1, accepted=1),
+                                    cycle_id=self.cycle(cid)['id'], training_id=shared))
+
+        before = snapshot()
+        page = library()
+        newest = ['Delta', 'alpine', 'Zulu', 'Midwinter']
+        self.assertEqual(titles(page), newest)
+        self.assertEqual(titles(library(sort='oldest')), ['Midwinter', 'alpine', 'Zulu', 'Delta'])
+        self.assertEqual(titles(library(sort='title')), ['alpine', 'Delta', 'Midwinter', 'Zulu'])
+        self.assertEqual(titles(library(sort='unsupported')), newest)
+        self.assertEqual(titles(library(year='2025')), ['Midwinter'])
+        self.assertEqual(titles(library(q=' pine ')), ['alpine', 'Zulu', 'Midwinter'])
+        filtered = library(q='PiNe', year='2026', sort='oldest')
+        self.assertEqual(titles(filtered), ['alpine', 'Zulu'])
+        self.assertIn('1 h 22.5 min', filtered)
+        self.assertIn('2 saved courses.', filtered)
+        self.assertIn('2 h 52.5 min', filtered)
+        self.assertIn('4 saved courses.', filtered)
+        self.assertNotIn('Undated', filtered)
+        self.assertIn('Example North', filtered)
+        self.assertIn('Example South', filtered)
+        self.assertIn('/certifications/training/'+shared+'/renewals', filtered)
+        self.assertIn('/certifications/training/'+shared+'/edit', filtered)
+        self.assertIn('/certifications/training/new', filtered)
+        self.assertIn('/certifications/matches', filtered)
+        self.assertNotIn(winter, filtered)
+        empty = library(q='Hidden search text', year='2026')
+        self.assertIn('No courses match', empty)
+        self.assertNotIn('No training recorded yet.', empty)
+        self.assertIn('0 h 0 min', empty)
+        self.assertIn('2 h 52.5 min', empty)
+        self.assertEqual(titles(library()), newest)
+        self.assertEqual(snapshot(), before)
+
+    def test_use_toward_renewal_returns_to_filtered_library(self):
+        from html import unescape
+        import re
+        from urllib.parse import parse_qs, urlencode, urlsplit
+
+        library = '/certifications/training'
+        provider = 'A+B & Co Café'
+        filters = dict(q=provider, year='2026', sort='title')
+
+        def course(name, completed, course_provider=provider):
+            return self.apply(self.request('training', dict(name=name, provider=course_provider,
+                              completed=completed, duration_minutes=45)))['id']
+
+        saved_course = course('Alpha renewal', '2026-01-02')
+        canceled_course = course('Zulu canceled', '2026-12-04')
+        course('Wrong year', '2025-03-03')
+        course('Wrong provider', '2026-01-02', 'Other')
+        credential = self.create('Fictional renewal credential')
+        period = self.cycle(credential)['id']
+
+        def check_url(url, path, *, saved=False, expected=filters):
+            parts = urlsplit(url)
+            self.assertEqual((parts.scheme, parts.netloc, parts.path), ('', '', path))
+            query = dict(expected, **({'saved': '1'} if saved else {}))
+            self.assertEqual(parse_qs(parts.query), {key: [value] for key, value in query.items()})
+
+        def links(text, label):
+            return [unescape(href) for href in re.findall(r'href="([^"]+)">' + label + '</a>', text)]
+
+        def form_action(text):
+            return unescape(re.search(r'class="cert-use-form" action="([^"]+)"', text).group(1))
+
+        page = self.client.get(library, query_string=dict(filters, saved='1', next='//invalid.example')).text
+        save_link, cancel_link = links(page, 'Use toward renewal')
+        save_path = f'{library}/{saved_course}/renewals'
+        cancel_path = f'{library}/{canceled_course}/renewals'
+        check_url(save_link, save_path)
+        check_url(cancel_link, cancel_path)
+        before = self.cycle(credential)['allocations']
+        cancel_page = self.client.get(cancel_link).text
+        back, = links(cancel_page, 'Cancel')
+        check_url(back, library)
+        returned = self.client.get(back).text
+        self.assertLess(returned.index('Alpha renewal'), returned.index('Zulu canceled'))
+        self.assertNotIn('Wrong year', returned)
+        self.assertNotIn('Wrong provider', returned)
+        self.assertEqual(self.cycle(credential)['allocations'], before)
+
+        # An unrelated or malicious query item is never emitted in the form.
+        save_page = self.client.get(save_link + '&' + urlencode({'return': 'https://invalid.example', 'saved': '1'})).text
+        target = form_action(save_page)
+        check_url(target, save_path)
+        hidden = {key: unescape(value) for key, value in re.findall(
+            r'type="hidden" name="([^"]+)" value="([^"]*)"', save_page)}
+        selection = dict(hidden, certifications=credential,
+                         **{f'period_{credential}': period, f'estimate_{credential}': '-1'})
+        refused = self.client.post(target, data=selection, headers=self.headers)
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn('No renewal selections were saved', refused.text)
+        check_url(form_action(refused.text), save_path)
+        back, = links(refused.text, 'Cancel')
+        check_url(back, library)
+        self.assertEqual(self.cycle(credential)['allocations'], before)
+
+        selection[f'estimate_{credential}'] = '0.75'
+        saved = self.client.post(target + '&next=//invalid.example', data=selection, headers=self.headers)
+        self.assertEqual(saved.status_code, 303)
+        check_url(saved.location, library, saved=True)
+        result = self.client.get(saved.location).text
+        self.assertIn('Changes saved.', result)
+        self.assertLess(result.index('Alpha renewal'), result.index('Zulu canceled'))
+        self.assertNotIn('Wrong year', result)
+        allocation, = self.cycle(credential)['allocations']
+        self.assertEqual(allocation['training_id'], saved_course)
+        self.assertEqual(allocation['data']['proposed'], 0.75)
+        self.assertEqual(allocation['data']['accepted'], 0)
+        self.assertEqual(allocation['data']['submitted'], 0)
+
+        defaults = self.client.get(cancel_path, query_string={'year': '0000', 'sort': 'newest', 'next': '//invalid.example'}).text
+        check_url(form_action(defaults), cancel_path, expected={})
+        back, = links(defaults, 'Cancel')
+        check_url(back, library, expected={})
+
+    def test_training_edit_returns_to_filtered_library(self):
+        from html import unescape
+        import re
+        from urllib.parse import parse_qs, urlsplit
+
+        course = dict(name='Winter', provider='A+B & Co', completed='2025-01-02', duration_minutes=30)
+        tid = self.apply(self.request('training', course))['id']
+        self.apply(self.request('training', dict(course, name='Summer', completed='2026-06-01')))
+        library = '/certifications/training'
+        edit = library + '/' + tid + '/edit'
+        filters = dict(q='A+B & Co', year='2025', sort='title')
+        page = self.client.get(library, query_string=dict(filters, saved='1', next='//invalid.example')).text
+
+        def href(html, label):
+            return unescape(re.search(r'href="([^"]+)">' + label + '</a>', html).group(1))
+
+        def check_view(url, path, **extra):
+            parts = urlsplit(url)
+            self.assertEqual((parts.scheme, parts.netloc, parts.path), ('', '', path))
+            self.assertEqual(parse_qs(parts.query), {k:[v] for k,v in dict(filters, **extra).items()})
+
+        link = href(page, 'Edit course')
+        check_view(link, edit)
+        form = self.client.get(link).text
+
+        def submit(html, completed):
+            check_view(href(html, 'Cancel'), library)
+            target = unescape(re.search(r'action="(/certifications/save[^"]*)"', html).group(1))
+            hidden = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', html))
+            return self.client.post(target, data=dict(hidden, field_name='Winter', field_provider='A+B & Co',
+                field_completed=completed, duration_hours='0', duration_minutes='35'), headers=self.headers)
+
+        invalid = submit(form, 'not-a-date')
+        self.assertEqual(invalid.status_code, 400)
+        saved = submit(invalid.text, '2026-01-01')
+        self.assertEqual(saved.status_code, 303)
+        check_view(saved.location, library, saved='1')
+        result = self.client.get(saved.location).text
+        self.assertIn('No courses match these filters.', result)
+        self.assertIn('<option value="2025" selected>', result)
+        self.assertIn('1 h 5 min across 2 saved courses.', result)
+        self.assertIn('Winter', self.client.get(library + '?year=2026').text)
+
+    def test_training_edit_without_filters_has_plain_return(self):
+        import re
+        tid = self.apply(self.request('training', dict(name='Winter', completed='2025-01-02', hours=1)))['id']
+        library = '/certifications/training'
+        edit = library + '/' + tid + '/edit'
+        self.assertIn('href="' + edit + '">Edit course', self.client.get(library).text)
+        for path in (edit, edit + '?year=0000&sort=invalid&next=//invalid.example'):
+            form = self.client.get(path).text
+            self.assertIn('href="' + library + '">Cancel', form)
+            self.assertIn('action="/certifications/save"', form)
+        hidden = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', form))
+        saved = self.client.post('/certifications/save?year=invalid&sort=invalid&next=//invalid.example',
+            data=dict(hidden, field_name='Winter', field_completed='2025-01-02',
+                      duration_hours='1', duration_minutes='5'), headers=self.headers)
+        self.assertEqual(saved.status_code, 303)
+        self.assertEqual(saved.location, library + '?saved=1')
 
     def test_unknown_annual_amount_and_singular_library_copy(self):
         cid=self.apply(self.request('certification',dict(name='Custom',issuer='Any issuer',tracking={})))['id']
@@ -703,6 +1032,76 @@ finally:c.close()
                 with closing(dlms.get_db()) as conn, conn:
                     cert.validate_restored(conn)
 
+    def test_category_cap_matches_case_and_spacing_without_saving_changes(self):
+        cid = self.apply(self.request('certification', dict(
+            name='Category matching test', issuer='Custom issuer', required=20,
+            tracking=dict(requirement_known=True, year_basis='calendar',
+                reporting_start='2026-01-01', reporting_end='2026-12-31',
+                annual_kind='minimum', annual_amount=10,
+                categories=[dict(name='Course', cap=6), dict(name='Self Study', cap=1)]))))['id']
+        period = self.cycle(cid)
+        for number, (category, credit) in enumerate((
+            ('Course', 4), ('course', 4), ('  COURSE  ', 1),
+            ('self   study', 2), ('', 2), ('Unmapped', 3),
+        )):
+            tid = self.apply(self.request('training', dict(
+                name=f'Activity {number}', completed='2026-06-01', hours=5)))['id']
+            self.apply(self.request('allocation', dict(hours=5, submitted=5,
+                accepted=credit, category=category), cycle_id=period['id'], training_id=tid))
+        before = self.cycle(cid)
+        rendered = self.client.get('/certifications/'+cid)
+        self.assertEqual(rendered.status_code, 200)
+        self.assertIn('Recorded accepted credit after category caps and classification: 7.0', rendered.text)
+        self.assertIn('2 contribution(s) have no matching category', rendered.text)
+        after = self.cycle(cid)
+        self.assertEqual(before['allocations'], after['allocations'])
+        self.assertEqual(after['totals']['accepted'], 16)
+        p = after['progress']
+        self.assertEqual((p['accepted'], p['remaining']), (7, 13))
+        self.assertEqual([(c['name'], c['accepted'], c['over_cap']) for c in p['categories']],
+                         [('Course', 9, 3), ('Self Study', 2, 1)])
+        self.assertEqual({a['data']['category'] for a in p['unclassified']}, {'', 'Unmapped'})
+        y, = p['annual']
+        self.assertEqual((y['recorded'], y['applicable'], y['unclassified'], y['remaining']),
+                         (16, 7, 5, None))
+
+    def test_unclassified_estimates_do_not_fill_the_rendered_goal_bar(self):
+        cid = self.apply(self.request('certification', dict(
+            name='Estimated category credits', issuer='Custom issuer', required=20, unit='credits',
+            tracking=dict(requirement_known=True, categories=[dict(name='Course', cap=3)]))))['id']
+        period = self.cycle(cid)
+        for i, (label, total) in enumerate((('', 0), ('course', 3), ('Course', 3))):
+            tid = self.apply(self.request('training', dict(
+                name=f'Estimated activity {i}', completed='2026-06-01', hours=8)))['id']
+            self.apply(self.request('allocation', dict(hours=8, proposed=8, category=label),
+                cycle_id=period['id'], training_id=tid))
+            before = self.cycle(cid)
+            html = self.client.get('/certifications/'+cid).text
+            self.assertIn(f'Estimated {total}.0 / 20 credits', html)
+            self.assertIn('8.0 credits in estimated contributions have no unambiguous matching category', html)
+            self.assertEqual(self.cycle(cid)['allocations'], before['allocations'])
+            self.assertEqual(before['totals']['accepted'], 0)
+
+    def test_ambiguous_category_key_stays_unclassified_and_never_uses_either_cap(self):
+        from copy import deepcopy
+        from dlms.services.certification_tracking import progress
+
+        cycle = dict(data=dict(required=20, tracking=dict(
+            requirement_known=True, year_basis='calendar', reporting_start='2026-01-01',
+            reporting_end='2026-12-31', annual_kind='minimum', annual_amount=8,
+            categories=[dict(name='Self Study', cap=6, minimum=None),
+                        dict(name='self   study', cap=9, minimum=None)])),
+            allocations=[dict(data=dict(category='Self Study', accepted=8),
+                              training=dict(data=dict(completed='2026-06-01')))])
+        before = deepcopy(cycle)
+        actual = progress(cycle)
+        self.assertEqual(actual['accepted'], 0)
+        self.assertEqual([c['accepted'] for c in actual['categories']], [0, 0])
+        self.assertEqual(actual['unclassified'], cycle['allocations'])
+        self.assertEqual((actual['annual'][0]['unclassified'], actual['annual'][0]['remaining']),
+                         (8, None))
+        self.assertEqual(cycle, before)
+
     def test_fractional_credit_progress_has_exact_two_decimal_arithmetic(self):
         cid = self.apply(self.request('certification', dict(
             name='Fractional credits', issuer='Custom issuer', required='.40',
@@ -723,7 +1122,9 @@ finally:c.close()
         self.assertEqual(p['accepted'], .30)
         self.assertEqual(p['remaining'], .10)
         self.assertEqual(p['categories'][0]['over_cap'], .10)
-        self.assertEqual(p['annual'][0]['remaining'], .10)
+        self.assertEqual(p['annual'][0]['recorded'], .40)
+        self.assertEqual(p['annual'][0]['applicable'], .30)
+        self.assertEqual(p['annual'][0]['remaining'], .20)
         self.assertEqual(self.cycle(cid)['totals']['accepted'], .40)
 
     def test_exact_minutes_bulk_estimates_and_backup(self):
@@ -858,9 +1259,13 @@ finally:c.close()
             self.apply(self.request('allocation',dict(hours=9,category=category,proposed=proposed,submitted=submitted,accepted=accepted),cycle_id=period['id'],training_id=tid))
         cycle=self.cycle(cid);original=copy.deepcopy(cycle)
         result=planning_progress(cycle)
-        self.assertEqual(result['accepted'],11) # 8 capped + 3 unclassified, not sum of workflow stages
-        self.assertEqual(result['remaining'],9);self.assertEqual(len(result['excluded']),1)
-        self.assertEqual([y['accepted'] for y in result['annual']],[12,3])
+        self.assertEqual(result['accepted'],8) # Classified and capped, not the sum of workflow stages.
+        self.assertEqual(result['unclassified_amount'],3)
+        self.assertEqual(result['remaining'],12);self.assertEqual(len(result['excluded']),1)
+        self.assertEqual([y['recorded'] for y in result['annual']], [12, 3])
+        self.assertEqual([y['applicable'] for y in result['annual']], [8, 0])
+        self.assertEqual([y['remaining'] for y in result['annual']], [2, None])
+        self.assertEqual([y['unclassified'] for y in result['annual']], [0, 3])
         self.assertEqual(cycle,original);self.assertEqual(cycle['totals']['accepted'],2)
 
     def test_layout_display_validation_and_scoped_defaults(self):

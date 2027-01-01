@@ -128,14 +128,20 @@ CREATE TABLE IF NOT EXISTS attempt_answers (
     selected_labels TEXT,         -- "A" or "A,C"
     was_correct INTEGER NOT NULL,
 
-    FOREIGN KEY (attempt_id)
+    live_question_id INTEGER,
+
+    owner_attempt_id TEXT NOT NULL,
+
+    FOREIGN KEY (owner_attempt_id)
         REFERENCES attempts(id)
         ON DELETE CASCADE,
 
-    FOREIGN KEY (question_id)
+    FOREIGN KEY (live_question_id)
         REFERENCES questions(id)
-        ON DELETE CASCADE
+        ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_attempt_answers_owner_attempt ON attempt_answers(owner_attempt_id);
+CREATE INDEX IF NOT EXISTS idx_attempt_answers_live_question ON attempt_answers(live_question_id);
 
 /* =====================================================
    MISSED QUESTIONS (Analytics convenience table)
@@ -155,14 +161,22 @@ CREATE TABLE IF NOT EXISTS missed_questions (
     question_type TEXT DEFAULT 'choice',
     response_json TEXT,
 
-    FOREIGN KEY (attempt_id)
+    live_question_id INTEGER,
+
+    -- Orphaned legacy snapshots remain historical, with no live owner.
+    owner_attempt_id TEXT,
+    CHECK(owner_attempt_id IS NOT NULL OR live_question_id IS NULL),
+
+    FOREIGN KEY (owner_attempt_id)
         REFERENCES attempts(id)
         ON DELETE CASCADE,
 
-    FOREIGN KEY (question_id)
+    FOREIGN KEY (live_question_id)
         REFERENCES questions(id)
-        ON DELETE CASCADE
+        ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_missed_questions_owner_attempt ON missed_questions(owner_attempt_id);
+CREATE INDEX IF NOT EXISTS idx_missed_questions_live_question ON missed_questions(live_question_id);
 
 /* =====================================================
    INDEXES (Performance)
@@ -210,7 +224,15 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 );
 
 INSERT OR IGNORE INTO schema_meta (id, version)
-VALUES (1, 12);
+VALUES (1, 14);
+
+-- The Exam workspace identity travels with the database, not a browser tab.
+CREATE TABLE IF NOT EXISTS exam_workspace (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    generation TEXT NOT NULL,
+    replaced INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO exam_workspace VALUES (1, lower(hex(randomblob(16))), 0);
 
 /* =====================================================
    CONCEPTS / TAGS (DLMS-006)
@@ -260,8 +282,10 @@ CREATE TABLE IF NOT EXISTS study_legacy_responses (
         id INTEGER PRIMARY KEY, quiz_id INTEGER, question_id INTEGER,
         attempt_id TEXT, session_id TEXT, mode TEXT, was_correct INTEGER,
         response_json TEXT, occurred_at TEXT,
+        live_question_id INTEGER,
         FOREIGN KEY(quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE,
-        FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE);
+        FOREIGN KEY(live_question_id) REFERENCES questions(id) ON DELETE SET NULL);
+CREATE INDEX IF NOT EXISTS idx_study_legacy_responses_live_question ON study_legacy_responses(live_question_id);
 CREATE INDEX IF NOT EXISTS idx_study_legacy_event ON study_legacy_responses(attempt_id);
 CREATE TABLE IF NOT EXISTS study_state (
         id INTEGER PRIMARY KEY CHECK(id = 1), generation TEXT NOT NULL,
@@ -275,13 +299,15 @@ CREATE TABLE IF NOT EXISTS study_sessions (
         position INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY(quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS study_responses (
-        event_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+        event_id TEXT PRIMARY KEY NOT NULL, session_id TEXT NOT NULL,
         sequence INTEGER NOT NULL CHECK(sequence > 0), question_id INTEGER NOT NULL,
         ordinal INTEGER NOT NULL, kind TEXT NOT NULL, was_correct INTEGER,
         payload_json TEXT NOT NULL, saved_at TEXT NOT NULL,
+        live_question_id INTEGER,
         UNIQUE(session_id, sequence),
         FOREIGN KEY(session_id) REFERENCES study_sessions(id) ON DELETE CASCADE,
-        FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE);
+        FOREIGN KEY(live_question_id) REFERENCES questions(id) ON DELETE SET NULL);
+CREATE INDEX IF NOT EXISTS idx_study_responses_live_question ON study_responses(live_question_id);
 CREATE INDEX IF NOT EXISTS idx_study_sessions_quiz ON study_sessions(quiz_id, last_activity_at);
 CREATE INDEX IF NOT EXISTS idx_study_responses_question ON study_responses(question_id, session_id, sequence);
 

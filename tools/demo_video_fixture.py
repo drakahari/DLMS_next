@@ -253,10 +253,10 @@ def seed(dlms):
                          (attempt, quiz_id, 'Demo Learner', (stamp-timedelta(minutes=4)).isoformat(), stamp.isoformat(), result*3, 3, result*100, 120, 'Exam'))
             for row in rows:
                 selected = 'A' if result else 'B'
-                conn.execute('INSERT INTO attempt_answers (attempt_id,question_id,selected_labels,was_correct) VALUES (?,?,?,?)', (attempt, row[0], selected, result))
+                conn.execute('INSERT INTO attempt_answers (attempt_id,owner_attempt_id,question_id,live_question_id,selected_labels,was_correct) VALUES (?,?,?,?,?,?)', (attempt, attempt, row[0], row[0], selected, result))
                 conn.execute("INSERT INTO learning_events (event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,?,?,?,?)", (quiz_id, row[0], attempt, 'Exam', result, json.dumps({'selected':[selected], 'question_type':'choice'}), stamp.isoformat()))
                 if not result:
-                    conn.execute('INSERT INTO missed_questions (attempt_id,question_id,correct_letters,question_text,choices_text,selected_letters,selected_text,correct_text,attempt_question_number,question_type) VALUES (?,?,?,?,?,?,?,?,?,?)', (attempt,row[0],'A',row[2], '\n'.join(c['label']+'. '+c['text'] for c in questions(source)[row[1]-1]['choices']), selected, questions(source)[row[1]-1]['choices'][1]['text'], questions(source)[row[1]-1]['choices'][0]['text'],row[1],'choice'))
+                    conn.execute('INSERT INTO missed_questions (attempt_id,owner_attempt_id,question_id,live_question_id,correct_letters,question_text,choices_text,selected_letters,selected_text,correct_text,attempt_question_number,question_type) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (attempt,attempt,row[0],row[0],'A',row[2], '\n'.join(c['label']+'. '+c['text'] for c in questions(source)[row[1]-1]['choices']), selected, questions(source)[row[1]-1]['choices'][1]['text'], questions(source)[row[1]-1]['choices'][0]['text'],row[1],'choice'))
     # One low-evidence answer; remaining Cloud questions are unscheduled.
     cloud_q = conn.execute('SELECT id FROM questions WHERE quiz_id=? ORDER BY question_number LIMIT 1', (published['cloud'][0],)).fetchone()[0]
     conn.execute("INSERT INTO learning_events (event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('study_answer',?,?,?,'Study',1,?,?)", (published['cloud'][0],cloud_q,'video-low-evidence',json.dumps({'selected':['A'],'question_type':'choice'}),(now-timedelta(days=2)).isoformat()))

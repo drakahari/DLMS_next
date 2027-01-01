@@ -120,6 +120,7 @@ class LearningHistoryBlueprintTests(unittest.TestCase):
             "/api/learning-intelligence/topics",
             frozenset({"GET"}),
         ),
+        ("learning.ai_study_package", "/ai-study-package", frozenset({"GET", "POST"})),
         ("history.history", "/history", frozenset({"GET"})),
         (
             "history.history_html_redirect",
@@ -184,6 +185,7 @@ class LearningHistoryBlueprintTests(unittest.TestCase):
         "question_diagnostics_payload",
         "learning_profile_payload",
         "learning_intelligence_payload",
+        "ai_study_package_snapshot",
     }
     HISTORY_DEPENDENCIES = {
         "static_folder",
@@ -235,7 +237,7 @@ class LearningHistoryBlueprintTests(unittest.TestCase):
             for rule in rules
         }
         self.assertEqual(self.EXPECTED_RULES, actual)
-        self.assertEqual(35, len(rules))
+        self.assertEqual(36, len(rules))
         for rule in rules:
             with self.subTest(endpoint=rule.endpoint, rule=rule.rule):
                 self.assertTrue(rule.strict_slashes)

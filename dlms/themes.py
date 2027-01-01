@@ -261,7 +261,11 @@ _NAMES = {'dark': 'Dark', 'light': 'Light', 'purple-gold': 'Purple & Gold',
           'maroon-gold': 'Maroon & Gold', 'ethereal': 'Ethereal'}
 THEME_REGISTRY = {
     key: {'id': key, 'name': _NAMES[key], 'group': 'DLMS', 'scheme': colors['scheme'],
-          'colors': colors, 'extra_tokens': ETHEREAL_PRESENTATION if key == 'ethereal' else {},
+          'colors': colors,
+          'extra_tokens': (ETHEREAL_PRESENTATION if key == 'ethereal' else {}) | (
+              {'--theme-paste-preview-hover-text': colors['on_accent']}
+              if key in {'dark', 'ethereal', 'maroon-gold', 'purple-gold'} else {}
+          ),
           'upstream_id': 'ethereal' if key == 'ethereal' else None}
     for key, colors in LEGACY_PALETTES.items()
 }

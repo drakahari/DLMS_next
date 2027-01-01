@@ -6,6 +6,7 @@ import io
 from io import BytesIO
 import os
 import re
+import secrets
 import string
 import time
 
@@ -20,10 +21,33 @@ from flask import (
 )
 
 from .dependencies import QuizAuthoringDependencies
+from dlms.parsing.quiz_text import is_text_question_structure, parse_questions as parse_quiz_text
 
 
 SHORT_QUIZ_CHOICE_LABELS = tuple(string.ascii_uppercase)
 SHORT_QUIZ_MAX_CHOICES = len(SHORT_QUIZ_CHOICE_LABELS)
+
+
+# Paste drafts are carried through one bounded form, never stored or included in URLs.
+PASTE_TEXT_MAX_BYTES = 16 * 1024 * 1024
+PASTE_RULE_MAX_BYTES = 32 * 1024
+PASTE_FLAGS = ("preset_number_prefix", "preset_pdf_spacing", "preset_headers")
+
+
+def _paste_options(form):
+    return {
+        "strip_text": form.get("strip_text", ""),
+        "replace_rules": form.get("replace_rules", ""),
+        **{flag: bool(form.get(flag)) for flag in PASTE_FLAGS},
+        "auto_cleanup": form.get("auto_cleanup") == "1",
+    }
+
+
+def _paste_within_limits(title, options, *sources):
+    return (len(title.encode("utf-8")) <= 4096
+            and all(len(source.encode("utf-8")) <= PASTE_TEXT_MAX_BYTES for source in sources)
+            and all(len(options[name].encode("utf-8")) <= PASTE_RULE_MAX_BYTES
+                    for name in ("strip_text", "replace_rules")))
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -57,7 +81,13 @@ def matching_bank_import(dependencies):
     _publish_quiz = dependencies.publish_quiz
     _read_bounded_upload = dependencies.read_bounded_upload
 
+    # GET and validation retry share one rendering contract.
+    def render_bank_form(submitted, retry=False):
+        return render_template("quiz/matching-bank-import.html", submitted=submitted, retry=retry)
+
     if request.method == "POST":
+        def retry():
+            return render_bank_form(request.form, retry=True), 400
         quiz_title = request.form.get("quiz_title", "").strip()
         question_text = request.form.get("question_text", "Match each term with its correct definition.").strip()
         direction = request.form.get("direction", "term_to_definition").strip()
@@ -79,25 +109,25 @@ def matching_bank_import(dependencies):
         upload = request.files.get("csv_file")
         if not quiz_title or not upload or not upload.filename:
             flash("Quiz title and CSV file are required.", "error")
-            return redirect("/matching_bank_import")
+            return retry()
         try:
             text = _read_bounded_upload(upload, MATCHING_CSV_UPLOAD_MAX_BYTES, "Matching CSV").decode("utf-8-sig")
         except UploadTooLargeError as exc:
             flash(str(exc), "error")
-            return redirect("/matching_bank_import")
+            return retry()
         except UnicodeDecodeError:
             flash("CSV must be UTF-8 encoded.", "error")
-            return redirect("/matching_bank_import")
+            return retry()
         reader = csv.DictReader(io.StringIO(text))
         if not reader.fieldnames:
             flash("CSV is missing a header row.", "error")
-            return redirect("/matching_bank_import")
+            return retry()
         normalized = {name.strip().lower(): name for name in reader.fieldnames if name}
         term_col = normalized.get("term") or normalized.get("left")
         def_col = normalized.get("definition") or normalized.get("right") or normalized.get("match")
         if not term_col or not def_col:
             flash("CSV must contain term + definition columns (left + right are also accepted).", "error")
-            return redirect("/matching_bank_import")
+            return retry()
         pairs = []
         for row in reader:
             left = (row.get(term_col) or "").strip()
@@ -114,7 +144,7 @@ def matching_bank_import(dependencies):
         )
         if matching_errors:
             flash("; ".join(matching_errors), "error")
-            return redirect("/matching_bank_import")
+            return retry()
         for warning in _matching_case_only_term_warnings(
             pairs,
             context="matching CSV import",
@@ -141,7 +171,7 @@ def matching_bank_import(dependencies):
         flash(f"Matching bank imported: {len(pairs)} pairs; {round_size} shown per attempt.", "success")
         return redirect(f"/edit_quiz/{quiz_id}")
 
-    return render_template("quiz/matching-bank-import.html")
+    return render_bank_form({})
 
 def create_short_quiz_page(dependencies):
     get_portal_title = dependencies.get_portal_title
@@ -171,15 +201,37 @@ def create_short_quiz_page(dependencies):
         for qnum in range(1, starting_question_count + 1):
             questions.append({
                 "number": qnum,
-                "choices": ["A", "B", "C", "D"]
+                "choices": ["A", "B", "C", "D"],
+                "pairs": list(range(1, 5)),
+                "kind": "choice",
             })
 
     return render_template("quiz/short-builder.html",
         portal_title=portal_title,
         questions=questions,
         builder_ready=builder_ready,
-        starting_question_count=starting_question_count
+        starting_question_count=starting_question_count, submitted={}
     )
+
+
+def _short_quiz_retry(dependencies):
+    """Render the submitted text controls without saving a quiz or draft."""
+    form = request.form
+    numbers = sorted({int(key.removeprefix("question_")) for key in form
+                      if key.startswith("question_") and key.removeprefix("question_").isdigit()})
+    questions = []
+    for number in numbers or [1]:
+        prefix = f"match_left_{number}_"
+        indexes = sorted({int(key.removeprefix(prefix)) for key in form
+                          if key.startswith(prefix) and key.removeprefix(prefix).isdigit()})
+        labels = [label for label in SHORT_QUIZ_CHOICE_LABELS if f"choice_{number}_{label}" in form]
+        questions.append(dict(number=number, choices=labels or list("ABCD"),
+                              pairs=indexes or list(range(1, 5)),
+                              kind="matching" if form.get(f"question_type_{number}") == "matching" else "choice"))
+    return render_template("quiz/short-builder.html", portal_title=dependencies.get_portal_title(),
+                           questions=questions, builder_ready=True,
+                           starting_question_count=len(questions), submitted=form, retry=True), 400
+
 
 def save_short_quiz(dependencies):
     _matching_case_only_term_warnings = dependencies.matching_case_only_term_warnings
@@ -193,7 +245,7 @@ def save_short_quiz(dependencies):
 
     if not quiz_title:
         flash("Quiz title is required.", "error")
-        return redirect("/create_short_quiz")
+        return _short_quiz_retry(dependencies)
 
     quiz_data = []
 
@@ -228,12 +280,12 @@ def save_short_quiz(dependencies):
                     continue
                 if not left or not right:
                     flash(f"Question {qnum} has an incomplete matching pair.", "error")
-                    return redirect("/create_short_quiz")
+                    return _short_quiz_retry(dependencies)
                 pairs.append({"left": left, "right": right})
 
             if len(pairs) < 2:
                 flash(f"Question {qnum} needs at least two matching pairs.", "error")
-                return redirect("/create_short_quiz")
+                return _short_quiz_retry(dependencies)
 
             matching_errors = _matching_record_validation_errors(
                 pairs,
@@ -244,7 +296,7 @@ def save_short_quiz(dependencies):
             )
             if matching_errors:
                 flash("; ".join(matching_errors), "error")
-                return redirect("/create_short_quiz")
+                return _short_quiz_retry(dependencies)
             for warning in _matching_case_only_term_warnings(
                 pairs,
                 context=f"manual matching question {qnum}",
@@ -311,10 +363,10 @@ def save_short_quiz(dependencies):
 
         if not choices:
             flash(f"Question {qnum} must have at least one answer choice.", "error")
-            return redirect("/create_short_quiz")
+            return _short_quiz_retry(dependencies)
         if not correct_letters:
             flash(f"Question {qnum} must have at least one correct answer.", "error")
-            return redirect("/create_short_quiz")
+            return _short_quiz_retry(dependencies)
 
         quiz_data.append({
             "number": len(quiz_data) + 1,
@@ -326,7 +378,7 @@ def save_short_quiz(dependencies):
 
     if not quiz_data:
         flash("You must enter at least one question.", "error")
-        return redirect("/create_short_quiz")
+        return _short_quiz_retry(dependencies)
 
     ts = int(time.time())
 
@@ -359,10 +411,16 @@ def preview_paste(dependencies):
 
     #cleanup_temp_logos()   # 🧹 optional cleanup (leave commented)
 
-    quiz_text = request.form.get("quiz_text", "").strip()
+    submitted_source = request.form.get("quiz_text", "")
+    quiz_text = submitted_source.strip()
     quiz_title = request.form.get("quiz_title", "Generated Quiz From Paste")
     exam_minutes = normalize_exam_minutes(request.form.get("exam_minutes"))
-    strip_rules_raw = request.form.get("strip_text", "").strip()
+    options = _paste_options(request.form)
+    if not _paste_within_limits(quiz_title, options, submitted_source):
+        return "Pasted quiz text or cleanup settings exceed the supported size.", 413
+    strip_rules_raw = options["strip_text"].strip()
+    if not quiz_text:
+        return "No text provided.", 400
 
     # =========================
     # HANDLE LOGO PREVIEW (TEMP ONLY)
@@ -376,9 +434,6 @@ def preview_paste(dependencies):
 
 
 
-
-    if not quiz_text:
-        return "No text provided.", 400
 
     # Start with raw text
     clean_text = quiz_text
@@ -636,6 +691,8 @@ def preview_paste(dependencies):
         quiz_title=quiz_title,
         exam_minutes=exam_minutes,
         original=quiz_text,
+        retry_source=submitted_source,
+        retry_options=options,
         cleaned=clean_text,
         conf_summary=conf_summary,
         conf_details=conf_details,
@@ -673,26 +730,25 @@ def download_cleaned(dependencies):
     )
 
 def process_paste(dependencies):
-    DATA_FOLDER = dependencies.data_folder()
     LOGO_FOLDER = dependencies.logo_folder()
-    PARSE_LOG = dependencies.parse_log_path()
-    UPLOAD_FOLDER = dependencies.upload_folder()
     _publish_quiz = dependencies.publish_quiz
     normalize_exam_minutes = dependencies.normalize_exam_minutes
     finalize_logo_from_request = dependencies.finalize_logo_from_request
-    parse_questions = dependencies.parse_questions
 
-    #cleanup_temp_logos()   # 🧹 clean abandoned logos again
 
-    quiz_text = request.form.get("quiz_text", "").strip()
+    submitted_source = request.form.get("quiz_text", "")
+    # Preview posts the cleaned text for grading and the original for editing.
+    retry_source = request.form.get("retry_source", submitted_source)
+    options = _paste_options(request.form)
     quiz_title = request.form.get("quiz_title", "Generated Quiz From Paste")
     exam_minutes = normalize_exam_minutes(request.form.get("exam_minutes"))
 
-    # Checkbox flag (Auto Junk Cleanup)
-    auto_cleanup = request.form.get("auto_cleanup") == "1"
+    if not _paste_within_limits(quiz_title, options, submitted_source, retry_source):
+        return "Pasted quiz text or cleanup settings exceed the supported size.", 413
+    quiz_text = submitted_source.strip()
 
-    if not quiz_text:
-        return "No text provided.", 400
+    # Optional legacy checkbox (Auto Junk Cleanup)
+    auto_cleanup = request.form.get("auto_cleanup") == "1"
 
     clean_text = quiz_text
 
@@ -727,32 +783,28 @@ def process_paste(dependencies):
             if not stripped:
                 continue
             low = stripped.lower()
-            if any(p in low for p in junk_patterns):
+            if not is_text_question_structure(line) and any(p in low for p in junk_patterns):
                 continue
             cleaned_lines.append(line)
 
         clean_text = "\n".join(cleaned_lines)
 
-    # Save cleaned text (for debugging / consistency)
-    path = os.path.join(UPLOAD_FOLDER, "pasted.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(clean_text)
+    # Analyze pasted strings only. Upload diagnostics retain their own behavior;
+    # the paste flow must not write a source file or a source-bearing parse log.
+    parse_issues = []
+    quiz_data = parse_quiz_text(clean_text, issues=parse_issues, allow_file=False)
+    if not quiz_data or parse_issues:
+        temp_logo = request.form.get("temp_logo_name", "")
+        retry = dict(title=quiz_title, exam_minutes=exam_minutes, source=retry_source, options=options,
+                     logo=temp_logo if re.fullmatch(r"temp_[0-9]{1,20}\.(?:png|jpg|jpeg|gif|webp)", temp_logo) else "")
+        return render_template(
+            "quiz/paste.html", portal_title=dependencies.get_portal_title(),
+            cfg=dependencies.load_portal_config(), retry=retry,
+            parse_issues=parse_issues[:20], issue_count=len(parse_issues),
+            accepted_count=len(quiz_data),
+        ), 400, {"Cache-Control": "no-store"}
 
-    # =========================
-    # PARSE QUIZ
-    # =========================
-    quiz_data = parse_questions(clean_text)
-
-    # Always save a parse log (success or failure)
     ts = int(time.time())
-    log_filename = f"parse_log_{ts}.txt"
-    with open(os.path.join(DATA_FOLDER, log_filename), "w", encoding="utf-8") as f:
-        f.write("\n".join(PARSE_LOG))
-
-    # If no questions parsed, show failure UI + log link
-    if not quiz_data:
-        return render_template("quiz/parse-failed.html", log_filename=log_filename), 400
-
     # =========================
     # HANDLE LOGO (FINAL, SINGLE SOURCE OF TRUTH)
     # =========================
@@ -798,14 +850,12 @@ def process_paste(dependencies):
 
 def process_file(dependencies):
     DATA_FOLDER = dependencies.data_folder()
-    PARSE_LOG = dependencies.parse_log_path()
     QUIZ_TEXT_UPLOAD_MAX_BYTES = dependencies.quiz_text_upload_max_bytes()
     UploadTooLargeError = dependencies.upload_too_large_error()
     _publish_quiz = dependencies.publish_quiz
     _read_bounded_upload = dependencies.read_bounded_upload
     normalize_exam_minutes = dependencies.normalize_exam_minutes
     finalize_logo_from_request = dependencies.finalize_logo_from_request
-    parse_questions = dependencies.parse_questions
 
     #cleanup_temp_logos()  # 🧹 clean abandoned logos
     file = request.files.get("file")
@@ -853,16 +903,25 @@ def process_file(dependencies):
     # =========================
     # PARSE QUIZ (SAME AS PASTE MODE)
     # =========================
-    quiz_data = parse_questions(clean_text)
+    parse_issues, parse_log = [], []
+    # Uploaded bytes are text, never a server file reference. The diagnostics
+    # belong only to this request, even when several uploads run concurrently.
+    quiz_data = parse_quiz_text(clean_text, issues=parse_issues, allow_file=False,
+                                 parse_log=parse_log,
+                                 debug_log=lambda *items: parse_log.append(" ".join(map(str, items))))
 
-    # Always save a parse log (success or failure)
+    # Keep a separate diagnostic file per upload; never overwrite another log.
     ts = int(time.time())
-    log_filename = f"parse_log_{ts}.txt"
-    with open(os.path.join(DATA_FOLDER, log_filename), "w", encoding="utf-8") as f:
-        f.write("\n".join(PARSE_LOG))
+    log_filename = f"parse_log_{ts}_{secrets.token_hex(8)}.txt"
+    with open(os.path.join(DATA_FOLDER, log_filename), "x", encoding="utf-8") as f:
+        f.write("\n".join(parse_log))
 
-    if not quiz_data:
-        return render_template("quiz/parse-failed.html", log_filename=log_filename), 400
+    if not quiz_data or parse_issues:
+        return render_template(
+            "quiz/parse-failed.html", log_filename=log_filename,
+            parse_issues=parse_issues[:20], issue_count=len(parse_issues),
+            accepted_count=len(quiz_data), retry_mode="upload",
+        ), 400
 
     # =========================
     # HANDLE LOGO (FINAL, SINGLE SOURCE OF TRUTH)

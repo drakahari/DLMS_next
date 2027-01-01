@@ -1,4 +1,4 @@
-"""Build the Apple Silicon public preview offline; never install or alter security."""
+"""Build the Apple Silicon application offline; never install or alter security."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,20 @@ def digest(path):
     return result.hexdigest()
 
 
+def verify_maintenance_inputs(wheels, sources):
+    """Reject the older preview cache before assembling stable recipient materials."""
+    from packaging.utils import parse_wheel_filename
+
+    expected = json.loads((ROOT / 'package_macos/input-hashes.json').read_text())
+    if wheels != expected['wheels'] or sources != expected['sources']:
+        raise ValueError('Mac wheels or wheel-native source inventory differ from maintenance pins')
+    for filename in wheels:
+        name, version, _, _ = parse_wheel_filename(filename)
+        if importlib.metadata.version(name) != str(version):
+            raise ValueError('Mac build dependency drift: ' + name)
+
+
+# Hash the first-party runtime and locked inputs for build provenance.
 def runtime_inventory():
     files = []
     for tree in ('desktop', 'dlms', 'package_macos', 'templates', 'static', 'desktop_assets'):
@@ -37,6 +52,7 @@ def runtime_inventory():
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(set(files))}
 
 
+# Record link targets separately from file bytes, rejecting links outside the bundle.
 def app_inventory(app):
     files = {}
     for path in sorted(app.rglob('*')):
@@ -50,7 +66,7 @@ def app_inventory(app):
     return files
 
 
-def prepare_materials(stage, inputs, cache, source, patch):
+def prepare_materials(stage, inputs, cache, source, patch, candidate):
     from tools.prepare_ocr_bundle import BundleSources, prepare_bundle
     from package_macos.preview_materials import prepare, verify
     executable = Path('/opt/homebrew/bin/tesseract').resolve(strict=True)
@@ -66,7 +82,8 @@ def prepare_materials(stage, inputs, cache, source, patch):
     ocr = prepare_bundle(BundleSources('macos', executable, tessdata,
                          tesseract_license, tesseract_license, license_file),
                          stage / 'ocr', repository_root=ROOT)
-    notices, native = prepare(stage, inputs, cache, source=source, patch=patch)
+    notices, native = prepare(stage, inputs, cache, source=source, patch=patch, candidate=candidate)
+    # Check the packaged language model against the source companion inventory.
     model=native['english_model']
     for packaged in ocr.rglob('eng.traineddata'):
         if digest(packaged)!=model['sha256']:
@@ -75,13 +92,26 @@ def prepare_materials(stage, inputs, cache, source, patch):
     return ocr, notices, native
 
 
+def write_build_info(info, identity):
+    # The Qt About reader has a strict five-field public metadata contract.
+    # Expanded source/overlay details remain in PROVENANCE.json below.
+    public_identity = {key: identity[key] for key in
+                       ('application_version', 'release', 'source_commit', 'target', 'support')}
+    info.write_text(json.dumps(public_identity, indent=2) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app-only', action='store_true', help='defer DMG creation to normal Terminal if device access is blocked')
     parser.add_argument('--inputs', type=Path, help='verified wheelhouse/interpreter inputs; defaults to the task preview cache')
     parser.add_argument('--expected-commit', required=True, help='Exact clean candidate source; never a moving branch')
-    parser.add_argument('--release', default='macos-331-preview1-candidate', help='Unpublished Desktop host revision')
+    parser.add_argument('--release', required=True, help='macos-340-stable1 for 3.4.0, preview1-candidate suffix for RCs')
+    parser.add_argument('--bundle-build', required=True, help='Increasing numeric Mac build number (1-9999)')
     args = parser.parse_args()
+    from desktop.build_info import application_version
+    from package_macos.preview_bundle import bundle_versions
+    version = application_version()
+    short, build = bundle_versions(version, args.release, args.bundle_build)
     if sys.platform != 'darwin' or platform.machine() != 'arm64' or sys.version_info[:3] != (3, 14, 7):
         raise SystemExit('Requires native arm64 macOS with the pinned Python 3.14.7 environment')
     # This Mac's Documents provider reattaches FinderInfo to .framework/.app
@@ -97,30 +127,27 @@ def main():
     inputs = json.loads((args.inputs or work / 'BUILD_INPUTS.json').read_text())
     if Path(sys.executable).absolute() != Path(inputs['interpreter']).absolute():
         raise ValueError('Use the pinned read-only build interpreter')
+    wheel_sources = json.loads((work / 'sources/wheel-native/WHEEL_NATIVE_SOURCES.json').read_text())
+    verify_maintenance_inputs(inputs['wheels'], {s['file']: s['sha256'] for s in wheel_sources['sources']})
     from package_macos.preview_materials import verified_source
     source, patch = verified_source(expected_head=args.expected_commit)
     commit = source['application_base']
     stage = Path(tempfile.mkdtemp(prefix='build-', dir=work))
     inventory = runtime_inventory()
     snapshot = hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
-    ocr, notices, native = prepare_materials(stage, inputs, work, source, patch)
-    from desktop.build_info import application_version
-    from desktop.install_manifest import release_id
-    release_id(args.release)
-    identity = {'application_version': application_version(), 'release': args.release,
+    identity = {'application_version': version, 'release': args.release,
+                'bundle_short_version': short, 'bundle_build': build,
                 'source_commit': commit + '+snapshot:' + snapshot,
                 'application_base': commit, 'source_state': source['source_state'],
                 'packaging_patch_sha256': source['packaging_patch']['sha256'],
-                'target': 'Apple Silicon macOS 26.6.2 (current host only)',
-                'support': 'Unpublished Apple Silicon preview candidate; ad hoc only, not notarized; malicious same-user native processes outside selected-file guarantee'}
+                'target': 'Apple Silicon macOS ' + platform.mac_ver()[0] + ' (build host)',
+                'support': 'Direct GitHub distribution. Ad hoc signature only, no notarization. malicious same-user native processes outside selected-file guarantee'}
+    ocr, notices, native = prepare_materials(stage, inputs, work, source, patch, identity)
     info = stage / 'build-info.json'
-    # The Qt About reader has a strict five-field public metadata contract.
-    # Expanded source/overlay details remain in PROVENANCE.json below.
-    public_identity = {key: identity[key] for key in
-                       ('application_version', 'release', 'source_commit', 'target', 'support')}
-    info.write_text(json.dumps(public_identity, indent=2) + '\n')
+    write_build_info(info, identity)
     environment = os.environ.copy()
     environment.update(DLMS_TESSERACT_BUNDLE_ROOT=str(ocr), DLMS_MACOS_BUILD_INFO=str(info),
+                       DLMS_MACOS_BUNDLE_BUILD=build,
                        DLMS_MACOS_NOTICES=str(notices), DLMS_MACOS_EXCLUSIONS=str(stage / 'EXCLUSIONS.json'), PYINSTALLER_CONFIG_DIR=str(stage / 'pyinstaller-cache'))
     for key in ('QTWEBENGINE_DISABLE_SANDBOX', 'QTWEBENGINE_CHROMIUM_FLAGS'):
         environment.pop(key, None)
@@ -131,6 +158,9 @@ def main():
              str(ROOT / 'package_macos/DLMS-Desktop.spec')], cwd=ROOT, env=environment,
             stdout=output, stderr=subprocess.STDOUT)
     app = stage / 'dist/DLMS Desktop.app'
+    plist = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    if (plist.get('CFBundleShortVersionString'), plist.get('CFBundleVersion')) != (short, build):
+        raise ValueError('Packaged Mac bundle versions differ from the candidate')
     # Finder metadata may be attached to freshly generated frameworks by the
     # Documents file provider. Remove only signing-incompatible build metadata;
     # never remove quarantine or alter trust/security settings.
@@ -189,7 +219,7 @@ def create_dmg(stage, app):
     } != {'DLMS Desktop.app'}:
         raise ValueError('Public DMG must contain only the direct DLMS Desktop.app entry')
     from desktop.build_info import application_version
-    image = stage / f'DLMS-Desktop-{application_version()}-macos-arm64-preview1-candidate.dmg'
+    image = stage / f'DLMS-Desktop-{application_version()}-macos-arm64.dmg'
     if image.exists():
         raise FileExistsError('Preserve existing DMG evidence')
     run(['/usr/bin/hdiutil', 'create', '-format', 'UDZO', '-volname', 'DLMS Desktop',

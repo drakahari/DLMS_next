@@ -5,16 +5,20 @@ from collections.abc import Callable
 
 from flask import Blueprint, jsonify, render_template, request, abort, url_for
 
+from dlms.persistence import exam_workspace
 from dlms.services import study_sessions as study
 from dlms.services import study_history as history_view
+from dlms.services import study_question_edit
 
 
 @dataclass(frozen=True)
 class StudyRouteDependencies:
     get_db: Callable
     artifact_options: Callable
+    quiz_folder: Callable
     run_delete: Callable
     operation_error: Callable
+    publish_question_edit: Callable
 
 
 def create_study_blueprint(dependencies):
@@ -53,8 +57,19 @@ def create_study_blueprint(dependencies):
                 # Exact-session completion lookup; no history scan or answer load.
                 row = cur.execute("SELECT id, quiz_id, purpose, completed_at FROM study_sessions WHERE id = ? AND quiz_id = ?", (session_id, quiz_id)).fetchone()
                 return jsonify(session=dict(row) if row else None)
-            row = cur.execute("SELECT * FROM study_sessions WHERE quiz_id = ? AND last_activity_at IS NOT NULL ORDER BY last_activity_at DESC, rowid DESC LIMIT 1", (quiz_id,)).fetchone()
             from dlms.services.quiz_readiness import quiz_readiness
+            if request.args.get("recover") == "1":
+                # Keep the existing status and exact completion API contracts
+                # intact; this read is purpose-specific and never takes ownership.
+                conn.execute("BEGIN")
+                readiness = quiz_readiness(cur, quiz_id)
+                row, blocked, _html = study.recovery_choice(
+                    cur, quiz_id, requested=request.args.get("resumeId"),
+                    readiness=readiness, quiz_folder=dependencies.quiz_folder(), **artifact_options(),
+                )
+                return jsonify(generation=study.generation(cur), examGeneration=exam_workspace.state(cur)[0],
+                               session=study.public_session(cur, row), recovery_blocked=blocked, readiness=readiness)
+            row = cur.execute("SELECT * FROM study_sessions WHERE quiz_id = ? AND last_activity_at IS NOT NULL ORDER BY last_activity_at DESC, rowid DESC LIMIT 1", (quiz_id,)).fetchone()
             return jsonify(generation=study.generation(cur), session=study.public_session(cur, row), readiness=quiz_readiness(cur, quiz_id))
         finally:
             conn.close()
@@ -65,19 +80,41 @@ def create_study_blueprint(dependencies):
 
     @bp.post("/api/study/finish")
     def finish():
-        return write(lambda conn, data: study.finish(conn, data, **artifact_options()))
+        def complete(conn, data):
+            result = study.finish(conn, data, **artifact_options())
+            result["missed_practice_available"] = study.inline_question_edit_allowed()
+            return result
+        return write(complete)
 
     @bp.post("/api/study/position")
     def position():
         def save(conn, data):
             conn.execute("BEGIN IMMEDIATE")
-            row = study.owned(conn.cursor(), data)
+            cur = conn.cursor()
+            row = study.owned(cur, data)
+            expected_revision, expected_fingerprint = study.continuation_descriptor(row)
+            if (expected_revision, expected_fingerprint) != (row["assessment_revision"], row["fingerprint"]):
+                # A fenced review must not update even navigation against an
+                # externally replaced artifact that left its DB rows unchanged.
+                study.artifact(cur, row["quiz_id"], expected_fingerprint, **artifact_options())
             value = study._learning_integer(data.get("position"), "position", minimum=0, maximum=len(study.json.loads(row["manifest_json"])) - 1)
             if not row["completed_at"]:
                 conn.execute("UPDATE study_sessions SET position = ? WHERE id = ?", (value, row["id"]))
             conn.commit()
             return {"ok": True}
         return write(save)
+
+    @bp.post("/api/study/question-edit")
+    def question_edit():
+        # Do not route around native Desktop Local acknowledged-action recovery.
+        if (not study.inline_question_edit_allowed()
+                and not (study.study_edit_continuation_allowed()
+                         and request.environ.get("dlms.desktop.managed_study_edit") is True)):
+            return jsonify(error="In-place Study editing requires the managed Desktop recovery workflow."), 409
+        if request.content_length is not None and request.content_length > 2 * 1024 * 1024:
+            return jsonify(error="The correction is too large."), 400
+        return write(lambda conn, data: study_question_edit.edit(
+            conn, data, publish=dependencies.publish_question_edit, **artifact_options()))
 
     @bp.get("/study-history")
     def history():
@@ -112,6 +149,19 @@ def create_study_blueprint(dependencies):
             result = history_view.session_detail(conn.cursor(), session_id, request.args.get('page', 1))
             if result is None:
                 abort(404)
+            session = result["session"]
+            if not session["completed_at"]:
+                from dlms.services.quiz_readiness import quiz_readiness
+                selected, blocked, html = study.recovery_choice(
+                    conn.cursor(), session["quiz_id"], requested=session_id,
+                    readiness=quiz_readiness(conn.cursor(), session["quiz_id"]),
+                    quiz_folder=dependencies.quiz_folder(), **artifact_options(),
+                )
+                if selected is not None:
+                    result["resume_review_url"] = url_for("quiz.serve_quiz", filename=html, resumeStudy=session_id)
+                elif html and blocked == "older_revision":
+                    result["retake_quiz_url"] = url_for("quiz.serve_quiz", filename=html)
+                result["recovery_blocked"] = blocked
             template = 'study/_session-detail.html' if request.args.get('fragment') == '1' else 'study/session.html'
             return render_template(template, **result)
         finally:

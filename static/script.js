@@ -31,19 +31,29 @@ let desktopClosing = false;
 let recoverySessionId = null;
 let quizRecoveryController = null;
 let quizRecoveryReady = false;
+let studyModeStartPending = false;
 let studyLearningEventSequence = 0;
 const studyLearningEventSaves = new Map();
 let quizContentFingerprint = null;
+let studyQuestionEditedOnPage = false;
+let studyQuestionEditorOpening = false;
 let generatedPracticeStatus = null;
 let studyCompletionInProgress = false;
 let studyCompletionFailed = false;
 let studyCompletionMessage = "";
+let missedPracticeCredentials = null;
+let missedPracticePending = false;
+let missedPracticeNotice = "";
 let studyCompletionRevision = 0;
 let pendingGeneratedPracticeCompletion = null;
 
 const durableStudySupported = Number.isSafeInteger(Number(window.QUIZ_ID)) && Number(window.QUIZ_ID) > 0;
 let durableStudySession = null;
 let durableStudyGeneration = null;
+// Capture the workspace when this page opens and retain the original value
+// through normal replay; a fresh read must never relabel pending Exam answers.
+let pageExamWorkspaceGeneration = null;
+let activeExamWorkspaceGeneration = null;
 let durableStudyReady = Promise.resolve();
 let durableStudyPositionSave = Promise.resolve();
 const durableStudyOwner = createLearningSessionId();
@@ -74,11 +84,142 @@ async function persistDesktopOrWebAction(kind, payload, webUrl, webFetch) {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)
     });
     if (!quizContentFingerprint) throw new Error("Quiz source identity is unavailable. This action has not been retained.");
+    // Desktop already binds the fingerprint in its envelope. Preserve its journal payload.
+    if (kind === "exam") {
+        payload = {...payload};
+        delete payload.fingerprint;
+    }
     return fetch("/_desktop/recovery/action", {
         method: "POST", headers: {"Content-Type": "application/json", "X-DLMS-Recovery-Client": "1"},
         body: JSON.stringify({kind, payload, fingerprint: quizContentFingerprint})
     });
 }
+// Native Local accepts a correction into a durable request file before
+// changing its source. Web and Desktop Server still use the ordinary route.
+let desktopStudyEditContext = null;
+let desktopStudyEditBlocked = false;
+let desktopStudyEditInFlight = null;
+let desktopStudyEditSubmitted = false;
+
+async function desktopStudyEditCall(path, envelope) {
+    const response = await studyFetch("/_desktop/request/" + path, {
+        method: "POST", cache: "no-store",
+        // The normal same-origin fetch wrapper attaches the *current* CSRF
+        // token, including after studyFetch renews it for an exact retry.
+        headers: {"Content-Type": "application/json", "X-DLMS-Recovery-Client": "1"},
+        body: JSON.stringify(envelope),
+    });
+    const value = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const error = new Error(value.error || "Desktop correction could not be verified.");
+        error.status = response.status;
+        throw error;
+    }
+    return value;
+}
+
+function localStudyEditEnvelope(kind, payload) {
+    return {kind, payload, context: desktopStudyEditContext};
+}
+
+async function settleDesktopStudyEdit(envelope, alreadyRetained = false) {
+    // The native record has a 128 KiB bound; reserve room for its envelope
+    // and hashes. Match the conservative ASCII JSON encoding used on disk.
+    if (!alreadyRetained && JSON.stringify(envelope).replace(/[^\x00-\x7f]/g, "XXXXXX").length > 120 * 1024) {
+        const error = new Error("This correction is too large for Local recovery (120 KiB). Shorten it or edit in the Quiz Library.");
+        error.status = 413;
+        throw error;
+    }
+    let status = await desktopStudyEditCall("status", envelope);
+    if (status.state === "absent") {
+        // A reply can be lost after the native journal fsync. From now on
+        // preserve the exact payload and never offer a new edit ID or Cancel.
+        desktopStudyEditSubmitted = true;
+        await desktopStudyEditCall("action", envelope);
+        status = await desktopStudyEditCall("status", envelope);
+    }
+    if (status.state !== "committed" || status.result?.saved !== true ||
+            status.result?.position !== envelope.payload.position ||
+            status.assessment_revision !== envelope.payload.assessmentRevision) {
+        const error = new Error(status.state === "invalid" && !desktopStudyEditSubmitted && !alreadyRetained
+            ? status.detail || "Correct the question before saving."
+            : "Original correction is " + (status.state || "unverified") + "; keep its recovery evidence.");
+        // Before any action was sent, nothing was retained by this dialog.
+        // Let the user correct or cancel the proposal rather than trapping it.
+        if (!desktopStudyEditSubmitted && !alreadyRetained) error.status = status.state === "invalid" ? 400 : 409;
+        throw error;
+    }
+    desktopStudyEditSubmitted = true;
+    await desktopStudyEditCall("ack", envelope);
+    desktopStudyEditSubmitted = false;
+    // A committed receipt is readable after takeover, but it does not give
+    // the previous owner permission to resume or write another answer.
+    return {...status.result, owner_current: status.owner_current, review_completed: status.review_completed};
+}
+
+async function initializeDesktopStudyEditRecovery() {
+    const response = await fetch("/_desktop/request/context", {
+        headers: {"X-DLMS-Recovery-Client": "1"}, cache: "no-store"
+    });
+    if (response.status === 404) return true; // browser / Desktop Server
+    if (!response.ok) throw new Error("Desktop recovery could not be checked. Reopen before studying.");
+    const capability = await response.json();
+    if (capability.study_question_edit !== true) return true; // older protected native backend
+    desktopStudyEditContext = capability.context;
+    const listed = await fetch("/_desktop/request/list", {
+        headers: {"X-DLMS-Recovery-Client": "1"}, cache: "no-store"
+    });
+    if (!listed.ok) throw new Error("Desktop correction records could not be checked. Reopen before studying.");
+    const records = (await listed.json()).records.filter(record => record.kind === "study_question_edit");
+    if (!records.length) return true;
+    desktopStudyEditBlocked = true;
+    setQuizModeButtonsEnabled(false);
+    const panel = document.createElement("section");
+    panel.id = "desktopStudyEditRecovery";
+    panel.className = "study-learning-save-status";
+    const message = document.createElement("p");
+    message.setAttribute("role", "status");
+    message.textContent = "An earlier Local Study correction needs confirmation before starting or resuming a review. Its original request is retained.";
+    panel.append(message);
+    if (records.length === 1) {
+        const envelope = {kind: records[0].kind, payload: records[0].payload, context: records[0].context};
+        const retry = document.createElement("button");
+        retry.type = "button"; retry.textContent = "Check and retry saved correction";
+        retry.addEventListener("click", async () => {
+            retry.disabled = discard.disabled = true;
+            try {
+                desktopStudyEditInFlight = settleDesktopStudyEdit(envelope, true);
+                await desktopStudyEditInFlight;
+                location.reload();
+            } catch (error) {
+                message.textContent = error.message + " No recovery evidence was discarded.";
+            } finally {
+                desktopStudyEditInFlight = null;
+                retry.disabled = discard.disabled = false;
+            }
+        });
+        const discard = document.createElement("button");
+        discard.type = "button"; discard.textContent = "Discard only if correction was not saved";
+        discard.addEventListener("click", async () => {
+            retry.disabled = discard.disabled = true;
+            try {
+                await desktopStudyEditCall("discard-study-edit", envelope);
+                location.reload();
+            } catch (error) {
+                message.textContent = error.message + " No recovery evidence was discarded.";
+            } finally {
+                retry.disabled = discard.disabled = false;
+            }
+        });
+        // Both controls resolve the same exact record, never in parallel.
+        panel.append(retry, discard);
+    } else {
+        message.textContent = "Multiple Local correction records need inspection. Reopen the profile or inspect recovery evidence; no request was replayed.";
+    }
+    document.getElementById("modeSelect")?.append(panel);
+    return false;
+}
+
 function choiceIndexesForLabels(question, labels) {
     return labels.map(label => question.choices.findIndex(choice => choice.label === label)).sort((a,b) => a-b);
 }
@@ -128,10 +269,11 @@ function studyCredentials() {
         answerEncoding: CHOICE_ANSWER_ENCODING, generation: durableStudyGeneration, assessmentRevision: durableStudySession?.assessment_revision};
 }
 
-async function claimDurableStudy(takeover = false) {
+async function claimDurableStudy(takeover = false, {serverRecovery = false} = {}) {
     const variants = captureQuizRecoveryState().matchingVariants;
     const result = await studyRequest("/api/study/session", {
         ...studyCredentials(), fingerprint: quizContentFingerprint, variants, takeover,
+        ...(serverRecovery ? {serverRecovery: true} : {}),
     });
     durableStudySession = result.session;
     studyLearningEventSequence = Math.max(studyLearningEventSequence, result.session.sequence);
@@ -148,24 +290,48 @@ async function claimDurableStudy(takeover = false) {
 }
 
 async function loadDurableStudy() {
-    if (!durableStudySupported) return;
-    const response = await fetch(`/api/study/quiz/${window.QUIZ_ID}`, {cache: "no-store"});
+    if (!durableStudySupported) return null;
+    const requested = new URLSearchParams(window.location.search).get("resumeStudy");
+    const lookup = new URLSearchParams({recover: "1"});
+    if (requested !== null) lookup.set("resumeId", requested);
+    const response = await fetch('/api/study/quiz/' + window.QUIZ_ID + '?' + lookup, {cache: "no-store"});
     if (!response.ok) throw new Error("Saved Study progress could not be loaded. Reload before starting Study.");
     const data = await response.json();
     durableStudyGeneration = data.generation;
-    const saved = data.session;
-    return saved && !saved.completed_at ? saved : null;
+    pageExamWorkspaceGeneration = data.examGeneration || null;
+    return {saved: data.session, blocked: data.recovery_blocked, requested};
 }
 
-function renderDurableStudyResume(saved) {
+function renderDurableStudyResume(recoveryStatus) {
     document.getElementById("durableStudyResume")?.remove();
+    const {saved, blocked, requested} = recoveryStatus || {};
     const local = quizRecoveryController?.savedSessionSummary;
     const modeHeading = document.querySelector("#modeSelect .mode-center h2");
-    if (modeHeading) modeHeading.textContent = saved || local ? "Start a new session" : "Select Mode";
-    if (!saved) return;
+    if (modeHeading) modeHeading.textContent = saved || local || blocked ? "Start a new session" : "Select Mode";
+    if (!saved) {
+        if (!blocked) return;
+        const reasons = {
+            older_revision: "This saved Study review was made with an older quiz revision. It cannot resume on the current quiz. Its saved answers are still in Study History.",
+            missing_saves: "This saved Study review is missing earlier saves. Retry them in the original quiz tab if it is still available. Saved history is retained.",
+            missing: "That Study review could not be found for this quiz. No other review was selected.",
+            completed: "That Study review is already finished. It remains in Study History.",
+            unavailable: "That Study review cannot be resumed from this page. Its saved history has not been changed.",
+        };
+        const panel = document.createElement("section");
+        panel.id = "durableStudyResume";
+        panel.className = "study-learning-save-status";
+        const description = document.createElement("p");
+        description.textContent = (reasons[blocked] || reasons.unavailable) + " Select Study Mode to start a new review.";
+        const history = document.createElement("a");
+        history.href = "/study-history";
+        history.textContent = "Open Study History";
+        panel.append(description, history);
+        document.getElementById("modeSelect")?.append(panel);
+        return;
+    }
     // The browser action restores its pending queue and reconciles the same
     // durable session. Do not offer a competing server-only path for that work.
-    if (local?.mode === "Study" && local.learningSessionId === saved.id) {
+    if (local && !local.stale && local.mode === "Study" && local.learningSessionId === saved.id) {
         const browserPanel = document.querySelector(".quiz-recovery-panel");
         let summary = document.getElementById("quizRecoveryDurableSummary");
         if (browserPanel && !summary) {
@@ -182,14 +348,23 @@ function renderDurableStudyResume(saved) {
     panel.id = "durableStudyResume";
     panel.className = "study-learning-save-status";
     const description = document.createElement("p");
-    description.textContent = `Study review saved on this server: ${saved.reviewed} of ${saved.total} questions reviewed. Resume and take over continues this review and stops other tabs from saving to it.`;
+    const selection = requested !== null && requested !== undefined ? "Study review selected from History" : "Unfinished Study review saved on this server";
+    description.textContent = selection + ": " + saved.reviewed + " of " + saved.total
+        + " questions reviewed. Resume and take over continues this review and stops other tabs from saving to it.";
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Resume and take over";
     button.addEventListener("click", async () => {
+        if (studyModeStartPending) return;
         const recovery = quizRecoveryController?.savedSessionSummary;
-        if (recovery) {
-            if (recovery.mode === "Study" && recovery.learningSessionId === saved.id) {
+        const cleanEditedCheckpoint = recovery?.stale && Object.keys(saved.edited_question_snapshots || {}).length
+            ? quizRecoveryController?.editedStudyCheckpoint?.(saved.id, saved.edited_study_carrier_fingerprint) : null;
+        const pendingEditedCheckpoint = recovery?.stale
+            ? quizRecoveryController?.pendingEditedStudyCheckpoint?.(saved) : null;
+        if (recovery && !cleanEditedCheckpoint && !pendingEditedCheckpoint) {
+            if (recovery.stale) {
+                quizRecoveryController.showModeStartConflict();
+            } else if (recovery.mode === "Study" && recovery.learningSessionId === saved.id) {
                 document.querySelector(".quiz-recovery-resume")?.click();
             } else {
                 showQuizRecoveryNotice("This browser has a different saved session. Resume it first, or explicitly choose Start Over before taking over the server review. Nothing has been discarded.");
@@ -197,7 +372,12 @@ function renderDurableStudyResume(saved) {
             return;
         }
         button.disabled = true;
+        studyModeStartPending = true;
         try {
+            if (pendingEditedCheckpoint && await desktopRecoveryEnabled()
+                    && (desktopRecoveryPending || desktopRecoveryWarnings.length)) {
+                throw new Error("An accepted native save still needs inspection. Reopen this profile before migrating the retained browser response.");
+            }
             examMode = false;
             learningSessionId = saved.id;
             recoverySessionId = createLearningSessionId();
@@ -212,8 +392,20 @@ function renderDurableStudyResume(saved) {
             index = saved.position;
             studyLearningEventSaves.clear();
             studyLearningEventSequence = saved.sequence;
-            durableStudyReady = claimDurableStudy(true);
+            durableStudyReady = claimDurableStudy(true, {serverRecovery: true});
             const current = await durableStudyReady;
+            if (pendingEditedCheckpoint) {
+                const migrated=quizRecoveryController.migratePendingEditedCheckpoint(current,pendingEditedCheckpoint);
+                if (!migrated) throw new Error("The retained responses could not be verified or migrated. The earlier checkpoint is unchanged; do not discard it to resume.");
+                // Successful restoration returns normally; only explicit false signals failure.
+                if ((await restoreQuizRecoveryState(migrated)) === false) {
+                    quizRecoveryController.refreshRecoveryPanel();
+                    return;
+                }
+                checkpointQuizRecovery();
+                return;
+            }
+            applyStudyEditSnapshots(current);
             userAnswers = {};
             Object.entries(current.answers).forEach(([i, answer]) => {
                 userAnswers[`q${i}`] = answer.type === "choice" ? choiceIndexesForLabels(quiz[Number(i)], answer.selected) : answer.selected;
@@ -221,17 +413,48 @@ function renderDurableStudyResume(saved) {
             index = current.position;
             // Another tab may have created recovery while the claim was in
             // flight. Never replace that record with this server-only resume.
-            if (quizRecoveryReady && !quizRecoveryController.claimNew({preserveExisting: true})) {
+            if (cleanEditedCheckpoint) {
+                const view = quizRecoveryController.replaceEditedStudyCheckpoint(
+                    saved.id, saved.edited_study_carrier_fingerprint, cleanEditedCheckpoint);
+                if (!view) throw new Error("The updated browser checkpoint could not be saved. The previous checkpoint was not discarded. Select Resume and take over to retry.");
+                studyAnkiSelections = new Set(view.ankiQuestionIndexes);
+                matchingInteractionMode = view.matchingInteractionMode;
+            } else if (quizRecoveryReady && !quizRecoveryController.claimNew({preserveExisting: true})) {
                 throw new Error("Saved work appeared in this browser while this review was loading. Its recovery record is retained. Resume that work or reload to choose between the sessions.");
             }
             showActiveQuizUI();
             renderQuestion();
-        } catch (error) { description.textContent = error.message; }
-        finally { button.disabled = false; }
+        } catch (error) {
+            description.textContent = error.message;
+            if (error.status === 409) {
+                button.hidden = true;
+                description.textContent += " Reload the quiz for current recovery options.";
+            }
+        } finally {
+            studyModeStartPending = false;
+            button.disabled = false;
+        }
     });
     if (local) {
         const alternative = document.createElement("p");
-        alternative.textContent = "This is a different review from the saved session in this browser. Resume that session first, or choose Start Over to discard only its browser recovery before taking over this review.";
+        const clean=local.stale && quizRecoveryController?.editedStudyCheckpoint?.(saved.id,saved.edited_study_carrier_fingerprint);
+        const pending=local.stale && quizRecoveryController?.pendingEditedStudyCheckpoint?.(saved);
+        if (clean || pending) {
+            alternative.textContent= pending
+                ? "This is the earlier carrier of the same Study review. Resume and take over will verify and retry the original pending responses. Do not Start Over."
+                : "This is the earlier carrier of the same Study review. Resume and take over will preserve its saved answers and view settings. No Start Over is needed.";
+            const browserPanel=document.querySelector(".quiz-recovery-panel");
+            const explanation=browserPanel?.querySelectorAll("p")[1];
+            if(explanation) explanation.textContent=alternative.textContent;
+            const title=browserPanel?.querySelector("#quizRecoveryTitle");
+            if(title) title.textContent="Continue this edited Study review";
+        } else {
+            alternative.textContent = local.stale
+                ? (local.pendingStudySaves
+                    ? "The pending responses remain in browser recovery, but this review cannot verify them against the current source. Do not Start Over unless you choose to discard these unsaved responses."
+                    : "This browser has an older quiz revision that cannot be verified for this review. Start Over explicitly discards its browser checkpoint only.")
+                : "This is a different review from the saved session in this browser. Resume that session first, or choose Start Over to discard only its browser recovery before taking over this review.";
+        }
         panel.append(alternative);
     }
     panel.append(description, button);
@@ -312,11 +535,20 @@ function ensureStudyLearningEventStatus() {
     });
     status.appendChild(retry);
 
+    const practice = document.createElement("button");
+    practice.type = "button";
+    practice.id = "practiceMissedQuestionsBtn";
+    practice.textContent = "Practice missed questions";
+    practice.hidden = true;
+    practice.addEventListener("click", () => { void practiceCompletedStudyMisses(); });
+    status.appendChild(practice);
+
     choices.insertAdjacentElement("afterend", status);
     return status;
 }
 
 function updateStudyLearningEventStatus() {
+    updateStudyQuestionEditControl();
     const failed = Array.from(studyLearningEventSaves.values())
         .filter(record => record.state === "failed");
     const retrying = Array.from(studyLearningEventSaves.values())
@@ -328,7 +560,14 @@ function updateStudyLearningEventStatus() {
 
     const message = status.querySelector(".study-learning-save-message");
     const retry = status.querySelector(".study-learning-save-retry");
-    if (!failed.length && !retrying && !studyCompletionMessage && !studyCompletionInProgress) {
+    const practice = status.querySelector("#practiceMissedQuestionsBtn");
+    if (practice) {
+        practice.hidden = examMode || !missedPracticeCredentials
+            || missedPracticeCredentials.sessionId !== learningSessionId;
+        practice.disabled = missedPracticePending || studyCompletionInProgress;
+    }
+    if (!failed.length && !retrying && !studyCompletionMessage && !studyCompletionInProgress
+        && (!practice || practice.hidden)) {
         status.hidden = true;
         return;
     }
@@ -352,6 +591,51 @@ function updateStudyLearningEventStatus() {
     if (retry) {
         retry.hidden = failed.length === 0 && !studyCompletionFailed;
         retry.disabled = retrying || studyCompletionInProgress;
+    }
+}
+
+async function practiceCompletedStudyMisses() {
+    if (!missedPracticeCredentials || missedPracticePending || examMode
+        || missedPracticeCredentials.sessionId !== learningSessionId) return;
+    const credentials = missedPracticeCredentials;
+    missedPracticePending = true;
+    studyCompletionMessage = "Preparing verified misses from this completed review…";
+    updateStudyLearningEventStatus();
+    try {
+        const result = await studyRequest("/api/study/practice-misses", credentials);
+        if (credentials !== missedPracticeCredentials || learningSessionId !== credentials.sessionId) return;
+        if (!result.url) {
+            // A missing/invalid count is not evidence that every answer was
+            // correct. A recorded miss can also have no verifiable live source.
+            if (Number.isSafeInteger(result.recorded) && result.recorded > 0) {
+                studyCompletionMessage = Number.isSafeInteger(result.skipped) && result.skipped >= 0
+                    ? "No verified missed questions are available. " + result.skipped + " skipped (grading content changed, source unavailable/unverifiable, or unsupported)."
+                    : "No verified missed questions are available. The skipped count could not be confirmed.";
+            } else if (result.recorded === 0) {
+                studyCompletionMessage = "No recorded missed-question sources were found. Nothing was created.";
+            } else {
+                studyCompletionMessage = "Missed-question count could not be confirmed. Retry to check this saved review.";
+            }
+            return;
+        }
+        const target = new URL(result.url, location.origin);
+        if (target.origin !== location.origin || !/^\/quizzes\/[A-Za-z0-9_.-]+\.html$/.test(target.pathname))
+            throw new Error("The saved practice link is unavailable.");
+        const notice = (result.replayed ? "Already created practice: " : "") + result.included + " verified missed question(s) from your completed review."
+            + (result.corrected ? " " + result.corrected + " corrected version(s) included as fresh practice; your original grades are unchanged." : "")
+            + (result.skipped ? " " + result.skipped + " skipped (grading content changed, source unavailable/unverifiable, or unsupported)." : "");
+        // The same quick-start mechanism used by the Library honors any
+        // existing resume state, instead of replacing it with a new Study run.
+        sessionStorage.setItem("dlms.quick-start", JSON.stringify({
+            path: target.pathname, mode: "study", at: Date.now(), missedPracticeNotice: notice
+        }));
+        location.assign(target.pathname);
+    } catch (error) {
+        if (credentials === missedPracticeCredentials) studyCompletionMessage = error.message
+            || "Practice was not confirmed. Retry this same review; no duplicate quiz will be created.";
+    } finally {
+        missedPracticePending = false;
+        updateStudyLearningEventStatus();
     }
 }
 
@@ -465,6 +749,15 @@ async function recordStudyLearningEvent(q, wasCorrect, selected, kind = "respons
    LEGACY QUIZ HTML COMPATIBILITY
 ===================================================== */
 document.addEventListener("DOMContentLoaded", () => {
+    // Replace the saved page's inline handlers rather than adding a second
+    // activation. Older generated quizzes then get the same event-aware behavior.
+    const nextButton = document.getElementById("nextBtn") ||
+        document.querySelector('#quiz button[onclick="next()"]');
+    const previousButton = document.getElementById("prevBtn") ||
+        document.querySelector('#quiz button[onclick="prev()"]');
+    if (nextButton) nextButton.onclick = next;
+    if (previousButton) previousButton.onclick = prev;
+
     // Existing saved quiz pages may still contain the old generated subtitle.
     // New pages omit it in build_quiz_html; remove only that known legacy markup.
     const hero = document.querySelector("#quizWrapper > .container > .hero-title");
@@ -533,9 +826,28 @@ function loadQuizRecoveryRuntime() {
     });
 }
 
+function takeQuickStartIntent() {
+    // Consume the same-tab gesture once, and don't let stale or pasted quiz URLs start sessions.
+    try {
+        const entry = sessionStorage.getItem("dlms.quick-start");
+        sessionStorage.removeItem("dlms.quick-start");
+        const intent = JSON.parse(entry);
+        const age = Date.now() - intent?.at;
+        if (intent?.path === location.pathname && ["study", "exam"].includes(intent.mode)
+            && age >= 0 && age < 30000) {
+            if (typeof intent.missedPracticeNotice === "string") missedPracticeNotice = intent.missedPracticeNotice.slice(0, 300);
+            return intent.mode;
+        }
+    } catch (_error) { /* Leave the mode picker available. */ }
+    return null;
+}
+
 async function loadQuiz() {
+    const quickStart = takeQuickStartIntent();
+    let freshStartVerified = false;
     setQuizModeButtonsEnabled(false);
     try {
+        if (!(await initializeDesktopStudyEditRecovery())) return;
         const file = (typeof QUIZ_FILE !== "undefined") ? QUIZ_FILE : "quiz.json";
         console.log("Loading quiz:", file);
         const res = await fetch(file, {cache: "no-store"});
@@ -570,7 +882,10 @@ async function loadQuiz() {
                 ? await recovery.reconcileCompletedStudy({quizId: window.QUIZ_ID, limit: 1}) : new Set();
             if (completedStudy.size) showQuizRecoveryNotice("This Study review is already finished. Select Study Mode to start a new review.");
             let savedStudy = null;
-            try { savedStudy = await loadDurableStudy(); } catch (error) { showQuizRecoveryNotice(error.message); }
+            try {
+                savedStudy = await loadDurableStudy();
+                freshStartVerified = durableStudySupported && savedStudy && !savedStudy.saved && !savedStudy.blocked;
+            } catch (error) { showQuizRecoveryNotice(error.message); }
             quizRecoveryController = recovery.createController({
                 quizId: window.QUIZ_ID,
                 quizFile: file,
@@ -579,7 +894,7 @@ async function loadQuiz() {
                 rawQuiz,
                 capture: captureQuizRecoveryState,
                 restore: restoreQuizRecoveryState,
-                canRestore: canRestoreChoiceRecovery,
+                canRestore: record => !studyModeStartPending && canRestoreChoiceRecovery(record),
                 isCompleted: record => record.session.mode === "Study" && completedStudy.has(record.learningSessionId),
                 finishSubmission: recoveredAttempt => { void submitQuiz(true, recoveredAttempt); },
                 startOver: () => renderDurableStudyResume(savedStudy),
@@ -591,7 +906,9 @@ async function loadQuiz() {
             renderDurableStudyResume(savedStudy);
         } catch (recoveryError) {
             console.warn("Quiz recovery unavailable; continuing without it:", recoveryError);
-            showQuizRecoveryNotice("Quiz recovery is unavailable in this browser. The quiz will continue normally.");
+            showQuizRecoveryNotice(quizContentFingerprint
+                ? "Quiz recovery is unavailable in this browser. The quiz will continue normally."
+                : "DLMS could not verify this quiz. Reload the page before starting an Exam.");
         }
         console.log("Quiz loaded. Questions:", quiz.length);
         setQuizModeButtonsEnabled(true);
@@ -599,10 +916,24 @@ async function loadQuiz() {
             if (await desktopRecoveryEnabled() && (desktopRecoveryPending > 0 || desktopRecoveryWarnings.length > 0)) {
                 setQuizModeButtonsEnabled(false);
                 showQuizRecoveryNotice(`${desktopRecoveryPending} accepted Desktop action(s) still need reconciliation. ${desktopRecoveryWarnings.length} recovery warning(s) need inspection. Reopen this profile or inspect its recovery evidence before starting new work.`);
+            } else if (quickStart && freshStartVerified && quizRecoveryReady
+                       && !quizRecoveryController.savedSessionSummary) {
+                // A direct link is a convenience, not permission to replace browser or server recovery.
+                await startQuiz(quickStart === "exam");
             }
         } catch (error) {
             setQuizModeButtonsEnabled(false);
             showQuizRecoveryNotice(error.message || "Desktop recovery status is unavailable.");
+        }
+        if (missedPracticeNotice) {
+            const notice = document.createElement("p");
+            notice.className = "quiz-recovery-notice";
+            notice.id = "missedPracticeSummary";
+            notice.setAttribute("role", "status");
+            notice.textContent = missedPracticeNotice;
+            const modePanel = document.getElementById("modeSelect");
+            const host = modePanel && !modePanel.classList.contains("hidden") ? modePanel : document.getElementById("quiz");
+            host?.prepend(notice);
         }
     } catch (err) {
         console.error("Failed to load quiz:", err);
@@ -735,14 +1066,300 @@ function renderQuestionMedia(q) {
 }
 
 
+// Answering rebuilds #choices synchronously. Remember only the control that
+// owned focus on this question, never a selection or a pending save.
+function captureAnswerFocus(choices) {
+    const active = document.activeElement;
+    if (!choices.contains(active) || !active.matches("button, select")) return null;
+
+    const controls = Array.from(choices.querySelectorAll("button, select"));
+    const position = controls.indexOf(active);
+    // Matching chips disappear and Clear buttons change the order of later rows.
+    const row = active.closest(".matching-drag-row");
+    return {
+        position,
+        choice: active.dataset.index,
+        answer: active.dataset.matchAnswer,
+        target: row?.querySelector("[data-match-target]")?.dataset.matchTarget,
+        clear: active.matches(".matching-clear-match"),
+    };
+}
+
+function restoreAnswerFocus(choices, previous) {
+    if (!previous || paused || document.activeElement !== document.body ||
+        document.querySelector('#pauseOverlay.show, dialog[open], [aria-modal="true"]:not([hidden])')) return;
+
+    const controls = Array.from(choices.querySelectorAll("button, select"));
+    let target = controls[previous.position];
+    if (previous.choice !== undefined) {
+        target = controls.find(el => el.dataset.index === previous.choice);
+    } else if (previous.answer !== undefined) {
+        target = controls.find(el => el.dataset.matchAnswer === previous.answer);
+    } else if (previous.target !== undefined) {
+        target = controls.find(el => el.dataset.matchTarget === previous.target);
+        if (previous.clear) {
+            // Clearing a match removes its button. Return to that row's target.
+            target = target?.closest(".matching-drag-row")?.querySelector(".matching-clear-match") || target;
+        }
+    }
+
+    const usable = el => el && !el.matches(":disabled") && !el.closest("[inert], [hidden]") &&
+        el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+    if (!usable(target)) {
+        target = controls.slice(previous.position).find(usable) ||
+            controls.slice(0, previous.position).reverse().find(usable) ||
+            Array.from(document.querySelectorAll("#nextBtn, #finishReviewBtn, #submitBtn")).find(usable);
+    }
+    target?.focus();
+}
+
+
+function frozenStudyQuestion() {
+    return !examMode && Boolean(durableStudySession?.edited_question_snapshots?.[String(index)]);
+}
+
+function applyStudyEditSnapshots(session) {
+    // Do not replace the fresh source array or let Exam inherit an old key.
+    for (const [position, question] of Object.entries(session?.edited_question_snapshots || {})) {
+        quiz[Number(position)] = prepareQuestionForAttempt({...question, type: "choice",
+            correct: question.correct || question.choices.filter(choice => choice.is_correct).map(choice => choice.label)});
+    }
+}
+
+function studyQuestionCanEdit() {
+    const question = quiz[index];
+    return !examMode && !studyCompletionInProgress && !studyQuestionEditorOpening
+        && !reviewMarkPending && !reviewMarkSaving
+        && durableStudySession?.purpose === "regular" && !durableStudySession.completed_at
+        && durableStudySession.editable_question_positions?.includes(index)
+        && !frozenStudyQuestion() && question?.type === "choice"
+        && !question.image_url && !question.target
+        && studyLearningEventSaves.size === 0
+        && studyAnswerIsComplete(question, userAnswers[`q${index}`]);
+}
+
+function updateStudyQuestionEditControl() {
+    const header = document.getElementById("qHeader");
+    const prompt = document.getElementById("qText");
+    if (!header || !prompt) return;
+    let control = document.getElementById("studyQuestionEditControl");
+    let notice = document.getElementById("studyQuestionEditNotice");
+    if (!control) {
+        // Add the header slots at runtime so playable quizzes generated before
+        // this update also get the layout without rewriting their saved HTML.
+        const count = document.createElement("span");
+        count.id = "qHeaderText";
+        header.tabIndex = -1;
+        control = document.createElement("div");
+        control.id = "studyQuestionEditControl";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Edit this question";
+        button.addEventListener("click", openStudyQuestionEditor);
+        control.append(button);
+        header.replaceChildren(count, control);
+
+        // Keep the longer confirmation with the question, not in the compact header.
+        notice = document.createElement("div");
+        notice.id = "studyQuestionEditNotice";
+        notice.setAttribute("aria-live", "polite");
+        prompt.insertAdjacentElement("afterend", notice);
+    }
+    const button = control.querySelector("button");
+    button.hidden = !studyQuestionCanEdit();
+    control.hidden = button.hidden;
+    const isFrozen = frozenStudyQuestion();
+    notice.hidden = !isFrozen;
+    const message = isFrozen
+        ? "Correction saved for future attempts. This review keeps the original question and saved answer." : "";
+    if (notice.textContent !== message) notice.textContent = message;
+}
+
+async function openStudyQuestionEditor() {
+    if (!studyQuestionCanEdit()) return;
+    studyQuestionEditorOpening = true;
+    updateStudyQuestionEditControl();
+    const position = index;
+    const identity = {...studyCredentials(), position, sequence: studyLearningEventSequence,
+        carrierFingerprint: quizContentFingerprint};
+    try {
+        await durableStudyPositionSave;
+        const {question} = desktopStudyEditContext
+            ? await desktopStudyEditCall("study-edit-open", localStudyEditEnvelope("study_question_edit_open", identity))
+            : await studyRequest("/api/study/question-edit", identity);
+        if (examMode || index !== position || learningSessionId !== identity.sessionId
+                || studyLearningEventSaves.size || studyLearningEventSequence !== identity.sequence) return;
+        const dialog = document.createElement("dialog");
+        const heading = document.createElement("h2");
+        heading.id = "study-question-edit-title";
+        heading.textContent = "Edit this question";
+        dialog.id = "studyQuestionEditDialog";
+        dialog.setAttribute("aria-labelledby", heading.id);
+        const form = document.createElement("form");
+        const intro = document.createElement("p");
+        intro.textContent = "The source quiz updates immediately. This answered card keeps its original wording and grade."
+            + (desktopStudyEditContext ? " Local corrections use a protected recovery record (120 KiB limit)."
+                + (question.correct.length > 1 ? " Keep multiple correct choices." : " Keep exactly one correct choice.") : "");
+        form.append(heading, intro);
+        function input(labelText, value, limit, required) {
+            const label = document.createElement("label");
+            const description = document.createElement("span");
+            description.textContent = labelText;
+            const field = document.createElement("textarea");
+            field.required = required;
+            field.maxLength = limit;
+            field.rows = 2;
+            field.value = value;
+            label.append(description, field);
+            form.append(label);
+            return field;
+        }
+        const prompt = input("Question", question.question, 10000, true);
+        const rows = question.choices.map(choice => {
+            const text = input(`Choice ${choice.label}`, choice.text, 10000, true);
+            const label = document.createElement("label");
+            const check = document.createElement("input");
+            check.type = "checkbox";
+            check.checked = question.correct.includes(choice.label);
+            label.append(check, `Choice ${choice.label} is correct`);
+            form.append(label);
+            return {label: choice.label, text, check};
+        });
+        const explanation = input("Explanation", question.explanation, 20000, false);
+        const error = document.createElement("p");
+        error.setAttribute("role", "status");
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.textContent = "Cancel";
+        const save = document.createElement("button");
+        save.type = "submit";
+        save.textContent = "Save & keep studying";
+        const discard = document.createElement("button");
+        discard.type = "button";
+        discard.textContent = "Discard only if correction was not saved";
+        discard.hidden = true;
+        form.append(error, cancel, save, discard);
+        dialog.append(form);
+        document.body.append(dialog);
+        let payload = null;
+        let saving = false;
+        const fields = [prompt, explanation, ...rows.flatMap(row => [row.text, row.check])];
+        cancel.addEventListener("click", () => { if (!saving && !payload) dialog.close(); });
+        discard.addEventListener("click", async () => {
+            if (!desktopStudyEditContext || !payload || saving) return;
+            saving = true;
+            discard.disabled = save.disabled = true;
+            try {
+                await desktopStudyEditCall("discard-study-edit", localStudyEditEnvelope("study_question_edit", payload));
+                desktopStudyEditSubmitted = false;
+                payload = null;
+                dialog.close();
+            } catch (problem) {
+                error.textContent = problem.message;
+            } finally {
+                saving = false;
+                discard.disabled = save.disabled = false;
+            }
+        });
+        dialog.addEventListener("cancel", event => { if (saving || payload) event.preventDefault(); });
+        dialog.addEventListener("close", () => {
+            dialog.remove();
+            studyQuestionEditorOpening = false;
+            updateStudyQuestionEditControl();
+            const focus = document.querySelector("#studyQuestionEditControl button:not([hidden])")
+                || document.getElementById("qHeader");
+            focus?.focus();
+        });
+        form.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (saving) return;
+            if (examMode || index !== position || learningSessionId !== identity.sessionId
+                    || studyLearningEventSaves.size || studyLearningEventSequence !== identity.sequence) {
+                error.textContent = "The current Study answer or position changed. Cancel and reopen the editor.";
+                return;
+            }
+            if (!payload && desktopStudyEditContext && !rows.some(row => row.check.checked)) {
+                error.textContent = "Select at least one existing correct answer.";
+                return;
+            }
+            if (!payload) {
+                payload = {...identity, editId: createLearningSessionId(), questionUid: question.uid,
+                    expectedRevision: question.revision, correction: {
+                    question: prompt.value,
+                    choices: rows.map(row => ({label: row.label, text: row.text.value})),
+                    correct: rows.filter(row => row.check.checked).map(row => row.label),
+                    explanation: explanation.value,
+                }};
+            }
+            saving = true;
+            cancel.disabled = save.disabled = discard.disabled = true;
+            fields.forEach(field => field.disabled = true);
+            error.textContent = "";
+            try {
+                let res;
+                if (desktopStudyEditContext) {
+                    desktopStudyEditInFlight = settleDesktopStudyEdit(localStudyEditEnvelope("study_question_edit", payload));
+                    res = await desktopStudyEditInFlight;
+                } else res = await studyRequest("/api/study/question-edit", payload);
+                if (!res.saved || res.position !== position) throw new Error("Correction acknowledgement was not verified.");
+                if (desktopStudyEditContext && (!res.owner_current || res.review_completed)) {
+                    desktopStudyEditBlocked = true;
+                    location.reload(); // resume explicitly under current ownership
+                    return;
+                }
+                durableStudySession.edited_question_snapshots ||= {};
+                // The currently rendered question is still the exact old card.
+                durableStudySession.edited_question_snapshots[String(position)] = {...quiz[position]};
+                studyQuestionEditedOnPage = true;
+                // Keep the old Study carrier for responses, but drop the
+                // former source-bound mark context before rendering another card.
+                invalidateReviewMarkContext();
+                payload = null;
+                dialog.close();
+                renderQuestion();
+                checkpointQuizRecovery();
+            } catch (problem) {
+                if ((!desktopStudyEditContext || !desktopStudyEditSubmitted)
+                        && [400, 409, 413].includes(problem.status)) {
+                    payload = null;
+                    fields.forEach(field => field.disabled = false);
+                    cancel.disabled = false;
+                    error.textContent = problem.message;
+                } else {
+                    // An uncertain acknowledgement keeps one immutable request
+                    // available for retry. It must not mint another correction.
+                    error.textContent = "Save not confirmed. Select Retry to check this same correction.";
+                    save.textContent = "Retry save";
+                    discard.hidden = !desktopStudyEditContext || !desktopStudyEditSubmitted;
+                }
+            } finally {
+                desktopStudyEditInFlight = null;
+                saving = false;
+                save.disabled = discard.disabled = false;
+            }
+        });
+        dialog.showModal();
+        prompt.focus();
+        return;
+    } catch (error) {
+        showQuizRecoveryNotice(error.message);
+    } finally {
+        if (!document.getElementById("studyQuestionEditDialog")) {
+            studyQuestionEditorOpening = false;
+            updateStudyQuestionEditControl();
+        }
+    }
+}
+
 function renderQuestion() {
     if (!quiz.length) return;
 
     const q = quiz[index];
     const key = `q${index}`;
     const selected = userAnswers[key] || [];
+    updateStudyQuestionEditControl();
 
-    const headerEl = document.getElementById("qHeader");
+    const headerEl = document.getElementById("qHeaderText") || document.getElementById("qHeader");
     const textEl = document.getElementById("qText");
     const choicesEl = document.getElementById("choices");
 
@@ -754,14 +1371,16 @@ function renderQuestion() {
     }
 
     if (!choicesEl) return;
+    const previous = choicesEl.dataset.questionKey === key ? captureAnswerFocus(choicesEl) : null;
+    choicesEl.dataset.questionKey = key;
 
     // Matching v1 is intentionally kept out of AI/Anki single-choice helpers.
     // Those workflows assume A-Z choices and can be extended separately later.
     const studyAiBtn = document.getElementById("studyAiBtn");
     const studyCopyBtn = document.getElementById("studyCopyBtn");
     const studyAnkiBtn = document.getElementById("studyAnkiBtn");
-    if (studyAiBtn) studyAiBtn.style.display = (!examMode && q.type === "choice") ? "inline-block" : "none";
-    if (studyCopyBtn) studyCopyBtn.style.display = (!examMode && q.type === "choice") ? "inline-block" : "none";
+    if (studyAiBtn) studyAiBtn.style.display = (!examMode && q.type === "choice" && !frozenStudyQuestion()) ? "inline-block" : "none";
+    if (studyCopyBtn) studyCopyBtn.style.display = (!examMode && q.type === "choice" && !frozenStudyQuestion()) ? "inline-block" : "none";
     if (studyAnkiBtn) studyAnkiBtn.style.display = (!examMode && q.type === "choice") ? "inline-block" : "none";
     const copyStatus = document.getElementById("questionCopyStatus");
     if (copyStatus) copyStatus.textContent = "";
@@ -775,6 +1394,7 @@ function renderQuestion() {
         updateStudyModeBadge();
         updateStudyAnkiButton();
         updateStudyAnkiExportButton();
+        restoreAnswerFocus(choicesEl, previous);
         return;
     }
 
@@ -787,6 +1407,7 @@ function renderQuestion() {
         updateStudyModeBadge();
         updateStudyAnkiButton();
         updateStudyAnkiExportButton();
+        restoreAnswerFocus(choicesEl, previous);
         return;
     }
 
@@ -814,6 +1435,7 @@ if (examMode && selected.includes(i)) {
         choiceElement.setAttribute(
             "aria-label", `${String(choice.label ?? "")}. ${String(choice.text ?? "")}`
         );
+        if (frozenStudyQuestion()) choiceElement.disabled = true;
         choiceElement.addEventListener("click", () => selectChoice(i));
 
         const labelElement = document.createElement("b");
@@ -836,6 +1458,7 @@ if (examMode && selected.includes(i)) {
     updateStudyModeBadge();
     updateStudyAnkiButton();
     updateStudyAnkiExportButton();
+    restoreAnswerFocus(choicesEl, previous);
 }
 
 
@@ -867,6 +1490,7 @@ function pointInHotspot(x, y, shape) {
 
 const hotspotCursors = {};
 function moveHotspotCursor(event) {
+    if (paused) return;
     const movement = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
     if (!movement[event.key]) return;
     event.preventDefault();
@@ -951,8 +1575,9 @@ function renderHotspotQuestion(q, key, selected, choicesEl) {
         </div>`;
 }
 
-function studyAnswerChangesBlocked() {
-    if (examMode) return false;
+function answerChangesBlocked() {
+    if (studyQuestionEditorOpening) return true;
+    if (examMode) return paused;
     if (studyCompletionInProgress) {
         showQuizRecoveryNotice("Review is finishing. Wait for confirmation before changing answers.");
         return true;
@@ -965,7 +1590,7 @@ function studyAnswerChangesBlocked() {
 }
 
 function selectHotspot(event) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked()) return;
     if (!quiz.length) return;
     const q = quiz[index];
     if (!q || q.type !== "hotspot") return;
@@ -993,7 +1618,6 @@ function selectHotspot(event) {
         void recordStudyLearningEvent(q, pointInHotspot(x, y, q.target), {x, y});
     }
     renderQuestion();
-    if (event.detail === 0) document.querySelector(".hotspot-image-wrap")?.focus();
 }
 
 function shuffledIndexes(length) {
@@ -1089,6 +1713,7 @@ function renderMatchingQuestion(q, key, selected, choicesEl) {
 }
 
 function setMatchingInteractionMode(mode) {
+    if (paused) return;
     matchingInteractionMode = mode === "select" ? "select" : "drag";
     matchingPendingRightIndex = null;
     checkpointQuizRecovery();
@@ -1096,7 +1721,7 @@ function setMatchingInteractionMode(mode) {
 }
 
 function commitMatchingAnswer(leftIndex, rightIndex) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked()) return;
     if (!quiz.length) return;
     const q = quiz[index];
     const key = `q${index}`;
@@ -1119,7 +1744,7 @@ function commitMatchingAnswer(leftIndex, rightIndex) {
 }
 
 function clearMatch(leftIndex) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked()) return;
     const key = `q${index}`;
     const answers = {...getMatchingAnswers(key)};
     delete answers[leftIndex];
@@ -1140,6 +1765,7 @@ function bindMatchingDragInteractions() {
         });
         chip.addEventListener("dragend", () => chip.classList.remove("dragging"));
         chip.addEventListener("click", () => {
+            if (paused) return;
             matchingPendingRightIndex = matchingPendingRightIndex === rightIndex ? null : rightIndex;
             renderQuestion();
         });
@@ -1227,7 +1853,7 @@ function choiceStudyState(q, selected) {
    SELECT CHOICE
 ===================================================== */
 function selectChoice(i) {
-    if (studyAnswerChangesBlocked()) return;
+    if (answerChangesBlocked() || frozenStudyQuestion()) return;
     if (!quiz.length) return;
 
     const q = quiz[index];
@@ -1286,23 +1912,39 @@ function selectChoice(i) {
 /* =====================================================
    NAVIGATION
 ===================================================== */
-function next() {
-    if (!quiz.length) return;
+function focusQuestionAfterKeyboardNavigation(event) {
+    // Native keyboard and assistive activation clicks have no pointer count.
+    // Focus the new prompt (not an answer) so the next Tab enters the answers.
+    // Mouse, touch and scripted navigation retain their previous behavior.
+    if (!event?.isTrusted || event.detail !== 0) return;
+    const prompt = document.getElementById("qText");
+    if (!prompt) return;
+    prompt.tabIndex = -1;
+    prompt.focus({ preventScroll: true });
+    prompt.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
+}
+
+function next(event) {
+    if (studyQuestionEditorOpening) return;
+    if (paused || !quiz.length) return;
     if (index < quiz.length - 1) {
         index++;
         saveDurableStudyPosition();
         renderQuestion();
         checkpointQuizRecovery();
+        focusQuestionAfterKeyboardNavigation(event);
     }
 }
 
-function prev() {
-    if (!quiz.length) return;
+function prev(event) {
+    if (studyQuestionEditorOpening) return;
+    if (paused || !quiz.length) return;
     if (index > 0) {
         index--;
         saveDurableStudyPosition();
         renderQuestion();
         checkpointQuizRecovery();
+        focusQuestionAfterKeyboardNavigation(event);
     }
 }
 
@@ -1514,8 +2156,16 @@ function applyStudyFeedback() {
 
 
 
+const reviewMarkMissingSource = 'This quiz page cannot verify its source. Open a registered current quiz, or regenerate an older saved quiz, before saving marks. Existing browser marks are retained.';
 let reviewMarkContext = null;
 let reviewMarkLoad = null;
+let reviewMarkContextVersion = 0;
+let reviewMarkSaving = false;
+function invalidateReviewMarkContext() {
+    reviewMarkContextVersion++;
+    reviewMarkContext = null;
+    reviewMarkLoad = null;
+}
 let reviewMarkPending = null;
 let legacyReviewMarksAdopted = false;
 let desktopReviewIdentity = null;
@@ -1540,6 +2190,7 @@ function reviewMarkStatus(message) {
 }
 async function loadReviewMarks() {
     if (!quizContentFingerprint || !durableStudySupported) return null;
+    const contextVersion = reviewMarkContextVersion;
     if (!desktopReviewChecked) {
         const identity=await fetch('/_desktop/request/context',{headers:{'X-DLMS-Recovery-Client':'1'},cache:'no-store'});
         if (identity.status !== 404) {
@@ -1560,45 +2211,111 @@ async function loadReviewMarks() {
         }
         desktopReviewChecked=true;
     }
-    const data=await studyRequest('/api/review-marks/context',{quiz_id:Number(window.QUIZ_ID),fingerprint:quizContentFingerprint});
-    reviewMarkContext=data;
+    // The old page carrier is still required for its Study history. Ask the
+    // server to verify the live source separately for unedited mark positions.
+    const continuation = studyQuestionEditedOnPage
+        ? {...studyCredentials(), carrierFingerprint:quizContentFingerprint} : null;
+    const data=await studyRequest('/api/review-marks/context',{quiz_id:Number(window.QUIZ_ID),fingerprint:quizContentFingerprint,
+        ...(continuation ? {studyContinuation:continuation} : {})});
+    if (contextVersion !== reviewMarkContextVersion) return null;
+    reviewMarkContext={...data, ...(continuation ? {studyContinuation:continuation} : {})};
     if (reviewMarkPending) reviewMarkStatus('A mark request is awaiting confirmation. Select the mark button to retry it; your previous browser marks are retained.');
-    return data;
+    return reviewMarkContext;
+}
+function editableLegacyReviewIndexes() {
+    // Keep local selections but do not adopt an old frozen card as a mark for
+    // the corrected source. Existing server marks remain revision-bound.
+    return [...studyAnkiSelections].filter(position => !durableStudySession?.edited_question_snapshots?.[String(position)]);
 }
 function offerLegacyReviewMarks() {
-    // Recovery validation already checked the fingerprint before restoring this set.
     // Adoption is explicit and never removes the local recovery record on failure.
-    if (legacyReviewMarksAdopted || !studyAnkiSelections.size || document.getElementById('adoptLegacyMarks')) return;
+    const existing = document.getElementById('adoptLegacyMarks');
+    const available = editableLegacyReviewIndexes();
+    if (!available.length || legacyReviewMarksAdopted) { existing?.remove(); return; }
+    if (existing) return;
     const button=document.createElement('button'); button.id='adoptLegacyMarks'; button.type='button';
     button.textContent='Save previous browser marks to DLMS';
-    button.onclick=()=>saveReviewMarkIndexes([...studyAnkiSelections],true,button);
+    button.onclick=()=>saveReviewMarkIndexes(editableLegacyReviewIndexes(),true,button);
     document.getElementById('questionTools')?.append(button);
 }
+async function desktopReviewCall(path, envelope) {
+    const response=await studyFetch('/_desktop/request/'+path,{method:'POST',headers:{'Content-Type':'application/json',
+        'X-DLMS-Recovery-Client':'1'},body:JSON.stringify(envelope),cache:'no-store'});
+    const value=await response.json().catch(()=>({}));
+    if(!response.ok) throw new Error(value.error||'Review outcome is uncertain; original evidence was retained.');
+    return value;
+}
+
+function offerObsoleteReviewResolution(envelope) {
+    if (document.getElementById('resolveObsoleteReviewMark')) return;
+    const button=document.createElement('button'); button.type='button'; button.id='resolveObsoleteReviewMark';
+    button.textContent='Archive the unsaved obsolete mark';
+    button.onclick=async()=>{
+        button.disabled=true;
+        try {
+            await desktopReviewCall('resolve-stale-review-mark',envelope);
+            localStorage.removeItem(reviewMarkPendingKey);
+            reviewMarkPending=null;
+            button.remove();
+            invalidateReviewMarkContext();
+            reviewMarkStatus('The obsolete mark was not saved; its recovery evidence was kept. Select the current question to mark it.');
+            await loadReviewMarks();
+            updateStudyAnkiButton();
+        } catch(problem) {
+            reviewMarkStatus(problem.message+' The original evidence was retained.');
+            button.disabled=false;
+        }
+    };
+    document.getElementById('questionTools')?.append(button);
+}
+
 async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
+    if (!indexes.length || reviewMarkSaving) return;
+    reviewMarkSaving=true;
     const button=document.getElementById('studyAnkiBtn'); if (button) button.disabled=true;
     let reviewCommitted=false;
     try {
         if (!reviewMarkContext) await loadReviewMarks();
-        if (!reviewMarkContext) throw new Error('This quiz page cannot verify its source. Open a registered current quiz, or regenerate an older saved quiz, before saving marks. Existing browser marks are retained.');
-        if (!reviewMarkPending) reviewMarkPending={action:'mark',request_id:createLearningSessionId(),quiz_id:Number(window.QUIZ_ID),fingerprint:quizContentFingerprint,
-            generation:reviewMarkContext.generation,revision:reviewMarkContext.revision,assessment_revision:reviewMarkContext.assessment_revision,indexes,marked,legacy:Boolean(adoptedButton)};
+        if (!reviewMarkContext) throw new Error(reviewMarkMissingSource);
+        if (!reviewMarkPending) reviewMarkPending={action:'mark',request_id:createLearningSessionId(),quiz_id:Number(window.QUIZ_ID),fingerprint:reviewMarkContext.fingerprint || quizContentFingerprint,
+            generation:reviewMarkContext.generation,revision:reviewMarkContext.revision,assessment_revision:reviewMarkContext.assessment_revision,indexes,marked,legacy:Boolean(adoptedButton),
+            ...(reviewMarkContext.studyContinuation ? {studyContinuation:reviewMarkContext.studyContinuation} : {})};
         localStorage.setItem(reviewMarkPendingKey,JSON.stringify(desktopReviewIdentity ?
             {context:desktopReviewIdentity,payload:reviewMarkPending} : reviewMarkPending));
         if (desktopReviewIdentity) {
             const envelope={kind:'review_save',payload:reviewMarkPending,context:desktopReviewIdentity};
-            async function call(path) {
-                const response=await fetch('/_desktop/request/'+path,{method:'POST',headers:{'Content-Type':'application/json',
-                    'X-DLMS-Recovery-Client':'1','X-CSRFToken':window.dlmsCsrfToken || document.querySelector('[name=csrf-token]')?.content || ''},
-                    body:JSON.stringify(envelope),cache:'no-store'});
-                const value=await response.json();
-                if(!response.ok) throw new Error(value.error||'Review outcome is uncertain; original evidence was retained.');
-                return value;
+            const current=await desktopReviewCall('status',envelope);
+            if(current.state==='rejected') {
+                // The native archive may have completed before its reply was
+                // lost. Verify the exact already-cleared receipt; never treat
+                // an unrelated rejected state as a successful mark.
+                const resolution=await desktopReviewCall('resolve-stale-review-mark',envelope);
+                if(resolution.ok!==true || resolution.already_cleared!==true)
+                    throw new Error('The earlier mark archive was not confirmed.');
+                localStorage.removeItem(reviewMarkPendingKey);
+                reviewMarkPending=null;
+                document.getElementById('resolveObsoleteReviewMark')?.remove();
+                invalidateReviewMarkContext();
+                reviewMarkStatus('The obsolete mark was not saved. Its earlier recovery archive was verified. Select the current question to mark it.');
+                await loadReviewMarks();
+                return;
             }
-            const current=await call('status');
-            if(current.state==='absent'||current.state==='retryable') await call('action');
+            if(current.state==='stale' && current.no_write===true) {
+                if(current.retained===true) {
+                    offerObsoleteReviewResolution(envelope);
+                    reviewMarkStatus('The obsolete mark was not saved. Archive its retained recovery evidence before marking again.');
+                } else {
+                    localStorage.removeItem(reviewMarkPendingKey);
+                    reviewMarkPending=null;
+                    invalidateReviewMarkContext();
+                    reviewMarkStatus('The quiz or marks changed; no mark was saved. Reload or resume and mark the current question.');
+                }
+                return;
+            }
+            if(current.state==='absent'||current.state==='retryable') await desktopReviewCall('action',envelope);
             else if(current.state!=='committed') throw new Error(`Original mark request is ${current.state}. Check saved marks before retrying.`);
             reviewCommitted=true;
-            await call('ack');
+            await desktopReviewCall('ack',envelope);
         } else await studyRequest('/api/review-marks/save',reviewMarkPending);
         localStorage.removeItem(reviewMarkPendingKey);
         reviewMarkPending=null;
@@ -1623,15 +2340,27 @@ async function saveReviewMarkIndexes(indexes, marked, adoptedButton=null) {
             document.getElementById('questionTools')?.append(reset);
         }
     }
-    finally { if (button) button.disabled=false; updateStudyAnkiButton(); }
+    finally { reviewMarkSaving=false; if (button) button.disabled=false; updateStudyAnkiButton(); updateStudyQuestionEditControl(); }
 }
-function toggleCurrentQuestionForAnki() {
-    if (examMode) return;
-    saveReviewMarkIndexes([index],!reviewMarkContext?.indexes.includes(index));
+async function toggleCurrentQuestionForAnki() {
+    if (examMode || frozenStudyQuestion() || reviewMarkSaving) return;
+    const position=index, session=learningSessionId, contextVersion=reviewMarkContextVersion;
+    try {
+        if (!reviewMarkContext) await loadReviewMarks();
+        // Do not report or save an old selection after the learner moved
+        // or the current Study/source context was replaced during verification.
+        if (position!==index || session!==learningSessionId || contextVersion!==reviewMarkContextVersion
+            || examMode || frozenStudyQuestion() || reviewMarkSaving) return;
+        if (!reviewMarkContext) {
+            reviewMarkStatus(reviewMarkMissingSource);
+            return;
+        }
+        await saveReviewMarkIndexes([position],!reviewMarkContext.indexes.includes(position));
+    } catch(error) { reviewMarkStatus(error.message); }
 }
 function updateStudyAnkiButton() {
     const btn=document.getElementById('studyAnkiBtn'); if (!btn) return;
-    btn.style.display=examMode?'none':'inline-block';
+    btn.style.display=(examMode || frozenStudyQuestion())?'none':'inline-block';
     const marked=reviewMarkContext?.indexes.includes(index) || false;
     btn.textContent=reviewMarkPending ? (reviewMarkPending.indexes.length===1 ? `Retry mark for question ${reviewMarkPending.indexes[0]+1}` : `Retry saving ${reviewMarkPending.indexes.length} marks`) : marked?'✓ Marked for review':'☆ Mark for review';
     if (reviewMarkPending) btn.removeAttribute('aria-pressed'); else btn.setAttribute('aria-pressed',String(marked));
@@ -1742,7 +2471,9 @@ function generatedPracticeStudyAnswers() {
 }
 
 async function requestGeneratedPracticeCompletion(mode, reference) {
-    const response = await fetch("/api/generated-practice/complete", {
+    // This follow-up is an ordinary Flask write even for a protected Local
+    // save. Only an explicit pre-handler CSRF rejection permits one exact retry.
+    const response = await studyFetch("/api/generated-practice/complete", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
@@ -1771,6 +2502,7 @@ function completeStudyRecoveryIfReady() {
 async function finishGeneratedPracticeReview() {
     if (
         examMode
+        || studyQuestionEditorOpening
         || !quiz.length
         || index !== quiz.length - 1
         || studyCompletionInProgress
@@ -1807,7 +2539,8 @@ async function finishGeneratedPracticeReview() {
         await durableStudyReady;
         const completion = await studyRequest("/api/study/finish", {...studyCredentials(), sequence: studyLearningEventSequence});
         durableStudySession = completion.session;
-        if (generatedPracticeStatus?.is_transient === true) await requestGeneratedPracticeCompletion("Study", sessionId);
+        // If the status read failed, let the server verify whether this is generated practice.
+        if (generatedPracticeStatus?.is_transient !== false) await requestGeneratedPracticeCompletion("Study", sessionId);
         if (
             revision !== studyCompletionRevision
             || studyLearningEventSaves.size !== 0
@@ -1822,7 +2555,27 @@ async function finishGeneratedPracticeReview() {
             studyCompletionMessage = "Review saved, but this browser could not clear its resume point. Select Finish Review to retry.";
             return false;
         }
-        studyCompletionMessage = "Review completed. You can return to Dashboard or Quiz Library.";
+        missedPracticeCredentials = null;
+        const navigationMessage = "You can return to Dashboard or Quiz Library.";
+        studyCompletionMessage = "Review completed. " + navigationMessage;
+        if (completion.missed_practice_available === true) {
+            // Capability is not a miss count. Only the saved Finish response
+            // can prove zero; client answers may conceal earlier incorrect tries.
+            const recorded = completion.recorded_incorrect_responses;
+            const confirmed = completion.session?.id === sessionId
+                && typeof completion.session.completed_at === "string"
+                && completion.session.completed_at.length > 0
+                && Number.isSafeInteger(recorded) && recorded >= 0;
+            if (confirmed && recorded === 0) {
+                studyCompletionMessage = "Review completed. No missed questions to practice. " + navigationMessage;
+            } else {
+                const {answerEncoding, ...credentials} = studyCredentials();
+                missedPracticeCredentials = credentials;
+                // Older servers can still verify misses when the learner asks.
+                if (!confirmed) studyCompletionMessage = "Review completed. Missed-question count could not be confirmed. "
+                    + "You can check for practice below or return to Dashboard or Quiz Library.";
+            }
+        }
         return true;
     } catch (error) {
         studyCompletionFailed = true;
@@ -1873,6 +2626,7 @@ function captureQuizRecoveryState() {
             remainingSeconds: Math.max(0, Math.floor(timeRemaining)),
             paused,
             startedAt: examStartTime,
+            ...(activeExamWorkspaceGeneration ? {workspaceGeneration: activeExamWorkspaceGeneration} : {}),
         } : null,
         learningSessionId,
         unacknowledgedStudyEvents: Array.from(studyLearningEventSaves.values()).map(record => ({
@@ -1960,8 +2714,10 @@ async function restoreQuizRecoveryState(record) {
     pendingExamAttempt = null;
     if (examMode) {
         timeRemaining = record.timer.remainingSeconds;
-        paused = record.timer.paused;
+        // A legacy pending submission can still carry a stale pause flag.
+        paused = record.session.phase === "active" && record.timer.paused;
         examStartTime = record.timer.startedAt;
+        activeExamWorkspaceGeneration = record.timer.workspaceGeneration || null;
     } else {
         paused = false;
         examStartTime = null;
@@ -1976,6 +2732,7 @@ async function restoreQuizRecoveryState(record) {
             if (studyLearningEventSaves.size) throw new Error(studyCompletionMessage || "Some Study saves still need retrying. Resume again to retry, or use Start Over to discard this browser queue; saved history is retained.");
             durableStudyReady = claimDurableStudy(false);
             const current = await durableStudyReady;
+            applyStudyEditSnapshots(current);
             userAnswers = {};
             Object.entries(current.answers).forEach(([i, answer]) => {
                 userAnswers[`q${i}`] = answer.type === "choice" ? choiceIndexesForLabels(quiz[Number(i)], answer.selected) : answer.selected;
@@ -1996,10 +2753,8 @@ async function restoreQuizRecoveryState(record) {
         }
     }
     showActiveQuizUI();
-    const overlay = document.getElementById("pauseOverlay");
-    if (overlay) overlay.classList.toggle("show", paused);
-    document.body.classList.toggle("blurred", paused);
     renderQuestion();
+    updateExamPauseUI();
     if (!examMode) queueMicrotask(() => completeStudyRecoveryIfReady());
     if (record.session.phase === "submitting") {
         stopExamTimer();
@@ -2012,11 +2767,27 @@ async function restoreQuizRecoveryState(record) {
    START QUIZ (Study or Exam)
 ===================================================== */
 async function startQuiz(isExam) {
-    if (!quiz.length) return;
+    if (desktopStudyEditBlocked || desktopStudyEditSubmitted) return;
+    missedPracticeCredentials = null;
+    if (studyQuestionEditedOnPage) {
+        showQuizRecoveryNotice("Reload the quiz to start another Study or Exam with the corrected questions.");
+        return;
+    }
+    if (paused || !quiz.length) return;
+    if (isExam && !quizContentFingerprint) {
+        showQuizRecoveryNotice("DLMS could not verify this quiz. Reload the page before starting an Exam.");
+        return;
+    }
+    if (isExam && durableStudySupported && !pageExamWorkspaceGeneration) {
+        showQuizRecoveryNotice("The Exam workspace could not be verified. Reload before starting an Exam.");
+        return;
+    }
+    if (quizRecoveryReady && quizRecoveryController.showModeStartConflict()) return;
     // Loading verifies readiness before enabling mode controls. Durable claims
     // and every save independently recheck the current server assessment.
     setQuizModeButtonsEnabled(false);
     examMode = isExam;
+    activeExamWorkspaceGeneration = isExam ? pageExamWorkspaceGeneration : null;
     quiz = prepareQuizForAttempt();
     index = 0;
     userAnswers = {};
@@ -2038,20 +2809,31 @@ async function startQuiz(isExam) {
     if (!examMode && durableStudySupported) {
         try {
             if (!durableStudyGeneration) throw new Error("Saved Study service is unavailable. Reload before starting Study.");
+            // If another tab's checkpoint appears while awaiting this claim,
+            // do not let this tab's new Study claim race a Resume in this tab.
+            studyModeStartPending = true;
             durableStudyReady = claimDurableStudy();
             await durableStudyReady;
         } catch (error) { showQuizRecoveryNotice(error.message); setQuizModeButtonsEnabled(true); return; }
+        finally { studyModeStartPending = false; }
+    }
+    paused = false;
+    if (examMode) timeRemaining = examDurationMinutes * 60;
+    examStartTime = new Date().toISOString();
+    // Study's server claim can await. Reread before taking the only browser slot
+    // so a newer checkpoint wins; a quota failure still permits warned practice.
+    const recoveryClaimed = !quizRecoveryReady || quizRecoveryController.claimNew({preserveExisting: true});
+    if (!recoveryClaimed && quizRecoveryController.showModeStartConflict()) {
+        setQuizModeButtonsEnabled(true);
+        return;
     }
     console.log("START QUIZ. examMode =", examMode);
     const timerDiv = document.getElementById("timer");
     showActiveQuizUI();
+    if (!recoveryClaimed) showQuizRecoveryNotice("Quiz recovery is unavailable in this browser. The quiz will continue normally.");
     if (!examMode && !durableStudySupported) showQuizRecoveryNotice("Untracked practice: this older preview has no registered quiz identity. Study evidence and verified completion cannot be saved. Open a registered quiz from Quiz Library to save a review.");
 
-    // Reset pause overlay / blur
-    const overlay = document.getElementById("pauseOverlay");
-    if (overlay) overlay.classList.remove("show");
-    document.body.classList.remove("blurred");
-    paused = false;
+    updateExamPauseUI();
 
     // In Study mode: no timer
     if (!examMode) {
@@ -2061,12 +2843,11 @@ async function startQuiz(isExam) {
         // Exam mode: show timer + start the quiz-specific countdown.
         // Older quizzes without a configured duration safely default to 90 minutes.
         if (timerDiv) timerDiv.classList.remove("hidden");
-        timeRemaining = examDurationMinutes * 60;
         startExamTimer();
     }
-    examStartTime = new Date().toISOString();
     renderQuestion();
-    if (quizRecoveryReady) quizRecoveryController.claimNew();
+    // Matching generates the order when first rendered; preserve it as before.
+    if (quiz[0]?.type === "matching") checkpointQuizRecovery();
 }
 
 
@@ -2110,35 +2891,60 @@ function startExamTimer() {
     }, 1000);
 }
 
-function pauseExam() {
-    if (!examMode) return;
-    console.log("PAUSE CLICKED");
-
-    paused = true;
-    checkpointQuizRecovery();
-
+function updateExamPauseUI() {
     const overlay = document.getElementById("pauseOverlay");
+    const wrapper = document.getElementById("quizWrapper");
+    // Old saved quiz pages have the same pause overlay but no dialog
+    // semantics. Add its name/description in place, without changing the file.
     if (overlay) {
-        overlay.classList.add("show");
-        console.log("Overlay class after pause:", overlay.className);
+        const title = overlay.querySelector(".pause-overlay-content h2");
+        const description = overlay.querySelector(".pause-overlay-content p");
+        overlay.setAttribute("role", "dialog");
+        if (paused) overlay.setAttribute("aria-modal", "true");
+        else overlay.removeAttribute("aria-modal");
+        if (title) {
+            title.id ||= "pauseOverlayTitle";
+            overlay.setAttribute("aria-labelledby", title.id);
+        }
+        if (description) {
+            description.id ||= "pauseOverlayDescription";
+            overlay.setAttribute("aria-describedby", description.id);
+        }
+        overlay.inert = !paused;
+        overlay.setAttribute("aria-hidden", String(!paused));
     }
+    if (wrapper) wrapper.inert = paused;
+    // The existing skip link sits outside the blurred wrapper.
+    const skip = document.querySelector('.dlms-skip-link');
+    if (skip) skip.inert = paused;
+    document.body.classList.toggle("blurred", paused);
+    overlay?.classList.toggle("show", paused);
+    if (paused) overlay?.querySelector("button")?.focus();
+}
 
-    document.body.classList.add("blurred");
+// Resume is deliberately explicit: Escape must not silently restart a timed
+// Exam. This single-button modal also keeps Tab and Shift+Tab on Resume.
+document.addEventListener("keydown", event => {
+    if (!examMode || !paused || event.altKey || event.ctrlKey || event.metaKey || !["Tab", "Escape"].includes(event.key)) return;
+    const resume = document.querySelector("#pauseOverlay.show button");
+    if (!resume) return;
+    event.preventDefault();
+    resume.focus();
+});
+
+function pauseExam() {
+    if (!examMode || paused) return;
+    paused = true;
+    updateExamPauseUI();
+    checkpointQuizRecovery();
 }
 
 function resumeExam() {
-    if (!examMode) return;
-    console.log("RESUME CLICKED");
-
+    if (!examMode || !paused) return;
     paused = false;
+    updateExamPauseUI();
+    document.getElementById("pauseBtn")?.focus();
     checkpointQuizRecovery();
-
-    const overlay = document.getElementById("pauseOverlay");
-    if (overlay) {
-        overlay.classList.remove("show");
-    }
-
-    document.body.classList.remove("blurred");
 }
 
 function stopExamTimer() {
@@ -2158,12 +2964,16 @@ function renderExamResult(pending, state) {
     const saving = state === "saving";
     const uncertainExisting = state === "uncertain-existing";
     const uncertainValidation = state === "uncertain-validation";
-    const needsHistoryCheck = uncertainExisting || uncertainValidation;
+    const needsHistoryCheck = uncertainExisting || uncertainValidation || pending.workspaceChanged;
     const reviewAttempt = encodeURIComponent(String(pending.attemptId));
     const persistenceStatus = saved
         ? `<p role="status">Your attempt was saved successfully.</p>${pending.cleanupPending ? '<p role="alert">Desktop recovery-record cleanup is pending and will retry on restart.</p>' : ''}`
         : saving
             ? `<p role="status">Saving your attempt…</p>`
+            : pending.workspaceChanged
+                ? `<p role="alert">This workspace was restored or cleared. This pending Exam was not saved, and retrying cannot add it. Check History for saved results, then reopen the quiz. If the page offers the earlier pending work, select Start Over and confirm before starting a new Exam.</p>`
+            : pending.sourceChanged
+                ? `<p role="alert">The quiz changed or could not be verified. This attempt was not saved. Keep this tab open and retry after restoring the original quiz. Your answers are still pending here.</p>`
             : uncertainExisting
                 ? `<p role="alert">This Exam attempt may already have been saved. Check History for this attempt before taking another action. Keep the pending recovery record until you confirm the result.</p>`
             : uncertainValidation
@@ -2219,9 +3029,11 @@ async function savePendingExamAttempt() {
     renderExamResult(pending, "saving");
     try {
         const response = await persistDesktopOrWebAction("exam", pending.payload,
-            "/record_attempt", fetch);
+            "/record_attempt", studyFetch); // Native Local still uses its own managed action journal.
         const data = await response.json().catch(() => ({}));
         pending.retained = data.retained === true;
+        pending.sourceChanged = data.code === "exam_source_changed";
+        pending.workspaceChanged = data.code === "exam_workspace_changed";
         pending.uncertainExisting = data.code === "exam_existing_unverifiable";
         pending.uncertainValidation = data.code === "exam_validation_unconfirmed";
         if (
@@ -2275,6 +3087,7 @@ async function dlmsDesktopBeforeClose() {
     stopExamTimer();
     const inFlight = [...studyLearningEventSaves.values()].map(record => record.savePromise).filter(Boolean);
     if (examAttemptSettlePromise) inFlight.push(examAttemptSettlePromise);
+    if (desktopStudyEditInFlight) inFlight.push(desktopStudyEditInFlight);
     await Promise.allSettled(inFlight);
     checkpointQuizRecovery();
     return {settled: true, pendingStudy: studyLearningEventSaves.size, pendingExam: !!pendingExamAttempt};
@@ -2310,7 +3123,7 @@ async function submitQuiz(force = false, recoveredAttempt = null) {
         return;
     }
 
-    if (pendingExamAttempt || examAttemptSaveInProgress) {
+    if (paused || pendingExamAttempt || examAttemptSaveInProgress) {
         return;
     }
 
@@ -2518,6 +3331,8 @@ async function submitQuiz(force = false, recoveredAttempt = null) {
     const submittedTimeRemaining = recoveredAttempt?.timeRemaining ?? timeRemaining;
 
     const attemptPayload = {
+            fingerprint: quizContentFingerprint,
+            ...(activeExamWorkspaceGeneration ? {workspaceGeneration: activeExamWorkspaceGeneration} : {}),
             quizTitle: window.quiz_title || QUIZ_FILE || "Unknown Quiz",
             quizId: window.QUIZ_ID,
             answerEncoding: CHOICE_ANSWER_ENCODING,
@@ -2708,69 +3523,45 @@ function buildCurrentQuestionAIPrompt() {
         throw new Error("AI review is available only for Study Mode choice questions.");
     }
 
-    // Read the same rendered question context used by the existing AI review action.
-    const questionEl = document.getElementById("qText");
-    if (!questionEl) {
-        throw new Error("Could not find question text on page");
-    }
+    const q = quiz[index];
+    const selected = userAnswers[`q${index}`] || [];
+    const choicesText = q.choices.map(choice => `${choice.label}. ${choice.text}`).join("\n");
+    const userAnswer = selected.length
+        ? choiceLabelsForIndexes(q, selected).join(", ")
+        : "Not answered yet.";
 
-    const questionText = questionEl.innerText.trim();
-
-    // Get all answer choices
-    const choiceEls = document.querySelectorAll("#choices label, #choices div, #choices button");
-    let choicesText = "";
-
-    choiceEls.forEach(el => {
-        const txt = el.innerText.trim();
-        if (txt) {
-            choicesText += txt + "\n";
-        }
-    });
-
-    // Try to find correct answer (Study Mode usually shows it)
+    // Match Study's reveal policy. A partial selection never reveals the rest of the key.
     let correctText = "(Correct answer not visible)";
-    const correctEl = document.querySelector(".correct, .correct-answer");
-    if (correctEl) {
-        correctText = correctEl.innerText.trim();
-    }
-
-    let userAnswer = "Not answered yet — I am studying this question and want help understanding it.";
-
-    // Study Mode marks the chosen answer visually.
-    // Look for the selected/highlighted answer inside #choices.
-    const selectedChoice = Array.from(document.querySelectorAll("#choices button, #choices div, #choices label"))
-        .find(el => {
-            const cls = (el.className || "").toString().toLowerCase();
-            const style = (el.getAttribute("style") || "").toLowerCase();
-
-            return (
-                cls.includes("selected") ||
-                cls.includes("wrong") ||
-                cls.includes("incorrect") ||
-                cls.includes("correct") ||
-                style.includes("green") ||
-                style.includes("red") ||
-                style.includes("00ff80") ||
-                style.includes("ff4d4d")
-            );
-        });
-
-    if (selectedChoice) {
-        userAnswer = selectedChoice.innerText.trim();
+    const feedback = [];
+    if (selected.length && Array.isArray(q.correct)) {
+        const state = choiceStudyState(q, selected);
+        if (state.isCorrect) {
+            correctText = userAnswer;
+            feedback.push("✓ Correct");
+            if (q.explanation) feedback.push(q.explanation);
+            const sourceUrl = safeExternalUrl(q.source?.url);
+            if (sourceUrl) feedback.push(`Source: ${safeProvenanceLabel(q.source, sourceUrl)}`);
+        } else {
+            feedback.push(state.hasIncorrectSelection
+                ? "✕ Not quite — try another answer."
+                : "Keep going — select all correct answers.");
+        }
     }
 
     const questionBlock = `Question
 ---------------------
-${questionText}
+${q.question}
 
 Answer Choices:
-${choicesText.trim()}
+${choicesText}
 
 Correct Answer:
 ${correctText}
 
 My Answer:
 ${userAnswer}`;
+
+    const feedbackBlock = feedback.length ? `\n\nFeedback:\n${feedback.join("\n")}` : "";
 
 // =========================
 // STUDY MODE AI PROMPT
@@ -2786,7 +3577,7 @@ Please:
 
 ---
 
-${questionBlock.trim()}`;
+${questionBlock}${feedbackBlock}`;
 }
 
 window.reviewCurrentQuestionWithAI = function() {

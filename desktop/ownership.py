@@ -33,6 +33,7 @@ def windows_default_data_root() -> Path | None:
 
 def windows_launch_matches(arguments: list[str], name: str, root: Path, default_root: Path | None) -> bool:
     """Parse only complete normal-package options, rejecting every duplicate form."""
+    # An existing package may accept only the same profile and data-root options as a normal launch.
     options = {}
     index = 1
     while index < len(arguments):
@@ -87,6 +88,7 @@ def verified_instance(path: Path, name: str) -> str | None:
         if (data["name"] != name or not isinstance(pid, int) or pid <= 0
                 or data["start_ticks"] != process_start_ticks(pid)):
             return None
+        # Require the process and its recorded identity to match before using the focus secret.
         if os.name == "nt":
             from .windows_processes import identity, arguments
             found, me = identity(pid), identity(os.getpid())
@@ -108,6 +110,7 @@ def verified_instance(path: Path, name: str) -> str | None:
             owned(path, private=True)
             secret = data["secret"]
             return secret if isinstance(secret, str) and len(secret) == 64 else None
+        # On macOS also check the owner record and verify the process identity again after reading arguments.
         if sys.platform == "darwin":
             from .macos_processes import identity, arguments_environment, launch_matches, _same_birth
             found, me = identity(pid), identity(os.getpid())
@@ -123,6 +126,7 @@ def verified_instance(path: Path, name: str) -> str | None:
                 return None
             secret = data["secret"]
             return secret if isinstance(secret, str) and len(secret) == 64 else None
+        # On Linux, identify the live launcher through procfs rather than trusting the owner file alone.
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
         if FROZEN:
             root_kind = os.environ.get("DLMS_DESKTOP_ROOT_KIND", "disposable")

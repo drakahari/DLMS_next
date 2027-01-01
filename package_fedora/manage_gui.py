@@ -22,7 +22,7 @@ class ManagementWindow(QMainWindow):
         super().__init__();self.home=home;self.job=None;self.plan=None
         self.setWindowTitle('Install / Manage DLMS Desktop')
         body=QWidget(self);layout=QVBoxLayout(body);self.setCentralWidget(body)
-        intro=QLabel('Fedora 44 x86_64 private candidate. Manual actions only. Close DLMS before maintenance. '
+        intro=QLabel('Fedora 44 x86_64 managed installation. Manual actions only. Close DLMS before maintenance. '
             'Persistent data, backups and recovery evidence are kept outside versioned payloads.',body)
         intro.setWordWrap(True);layout.addWidget(intro)
         self.preview=QPlainTextEdit(body);self.preview.setReadOnly(True);self.preview.setAccessibleName('Exact installation locations and operation preview')
@@ -68,7 +68,7 @@ class ManagementWindow(QMainWindow):
             initiating.setFocus()
             if not ok:self.status.setText('Resume cancelled. Installation unchanged.');return
             self._start(lambda:inst.resume_plan(self.home,operation),self.review);return
-        source,_=QFileDialog.getOpenFileName(self,'Choose Fedora candidate archive',str(Path.home()/'Documents'),'Candidate archive (*.tar.zst)')
+        source,_=QFileDialog.getOpenFileName(self,'Choose Fedora package archive',str(Path.home()/'Documents'),'Package archive (*.tar.zst)')
         initiating.setFocus()
         if not source:self.status.setText('Selection cancelled. Installation unchanged.');return
         expected,ok=QInputDialog.getText(self,'Expected artifact checksum','Expected SHA-256 from a trusted source. Checksum agreement does not authenticate the publisher:')

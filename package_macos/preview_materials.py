@@ -62,7 +62,7 @@ def verified_source(root=ROOT, expected_head=None):
     changed=git('diff','--name-only','-z','HEAD','--').decode().split('\0')
     changed=sorted(name for name in changed if name)
     from desktop.build_info import application_version
-    if application_version(root) == '3.3.1':
+    if application_version(root) in ('3.3.1', '3.3.2 RC1', '3.3.2', '3.3.3', '3.3.4', '3.3.5', '3.3.6', '3.3.7', '3.3.8', '3.3.9', '3.3.10', '3.3.11', '3.3.12', '3.3.13', '3.4.0'):
         if changed:
             raise ValueError('Maintenance candidates require clean committed source; no overlay is accepted')
         return {'application_base': head, 'source_state': 'Clean committed maintenance source',
@@ -85,7 +85,30 @@ def verified_source(root=ROOT, expected_head=None):
     return source,patch
 
 
-def prepare(stage, inputs, cache, *, source=None, patch=None):
+def write_handoff(notices, source, candidate):
+    from desktop.build_info import application_version
+    from package_macos.preview_bundle import bundle_versions
+
+    version = application_version(ROOT)
+    short, build = bundle_versions(version, candidate['release'], candidate['bundle_build'])
+    commit = source['application_base']
+    if (candidate['application_version'] != version or candidate['bundle_short_version'] != short
+            or candidate['application_base'] != commit
+            or not re.fullmatch(commit + r'\+snapshot:[0-9a-f]{64}', candidate['source_commit'])):
+        raise ValueError('Mac handoff does not match the candidate source or version')
+    docs = ROOT / 'docs/macos-preview'
+    shutil.copyfile(docs / 'REDISTRIBUTION.md', notices / 'REDISTRIBUTION.md')
+    instructions = (docs / 'BUILD_AND_REPLACEMENT.md').read_text()
+    (notices / 'BUILD_AND_REPLACEMENT.md').write_text(instructions.format(**candidate))
+    (notices / 'RELEASE_PROPOSAL.md').write_text(
+        f"# DLMS Desktop {version} for Apple Silicon\n\n"
+        f"Candidate `{candidate['release']}` uses bundle version `{short}`, build `{build}`.\n\n"
+        f"Source and runtime snapshot `{candidate['source_commit']}`\n\n"
+        f"{candidate['target']}\n\n{candidate['support']}\n\n"
+        "See BUILD_AND_REPLACEMENT.md for the matching build and library replacement steps.\n")
+
+
+def prepare(stage, inputs, cache, *, candidate, source=None, patch=None):
     """Require native-source completion and collect exact notice/source bindings."""
     actual,actual_patch=verified_source()
     if source is None and patch is None:
@@ -165,8 +188,7 @@ def prepare(stage, inputs, cache, *, source=None, patch=None):
         shutil.copyfile(path,target)
     for name in ('LICENSE','desktop_assets/ICON_PROVENANCE.md'):
         shutil.copyfile(ROOT/name,notices/Path(name).name)
-    for name in ('REDISTRIBUTION.md','BUILD_AND_REPLACEMENT.md','RELEASE_PROPOSAL.md'):
-        shutil.copyfile(ROOT/('docs/releases/3.3.1-native-handoffs.md' if name == 'BUILD_AND_REPLACEMENT.md' and identity['clean_unmodified_build'] else 'docs/releases/3.3.1-candidate.md' if name == 'RELEASE_PROPOSAL.md' and identity['clean_unmodified_build'] else 'docs/macos-preview/'+name),notices/name)
+    write_handoff(notices, identity, candidate)
     (notices/'PACKAGING_CHANGES.patch').write_bytes(overlay)
     (notices/'PACKAGING_SOURCE.json').write_text(json.dumps(identity,sort_keys=True,indent=2)+'\n')
     exact={'format':1,'platform':'macos-arm64-preview',**identity,
@@ -227,24 +249,24 @@ def deliver_companions(stage,cache,delivery):
         raise ValueError('Source changed since the qualified build')
     delivery=Path(delivery);delivery.mkdir(mode=0o700,parents=True,exist_ok=False)
     for name in SHARED: shutil.copyfile(cache/'sources/shared'/name,delivery/name)
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-source-native.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-source-native.tar.zst','x:zst') as archive:
         native=cache/'sources/native'
         for path in files(native):
             if path.name.endswith('.part'): raise ValueError('Incomplete native source download')
             archive.add(path,arcname='native-sources/'+path.relative_to(native).as_posix(),recursive=False)
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-source-wheel-native.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-source-wheel-native.tar.zst','x:zst') as archive:
         wheel_native=cache/'sources/wheel-native'
         for path in files(wheel_native):
             if path.name.endswith('.part'): raise ValueError('Incomplete wheel-native source download')
             archive.add(path,arcname='wheel-native-sources/'+path.relative_to(wheel_native).as_posix(),recursive=False)
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-notices.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-notices.tar.zst','x:zst') as archive:
         for path in files(stage/'notices'):
             archive.add(path,arcname='notices/'+path.relative_to(stage/'notices').as_posix(),recursive=False)
     tracked=subprocess.check_output(['git','ls-files','-z'],cwd=ROOT).decode().split('\0')
     untracked=subprocess.check_output(['git','ls-files','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
     selected=sorted(set(p for p in tracked+untracked if p))
     source_manifest={}
-    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-preview1-candidate-source-application.tar.zst','x:zst') as archive:
+    with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-source-application.tar.zst','x:zst') as archive:
         for name in selected:
             relative=_member(name)
             if relative.parts[0] in ('.git','.gate1','.venv','dist','build','profiles','backups'):

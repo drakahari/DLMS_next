@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from dlms.persistence import exam_workspace
 from dlms.persistence.study_schema import invalidate_queues, preserve_legacy
 from dlms.persistence.study_mistake_schema import invalidate as invalidate_mistakes
 from dlms.persistence.exam_plan_schema import invalidate as invalidate_plans
@@ -28,10 +29,11 @@ class DataRootOwnershipError(RuntimeError):
 class RestoreFailure(RuntimeError):
     """Internal diagnostic plus a verified, presentation-safe restore outcome."""
 
-    def __init__(self, diagnostic, outcome, status=500):
+    def __init__(self, diagnostic, outcome, status=500, *, low_space=False):
         super().__init__(diagnostic)
         self.outcome = outcome
         self.status = status
+        self.low_space = low_space
 
 
 def staged_restore_database_path(staged_data_root, *, is_same_path_or_ancestor):
@@ -187,6 +189,7 @@ def prepare_staged_restore_database(
     unsupported_schema_error,
     future_schema_error=RestoreFutureSchemaError,
     future_schema_public_error,
+    replace_exam_workspace=True,
     print_message=print,
 ):
     """Migrate, validate, and prepare staged data before live-data mutation."""
@@ -194,6 +197,8 @@ def prepare_staged_restore_database(
     try:
         bootstrap_result = bootstrap_database(database_path)
         with closing(sqlite3.connect(database_path)) as restored_conn, restored_conn:
+            if replace_exam_workspace:
+                exam_workspace.replace(restored_conn)
             invalidate_queues(restored_conn)
             invalidate_mistakes(restored_conn)
             invalidate_plans(restored_conn)
@@ -621,6 +626,7 @@ def finish_restore_operation_cleanup(
         raise RuntimeError("Restore journal cleanup did not complete")
 
 
+# Journal the rollback phase before using the safety backup so interrupted recovery can be recognized on the next startup.
 def rollback_restore_operation(
     journal_path, journal, paths, *, update_journal, checkpoint,
     remove_directory, validate_backup, extract_backup, validate_semantics,
@@ -672,6 +678,7 @@ def read_restore_operation_journal(path, *, validate_journal):
     return journal, validate_journal(journal, path)
 
 
+# Use the persisted phase to decide whether to abandon untouched staging, preserve a completed restore, or roll back.
 def recover_one_restore_operation(
     journal_path, journal, paths, *, pre_mutation_states, preserve_states,
     finish_cleanup, validate_current_database, db_path, rollback,
@@ -741,25 +748,33 @@ def reconcile_restore_operations(
     return report
 
 
+# Do not apply staged data to the live profile until validation, safety backup, capacity, and journal preparation have succeeded.
 def complete_staged_restore(
     token, *, restore_staging_dir, validate_backup, require_owned_root,
     extract_backup, validate_semantics, prepare_database, create_backup,
     new_operation, update_journal, checkpoint, apply_data,
     validate_current_database, db_path, reconcile_quiz_publications,
     read_journal, recover_one, validate_journal, finish_cleanup,
+    has_pending_operation=lambda: False,
     print_message=print,
 ):
     journal_path = None
     journal = None
     outcome = "not_modified"
+    from dlms.services.storage_health import is_low_space_error, require_capacity
+    low_space = False
+    started_journal = False
     try:
+        if has_pending_operation():
+            raise RestoreFailure("Prior restore operation still present", "operation_pending", 409)
         stage_dir = restore_staging_dir(token)
         upload_path = os.path.join(stage_dir, "restore.zip")
+        if not os.path.lexists(upload_path):
+            raise RestoreFailure("Staged restore upload is unavailable", "stage_unavailable", 410)
         if not os.path.isfile(upload_path):
-            raise FileNotFoundError("Staged restore file was not found or expired")
+            raise RestoreFailure("Expected regular staged restore upload", "stage_unavailable", 410)
         report = validate_backup(upload_path)
         require_owned_root("restore DLMS backup data")
-        from dlms.services.storage_health import require_capacity
         require_capacity(stage_dir, 2 * report["uncompressed_bytes"])
         temp_extract = tempfile.mkdtemp(prefix="apply-", dir=stage_dir)
         try:
@@ -775,6 +790,7 @@ def complete_staged_restore(
             # extraction/copy. Recovery itself must never be blocked by this gate.
             require_capacity(os.path.dirname(db_path),
                              report["uncompressed_bytes"] + 2 * safety_manifest["total_uncompressed_bytes"])
+            started_journal = True
             journal_path, journal = new_operation(
                 token, safety_path, report.get("manifest"),
                 safety_manifest=safety_manifest,
@@ -794,6 +810,7 @@ def complete_staged_restore(
                 update_journal(journal_path, journal, "reconciliation_completed")
                 checkpoint("reconciliation_completed", journal)
             except Exception as restore_exc:
+                low_space = is_low_space_error(restore_exc)
                 print_message("[RESTORE] Apply/finalization failed; attempting automatic rollback:", restore_exc)
                 try:
                     # Recovery can itself modify live data even if the original
@@ -807,6 +824,7 @@ def complete_staged_restore(
                         "preserved": "restored",
                     }.get(recovered, "recovery_required")
                 except Exception as rollback_exc:
+                    low_space = low_space or is_low_space_error(rollback_exc)
                     raise RuntimeError(
                         f"Restore failed ({restore_exc}); automatic rollback also failed ({rollback_exc}). "
                         f"Safety backup remains at {os.path.basename(safety_path)}."
@@ -831,6 +849,14 @@ def complete_staged_restore(
             )
         return {"safety_path": safety_path, "cleanup_pending": cleanup_pending}
     except Exception as exc:
+        if isinstance(exc, RestoreFailure) and exc.outcome in {"stage_unavailable", "operation_pending"}:
+            # An expired/canceled/consumed token is not a new restore. Do not
+            # inspect or clean up another operation's recovery material.
+            raise
+        if started_journal and journal_path is None and has_pending_operation():
+            # Journal creation can fail after persisting a recovery record.
+            # No live apply began, but the retained stage is now its evidence.
+            raise RestoreFailure(str(exc), "operation_pending", 409, low_space=is_low_space_error(exc)) from exc
         if journal_path is None:
             try:
                 cleanup_stage = restore_staging_dir(token)
@@ -843,7 +869,13 @@ def complete_staged_restore(
                 )
         if isinstance(exc, (DataRootOwnershipError, RestoreFutureSchemaError)) and outcome == "not_modified":
             raise
-        raise RestoreFailure(str(exc), outcome, 400 if isinstance(exc, ValueError) else 500) from exc
+        low_space = low_space or is_low_space_error(exc)
+        # A recorded but unconfirmed restore is a recovery conflict. Web
+        # clients can present its actionable 4xx without claiming rollback.
+        status = 409 if outcome == "recovery_required" or low_space else (
+            400 if isinstance(exc, ValueError) else 500
+        )
+        raise RestoreFailure(str(exc), outcome, status, low_space=low_space) from exc
 
 
 def clear_directory_contents(path):
@@ -866,6 +898,7 @@ def reset_quiz_library_core(
         conn.execute("PRAGMA foreign_keys = OFF")
         cur = conn.cursor()
         cur.executescript("""
+            BEGIN IMMEDIATE;
             UPDATE exam_plan_actions SET quiz_id=NULL;
             DELETE FROM study_mistake_members;
             DELETE FROM study_mistake_actions;
@@ -880,10 +913,13 @@ def reset_quiz_library_core(
             DELETE FROM attempt_answers;
             DELETE FROM attempts;
             DELETE FROM choices;
+            -- Cascades are off, so clear matching pairs before question IDs can be reused.
+            DELETE FROM matching_pairs;
             DELETE FROM questions;
             DELETE FROM quizzes;
             DELETE FROM sqlite_sequence;
         """)
+        exam_workspace.replace(conn)
         invalidate_queues(conn)
         invalidate_mistakes(conn)
         invalidate_plans(conn)

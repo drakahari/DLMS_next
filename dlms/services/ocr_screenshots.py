@@ -96,6 +96,7 @@ def _display_name(filename: Any, index: int) -> str:
     return value.strip()[:160] or f"Screenshot {index}"
 
 
+# Keep validation failures attached to their source entries so the review flow can explain why an image was skipped.
 def stage_screenshot_batch(
     staging_root: str | os.PathLike[str],
     task_id: str,
@@ -201,6 +202,7 @@ def _validated_marker(task_path: Path, task_id: str) -> dict[str, Any]:
     return marker
 
 
+# A preview filename must match the stage-generated ID and an allowed image extension.
 def staged_source_path(
     staging_root: str | os.PathLike[str], task_id: str, source: dict[str, Any]
 ) -> Path:

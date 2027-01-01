@@ -1,5 +1,6 @@
 """Disposable data checks for ordered Study facts, completion and reset boundaries."""
 from contextlib import closing
+from tests.history_v13_fixture import replace_empty_exam_history_tables
 import json
 import sqlite3
 import unittest
@@ -91,6 +92,71 @@ class StudySessionTests(unittest.TestCase):
         self.assertEqual(exact["session"], {"id": "session-one", "quiz_id": self.quiz_id, "purpose": "regular", "completed_at": completed})
         self.assertIsNone(self.client.get(f"/api/study/quiz/{self.quiz_id}?sessionId=missing").json["session"])
         self.assertIsNone(self.client.get(f"/api/study/quiz/{self.quiz_id+1}?sessionId=session-one").json["session"])
+
+    def test_durable_recovery_finds_older_unfinished_review_and_honors_exact_history_link(self):
+        self.assertEqual(self.save(self.payload(1, correct=False)).status_code, 200)
+        extra = {"sessionId": "new-finished", "owner": "new-owner"}
+        created = self.client.post("/api/study/session", json={**self.claim_data, **extra}, headers=self.headers)
+        self.assertEqual(created.status_code, 200)
+        event = {**self.payload(1), **extra, "eventId": "event-new-finished"}
+        self.assertEqual(self.save(event).status_code, 200)
+        finished = self.client.post("/api/study/finish", json=event, headers=self.headers)
+        self.assertEqual(finished.status_code, 200, finished.json)
+        self.assertEqual(self.facts()["id"], "new-finished")  # old API still describes latest
+        endpoint = f"/api/study/quiz/{self.quiz_id}?recover=1"
+        default = self.client.get(endpoint).json
+        self.assertEqual(default["session"]["id"], "session-one")
+        self.assertEqual(default["session"]["answers"]["0"]["selected"], ["C"])
+        self.assertEqual(self.client.get(endpoint + "&resumeId=session-one").json["session"]["id"], "session-one")
+        for target, reason in (("new-finished", "completed"), ("missing", "missing")):
+            result = self.client.get(endpoint + "&resumeId=" + target).json
+            self.assertIsNone(result["session"])
+            self.assertEqual(result["recovery_blocked"], reason)
+        other = self.client.get(f"/api/study/quiz/{self.quiz_id+1}?recover=1&resumeId=session-one").json
+        self.assertEqual(other["recovery_blocked"], "missing")
+        link = self.client.get("/study-history/session/session-one?fragment=1").text
+        self.assertIn("?resumeStudy=session-one", link)
+
+        # A server-only takeover must not reopen a review that finished after
+        # the status read. Existing exact completion reconciliation is intact.
+        failed = self.client.post("/api/study/session", json={
+            **self.claim_data, **extra, "owner": "other-owner", "takeover": True, "serverRecovery": True,
+        }, headers=self.headers)
+        self.assertEqual(failed.status_code, 409)
+        takeover = self.client.post("/api/study/session", json={
+            **self.claim_data, "owner": "resume-owner", "takeover": True, "serverRecovery": True,
+        }, headers=self.headers)
+        self.assertEqual(takeover.status_code, 200, takeover.json)
+        self.assertEqual(takeover.json["session"]["id"], "session-one")
+        with closing(dlms.get_db()) as conn, conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM study_responses").fetchone()[0], 2)
+
+    def test_recovery_blocks_changed_revision_and_missing_quiz_without_changing_history(self):
+        self.assertEqual(self.save(self.payload(1)).status_code, 200)
+        url = f"/api/study/quiz/{self.quiz_id}?recover=1&resumeId=session-one"
+        self.assertEqual(self.client.get(url).json["session"]["id"], "session-one")
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("UPDATE questions SET explanation=? WHERE quiz_id=?", ("Synthetic revision", self.quiz_id))
+        history = self.client.get("/study-history/session/session-one?fragment=1").text
+        self.assertIn("older quiz revision", history)
+        self.assertIn("Open the current quiz to start a new review", history)
+        self.assertNotIn("?resumeStudy=", history)
+        result = self.client.get(url).json
+        self.assertEqual(result["recovery_blocked"], "older_revision")
+        self.assertIsNone(result["session"])
+        self.assertEqual(self.client.get(f"/api/study/quiz/{self.quiz_id}?sessionId=session-one").json["session"]["id"], "session-one")
+        entry = next(e for e in dlms.load_registry() if e["id"] == self.quiz_id)
+        html, _filename = dlms._quiz_artifact_names(entry)
+        path = Path(dlms.QUIZ_FOLDER) / html
+        backup = path.with_suffix(".html.test-missing")
+        path.rename(backup)
+        try:
+            self.assertEqual(self.client.get(url).json["recovery_blocked"], "unavailable")
+            self.assertNotIn("?resumeStudy=", self.client.get("/study-history/session/session-one").text)
+        finally:
+            backup.rename(path)
+        with closing(dlms.get_db()) as conn, conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM study_responses").fetchone()[0], 1)
 
     def test_gapped_complete_wrong_answers_cannot_be_repaired_by_finish(self):
         self.save(self.payload(2, correct=False))
@@ -288,6 +354,7 @@ class StudySessionTests(unittest.TestCase):
     def test_schema_three_copy_migrates_without_inventing_sessions(self):
         path = Path(dlms.APP_DATA_DIR) / "old-copy.db"
         conn = dlms.get_db(); copied = sqlite3.connect(path); conn.backup(copied); conn.close()
+        replace_empty_exam_history_tables(copied)
         copied.executescript("DROP TABLE study_responses; DROP TABLE study_sessions; DROP TABLE study_state; DROP TABLE study_legacy_responses; UPDATE schema_meta SET version=3;")
         copied.close()
         result = dlms.bootstrap_database(str(path), require_owned_root=False)
@@ -477,6 +544,7 @@ class StudySessionTests(unittest.TestCase):
         with closing(dlms.get_db()) as conn, conn:
             conn.execute("INSERT INTO attempts(id,quiz_id,score,total,percent,mode) VALUES ('exam',?,1,1,100,'Exam')", (self.quiz_id,))
             original = tuple(conn.execute("SELECT quiz_id,question_id,attempt_id,session_id,mode,was_correct,response_json,occurred_at FROM learning_events WHERE attempt_id='legacy-id'").fetchone())
+            replace_empty_exam_history_tables(conn)
             conn.executescript("DROP TABLE study_responses; DROP TABLE study_sessions; DROP TABLE study_state; DROP TABLE study_legacy_responses; UPDATE schema_meta SET version=3;")
         archive, _ = dlms._create_dlms_backup("schema-three")
         staged = Path(dlms.APP_DATA_DIR) / "old-restore"

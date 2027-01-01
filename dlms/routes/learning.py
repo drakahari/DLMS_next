@@ -3,11 +3,15 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
+import hashlib
+from io import BytesIO
 from typing import Any
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, send_from_directory
+from flask import Blueprint, flash, jsonify, redirect, render_template, request, send_file, send_from_directory
 
+from dlms.services.attempts import ExamSourceChanged, ExamWorkspaceChanged
 from dlms.services.study_sessions import StudyConflict
+from dlms.services.question_identity import is_hotspot_surrogate
 
 from dlms.services.daily_review import (
     DEFAULT_DUE_QUESTION_BATCH_SIZE,
@@ -46,6 +50,7 @@ class LearningRouteDependencies:
     question_diagnostics_payload: Dependency
     learning_profile_payload: Dependency
     learning_intelligence_payload: Dependency
+    ai_study_package_snapshot: Dependency
 
 
 def _bind_dependencies(view_func, dependencies):
@@ -56,6 +61,7 @@ def _bind_dependencies(view_func, dependencies):
     return bound_view
 
 
+# The service validates and records the attempt; this route converts invalid input into a client error and rolls back failed requests.
 def record_attempt(dependencies):
     data = request.get_json(silent=True)
 
@@ -65,6 +71,12 @@ def record_attempt(dependencies):
     try:
         acknowledgement = dependencies.persist_attempt(conn, cur, data)
         return jsonify(acknowledgement), 200
+    except ExamWorkspaceChanged as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc), "code": "exam_workspace_changed"}), 409
+    except ExamSourceChanged as exc:
+        conn.rollback()
+        return jsonify({"error": str(exc), "code": "exam_source_changed"}), 409
     except dependencies.learning_payload_error() as exc:
         conn.rollback()
         return jsonify({"error": str(exc)}), 400
@@ -76,6 +88,7 @@ def record_attempt(dependencies):
         conn.close()
 
 
+# Keep a study-state conflict distinct from invalid input so callers receive a conflict response rather than a generic error.
 def record_study_learning_event(dependencies):
     data = request.get_json(silent=True)
 
@@ -174,6 +187,27 @@ def smart_review_preview_api(dependencies):
         conn.close()
 
 
+def _review_action_wants_json():
+    # Interactive review forms preserve the active page on success and failure.
+    # Ordinary form submissions retain the existing redirect contract.
+    return request.accept_mimetypes["application/json"] > request.accept_mimetypes["text/html"]
+
+
+def _review_action_unavailable(message, category="info"):
+    if _review_action_wants_json():
+        return jsonify(error=message), 422
+    flash(message, category)
+    return redirect("/learning-intelligence")
+
+
+def _review_action_destination(html_name, quiz_title):
+    destination = f"/quizzes/{html_name}"
+    if _review_action_wants_json():
+        return jsonify(url=destination, title=quiz_title)
+    return redirect(destination)
+
+
+# Generate questions from tagged source content only when the weak topics have enough evidence to qualify.
 def smart_review_generate(dependencies):
     try:
         requested = int(request.form.get("question_count", "20"))
@@ -186,19 +220,16 @@ def smart_review_generate(dependencies):
     try:
         candidates, weak = dependencies.smart_review_candidates(cur)
         if not weak:
-            flash(
+            return _review_action_unavailable(
                 "No weak areas currently meet the evidence threshold. "
-                "Keep practicing to build evidence.",
-                "info",
+                "Practice tagged questions to build more evidence."
             )
-            return redirect("/learning-intelligence")
         if not candidates:
-            flash(
+            return _review_action_unavailable(
                 "Weak areas were detected, but no tagged source questions "
                 "are available for review.",
                 "error",
             )
-            return redirect("/learning-intelligence")
         selected = dependencies.smart_review_select_candidates(
             candidates, weak, requested
         )
@@ -207,16 +238,17 @@ def smart_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()
 
     if not quiz_data:
-        flash("No usable source questions were available for Smart Review.", "error")
-        return redirect("/learning-intelligence")
+        return _review_action_unavailable("No usable source questions were available for Smart Review.", "error")
 
     topic_names = [topic["name"] for topic in weak[:3]]
     suffix = ", ".join(topic_names)
@@ -231,7 +263,7 @@ def smart_review_generate(dependencies):
         exam_minutes=90,
         snapshot_existing_assets=True,
     )
-    return redirect(f"/quizzes/{html_name}")
+    return _review_action_destination(html_name, quiz_title)
 
 
 def adaptive_study_generate(dependencies):
@@ -260,9 +292,11 @@ def adaptive_study_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()
@@ -298,8 +332,7 @@ def concept_review_generate(dependencies):
     requested = max(1, min(requested, 50))
 
     if concept_id < 1:
-        flash("Choose a valid concept for focused review.", "error")
-        return redirect("/learning-intelligence")
+        return _review_action_unavailable("Choose a valid concept for focused review.", "error")
 
     conn = dependencies.get_db()
     cur = conn.cursor()
@@ -314,16 +347,16 @@ def concept_review_generate(dependencies):
             None,
         )
         if topic is None:
-            flash("That concept is no longer available.", "error")
-            return redirect("/learning-intelligence")
+            return _review_action_unavailable("That concept is no longer available.", "error")
 
-        candidates = dependencies.review_candidates_for_topics(cur, [topic])
+        coverage_first = request.form.get("practice_mode") == "coverage"
+        candidates = dependencies.review_candidates_for_topics(
+            cur, [dict(topic, coverage_first=True)] if coverage_first else [topic]
+        )
         if not candidates:
-            flash(
-                "No tagged source questions are available for that concept.",
-                "info",
-            )
-            return redirect("/learning-intelligence")
+            if coverage_first:
+                return _review_action_unavailable("No tagged source questions without a recorded answer are available for that concept.")
+            return _review_action_unavailable("No tagged source questions are available for that concept.")
 
         selected = dependencies.review_select_candidates(
             candidates, [topic], requested
@@ -333,17 +366,18 @@ def concept_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
         topic_name = topic["name"]
     finally:
         conn.close()
 
     if not quiz_data:
-        flash("No usable source questions were available for Concept Review.", "error")
-        return redirect("/learning-intelligence")
+        return _review_action_unavailable("No usable source questions were available for Concept Review.", "error")
 
     quiz_title = f"Concept Review — {topic_name}"
     _quiz_id, html_name = dependencies.publish_quiz(
@@ -354,7 +388,7 @@ def concept_review_generate(dependencies):
         exam_minutes=90,
         snapshot_existing_assets=True,
     )
-    return redirect(f"/quizzes/{html_name}")
+    return _review_action_destination(html_name, quiz_title)
 
 
 def review_schedule_page(dependencies):
@@ -386,6 +420,7 @@ def _topics_for_review_scope(topics, scope):
     ]
 
 
+# Apply the selected schedule scope before looking up candidates; this endpoint previews options without generating a new quiz.
 def spaced_review_preview_api(dependencies):
     scope = str(request.args.get("scope") or "due").strip().lower()
     conn = dependencies.get_db()
@@ -455,9 +490,11 @@ def spaced_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()
@@ -509,9 +546,11 @@ def native_spaced_review_generate(dependencies):
             item = dependencies.question_payload_from_db(
                 cur, candidate["question_id"]
             )
-            if not item:
+            # A source could change between candidate selection and this read.
+            # Never publish its geometry-free hotspot history surrogate.
+            if not item or is_hotspot_surrogate(item):
                 continue
-            item["number"] = number
+            item["number"] = len(quiz_data) + 1
             quiz_data.append(item)
     finally:
         conn.close()
@@ -563,6 +602,51 @@ def learning_intelligence_page(dependencies):
     return send_from_directory(
         dependencies.static_folder(), "learning-intelligence.html"
     )
+
+
+def ai_study_package(dependencies):
+    """Explicit local preview, then a fresh read-only download of that snapshot."""
+    from dlms.services import ai_study_package as package
+
+    keys = request.form.getlist("folder") if request.method == "POST" else []
+    exam_date = request.form.get("exam_date", "")
+    minutes = request.form.get("minutes", "")
+    report, fingerprint, download_size, error, status = None, None, None, None, 200
+    folders, prompt = [], None
+    if request.method == "POST":
+        action = request.form.get("action")
+        try:
+            if action not in {"preview", "download"}:
+                raise ValueError("Choose Preview package or Download package.")
+            context = package.options(exam_date, minutes)
+            folders, snapshot, prompt, seal = dependencies.ai_study_package_snapshot(keys)
+            if snapshot is None:
+                raise ValueError("Select one or more current subject folders from the list. No package was created.")
+            report = snapshot
+            data = package.document(report, prompt, context)
+            # Bind the exact selection and membership to the evidence bytes.
+            # A changed equal-count, no-miss membership still requires preview.
+            fingerprint = hashlib.sha256(seal + data).hexdigest()
+            download_size = len(data)
+            if action == "download":
+                if request.form.get("fingerprint") != fingerprint:
+                    error, status = "The evidence, selected folders or prompt changed. Review the refreshed preview and download again.", 409
+                else:
+                    response = send_file(BytesIO(data), mimetype="text/markdown", as_attachment=True,
+                                         download_name="DLMS-AI-Study-Package.md", max_age=0)
+                    response.headers["Cache-Control"] = "no-store"
+                    return response
+        except ValueError as exc:
+            error, status = str(exc), 400
+    if not folders:
+        folders, _, _, _ = dependencies.ai_study_package_snapshot([])
+    response = render_template("learning/ai-study-package.html", folders=folders, selected=sorted(set(keys)),
+                               report=report, fingerprint=fingerprint, download_size=download_size,
+                               exam_date=exam_date, minutes=minutes, error=error)
+    from flask import make_response
+    response = make_response(response, status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def learning_intelligence_topics_api(dependencies):
@@ -704,6 +788,7 @@ def create_learning_blueprint(dependencies):
             learning_intelligence_page,
             ["GET"],
         ),
+        ("/ai-study-package", "ai_study_package", ai_study_package, ["GET", "POST"]),
         (
             "/api/learning-intelligence/topics",
             "learning_intelligence_topics_api",

@@ -13,14 +13,14 @@ Private review candidate `linux-330-safety-20261018`, application 3.3.0. No rele
 [Omarchy exact-artifact instructions](OMARCHY_HANDOFF.md) · [Windows build/adapter handoff](WINDOWS_HANDOFF.md) · [Mac native handoff](MACOS_HANDOFF.md) · [Fedora qualification](LINUX_QUALIFICATION.md) · [build recipe](BUILD.md) · [provenance](PROVENANCE.json).
 
 The candidate binaries are not uploaded to Git or a release. Producer directory:
-`/home/drak/Documents/dlms_desktop/.gate1/platform-freeze-20261018/artifacts/`.
+`~/Documents/dlms_desktop/.gate1/platform-freeze-20261018/artifacts/`.
 
 Smallest Omarchy transfer: the exact AppImage plus SHA256SUMS into normal Downloads through the owner's existing file-transfer method. If SSH to this Fedora machine is already configured, run on Omarchy (replace `fedora` only with its already-known reachable SSH host; no SSH/network configuration is authorized):
 
 ```sh
 set -eu
 test ! -e "$HOME/Downloads/DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.AppImage"
-scp drak@fedora:/home/drak/Documents/dlms_desktop/.gate1/platform-freeze-20261018/artifacts/DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.AppImage "$HOME/Downloads/"
+scp drak@fedora:~/Documents/dlms_desktop/.gate1/platform-freeze-20261018/artifacts/DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.AppImage "$HOME/Downloads/"
 printf '%s  %s\n' 'af46249a70520c2f5374419ccf7760aabee230887cc4eacaee2e02e74c12b9a5' "$HOME/Downloads/DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.AppImage" | sha256sum -c -
 ```
 

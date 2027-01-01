@@ -144,6 +144,7 @@ class BrowserPresenceManager:
                 self._absence_started_at = now
             return removed
 
+    # Give in-progress critical work a chance to finish even if all browser heartbeats stop.
     def begin_critical_operation(self):
         with self._lock:
             self._critical_operations += 1
@@ -176,6 +177,7 @@ class BrowserPresenceManager:
         if not self._presences and self._absence_started_at is None and expired_at is not None:
             self._absence_started_at = expired_at
 
+    # A long pause can come from system sleep, not from the user closing every browser tab.
     def _defer_for_clock_gap_locked(self, gap):
         if gap <= self.suspend_gap_seconds:
             return False

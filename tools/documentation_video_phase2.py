@@ -168,13 +168,18 @@ def prepare(browser, item, metadata, data_root):
             if action == 'pack-install':
                 browser.click('[name=confirm_install]')
                 browser.click('button[form="packReviewInstallForm"]')
-                browser.wait_for("!location.pathname.includes('/import/')", timeout=30)
+                # A navigation can briefly expose a blank document. Wait for
+                # the actual guided-install success redirect, not simply for
+                # the import URL to disappear.
+                browser.wait_for_page_ready("location.pathname === '/study-packs' && new URLSearchParams(location.search).get('installed') === 'phase2_returned'", timeout=30)
     elif action.startswith('anki-') or action.startswith('print-'):
         set_value(browser, '[name=deck_name]', 'Original Recovery Practice')
         browser.evaluate("(() => {const g=[...document.querySelectorAll('.anki-custom-quiz-group')].find(e=>e.innerText.includes('Everyday Data Safety'));g.open=true;g.querySelectorAll('input[type=checkbox]').forEach(e=>{if(!e.checked)e.click()});return true;})()")
         if action != 'anki-select':
             browser.click('button[formaction="/anki/custom"]')
-            browser.wait_for("document.querySelector('#ankiPreview')")
+            # The shared page script inserts the normal form CSRF field.
+            # Wait for it before the single real export/print submission.
+            browser.wait_for_page_ready("document.querySelector('#ankiPreview') && document.querySelector('#customAnkiForm input[name=csrf_token]')?.value")
             if action == 'anki-preview':
                 # Exercise real APKG export without a browser download dialog.
                 result = browser.evaluate("""(async()=>{const r=await fetch('/anki/export/custom',{method:'POST',body:new FormData(document.querySelector('#customAnkiForm'))});const b=await r.arrayBuffer();return {ok:r.ok,length:b.byteLength,magic:[...new Uint8Array(b).slice(0,2)]};})()""")
@@ -191,7 +196,9 @@ def prepare(browser, item, metadata, data_root):
         if action == 'image-upload':
             return
         browser.click('.image-builder-upload-form button[type=submit]')
-        browser.wait_for("document.querySelector('#builderForm')")
+        # The first question card is created by the builder script after
+        # the form markup. Wait for that real field before populating it.
+        browser.wait_for_page_ready("document.querySelector('#builderForm .q-text')")
         for selector, value in [('[name=pack_title]', 'Original Recovery Map Practice'), ('[name=source_note]', 'Original DLMS documentation diagram, CC0'), ('.image-alt-input', 'Gateway, application, primary data, recovery copy and health monitor.'), ('.q-text', 'Select the recovery copy.'), ('.q-explanation', 'The separate recovery copy provides a verified restore point.'), ('.q-type', 'hotspot'), ('.hotspot-label', 'Recovery copy')]:
             set_value(browser, selector, value)
         browser.wait_for("document.querySelector('.hotspot-preview').complete")

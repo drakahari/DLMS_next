@@ -55,7 +55,9 @@ def source(cur, row, *, allow_origin=False):
     if not rows and valid_question_uid(row['canonical_question_uid']):
         rows = cur.execute('''SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title FROM questions q
             JOIN quizzes z ON z.id=q.quiz_id WHERE q.question_uid=? AND q.is_generated_copy=0''',(row['canonical_question_uid'],)).fetchall()
-    if len(rows) != 1 or study.question_revision(cur, rows[0]['id']) != study.question_revision(cur,row['id']):
+    if len(rows) != 1 or not (
+            study.question_revision(cur, rows[0]['id']) == study.question_revision(cur,row['id'])
+            or study.verified_copy_revision(cur, row['id'], rows[0]['id']) is not None):
         if allow_origin:
             return row
         raise Conflict('This generated question no longer matches a verified source. Open the current source to mark it; this copy was not substituted.')
@@ -121,43 +123,108 @@ def quiz_context(cur, quiz_id, fingerprint, opts):
     return _context_rows(cur,quiz_id,questions)
 
 
+def review_context(cur, data, opts):
+    """Resolve a mark from the live source, not an old edited Study carrier.
+
+    The immutable Study assessment remains unchanged. A continuing review may
+    use its server-proven current source only for the same unedited positions.
+    """
+    quiz_id = data.get("quiz_id")
+    fingerprint = data.get("fingerprint")
+    continuation = data.get("studyContinuation")
+    if continuation is None:
+        return quiz_context(cur, quiz_id, fingerprint, opts), fingerprint, study.assessment_revision(cur, quiz_id), set()
+    if not isinstance(continuation, dict) or continuation.get("quizId") != quiz_id:
+        raise Conflict("This Study review does not own the marked quiz.")
+    session = study.owned(cur, continuation)
+    manifest = json.loads(session["manifest_json"])
+    frozen = {i for i, item in enumerate(manifest) if "study_edit" in item}
+    revision, live = study.continuation_descriptor(session)
+    carrier = continuation.get("carrierFingerprint")
+    prior = (manifest[0].get("study_continuation") or {}).get("carrier_fingerprint") if manifest else None
+    if (session["purpose"] != "regular" or session["completed_at"] or not frozen
+            or not isinstance(carrier, str) or carrier not in {session["fingerprint"], live, prior}
+            or fingerprint not in {carrier, live}):
+        raise Conflict("This Study source changed. Reload and resume before marking questions.")
+    rows = quiz_context(cur, quiz_id, live, opts)
+    if (revision != study.assessment_revision(cur, quiz_id) or len(rows) != len(manifest)
+            or any(row["id"] != item["id"] for row, item in zip(rows, manifest, strict=True))):
+        raise Conflict("This Study question set changed. Reload and resume before marking questions.")
+    return rows, live, revision, frozen
+
+
+def validate_mark(cur, data, opts):
+    """Read-only preflight shared by the writer and native journal acceptance."""
+    action = data.get("action")
+    if action == "mark":
+        if type(data.get('quiz_id')) is not int or not 1 <= data['quiz_id'] <= 2**63-1 or type(data.get('marked')) is not bool or type(data.get('legacy',False)) is not bool:
+            raise ValueError('Choose a quiz and whether to mark the question.')
+        rows, fingerprint, revision, frozen = review_context(cur, data, opts)
+        if data.get("fingerprint") != fingerprint or data.get("assessment_revision") != revision:
+            raise Conflict('The question set changed. Reload before saving marks.')
+        indexes = data.get('indexes')
+        if (not isinstance(indexes,list) or not indexes
+                or any(type(i) is not int or not 0<=i<len(rows) or i in frozen for i in indexes)
+                or len(indexes)!=len(set(indexes))):
+            raise ValueError('Choose valid unedited question positions; no marks were changed.')
+        return [source(cur, rows[index], allow_origin=data.get('legacy',False) is False) for index in indexes]
+    if action == "unmark":
+        ids=data.get('ids')
+        if not isinstance(ids,list) or not ids or any(not isinstance(i,str) for i in ids):
+            raise ValueError('Select the marks to remove.')
+        if any(not cur.execute('SELECT 1 FROM review_marks WHERE id=? AND marked=1',(mid,)).fetchone() for mid in ids):
+            raise Conflict('A selected mark changed. Reload before unmarking; no other marks were changed.')
+        return set(ids)
+    raise ValueError('Unsupported mark action.')
+
+
 def mark(conn, data, opts):
     old = begin_action(conn,data)
     if old:
         conn.commit()
         return json.loads(old['result_json'])
     cur=conn.cursor()
+    selection = validate_mark(cur, data, opts)
     if data.get('action') == 'mark':
-        if type(data.get('quiz_id')) is not int or not 1 <= data['quiz_id'] <= 2**63-1 or type(data.get('marked')) is not bool or type(data.get('legacy',False)) is not bool:
-            raise ValueError('Choose a quiz and whether to mark the question.')
-        rows=quiz_context(cur,data['quiz_id'],data.get('fingerprint'),opts)
-        if data.get('assessment_revision') != study.assessment_revision(cur,data['quiz_id']):
-            raise Conflict('The question set changed. Reload before saving marks.')
-        indexes=data.get('indexes')
-        if not isinstance(indexes,list) or not indexes or any(type(i) is not int or not 0<=i<len(rows) for i in indexes) or len(indexes)!=len(set(indexes)):
-            raise ValueError('Choose valid question positions; no marks were changed.')
-        for index in indexes:
-            row=source(cur,rows[index],allow_origin=data.get('legacy',False) is False); uid=row['question_uid']
+        for row in selection:
+            uid=row['question_uid']
             if not valid_question_uid(uid):
-                uid=uuid.uuid4().hex
-                # Identity only; do not rewrite legacy canonical learning evidence.
-                cur.execute('UPDATE questions SET question_uid=? WHERE id=?',(uid,row['id']))
+                # For the exact ordinary source that qualifies for the legacy
+                # repair, assign both identifiers together. Never promote an
+                # ambiguous partial or generated identity merely by marking.
+                from .legacy_identity_repair import plan_repair, apply_plan, RepairPlan
+                plan = None
+                if row['question_uid'] is None and row['canonical_question_uid'] is None and not is_generated_question(row):
+                    plan = plan_repair(conn, registry=opts['registry'], quiz_folder=opts['quiz_folder'],
+                        data_folder=opts['data_folder'], data_root=opts['data_root'],
+                        profile_key='review-mark', generation=study.generation(cur),
+                        only_quiz_id=row['quiz_id'])
+                pair = (row['quiz_id'], row['id'])
+                if plan is not None and pair in plan.rows:
+                    apply_plan(conn, RepairPlan([pair], {}, plan.digest))
+                    uid = cur.execute('SELECT question_uid FROM questions WHERE id=?',(row['id'],)).fetchone()[0]
+                else:
+                    uid=uuid.uuid4().hex
+                    # Keep the prior direct mark behavior for unsupported or
+                    # unverified sources; never invent a canonical identity.
+                    cur.execute('UPDATE questions SET question_uid=? WHERE id=?',(uid,row['id']))
             mark_revision=revision(cur,row)
             cur.execute('''INSERT INTO review_marks(id,question_uid,question_revision,quiz_id,question_number,title,question_text,created_at,marked)
                 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(question_uid,question_revision) DO UPDATE SET marked=excluded.marked''',
                 (uuid.uuid4().hex,uid,mark_revision,row['quiz_id'],row['question_number'],row['quiz_title'],row['question_text'],study.utc_now(),int(data['marked'])))
-    elif data.get('action') == 'unmark':
-        ids=data.get('ids')
-        if not isinstance(ids,list) or not ids or any(not isinstance(i,str) for i in ids):
-            raise ValueError('Select the marks to remove.')
-        if any(not cur.execute('SELECT 1 FROM review_marks WHERE id=? AND marked=1',(mid,)).fetchone() for mid in ids):
-            raise Conflict('A selected mark changed. Reload before unmarking; no other marks were changed.')
-        for mid in set(ids):
-            cur.execute('UPDATE review_marks SET marked=0 WHERE id=?',(mid,))
     else:
-        raise ValueError('Unsupported mark action.')
+        for mid in selection:
+            cur.execute('UPDATE review_marks SET marked=0 WHERE id=?',(mid,))
     cur.execute('UPDATE review_mark_state SET revision=revision+1 WHERE id=1')
     return acknowledge(conn,data,dict(ok=True,**state(cur)))
+
+
+def _has_media(metadata):
+    try:
+        value = json.loads(metadata or '{}')
+        return not isinstance(value, dict) or bool(set(value) - {'source_number', 'composition_sources'})
+    except (TypeError, ValueError):
+        return True
 
 
 def catalog(cur, opts, quiz_id=None):
@@ -216,13 +283,13 @@ def catalog(cur, opts, quiz_id=None):
             kind=row['question_type'] or 'choice'
             if is_generated_question(row):
                 m['practice_reason']='This marked copy has no verified matching source revision. Its mark is retained for direct quiz review; it cannot provide source-focused practice.'
-            elif row.get('_direct_only') or kind not in {'choice','matching'} or json.loads(row['media_json'] or '{}'):
+            elif row.get('_direct_only') or kind not in {'choice','matching'} or _has_media(row['media_json']):
                 m['practice_reason']='Marked practice currently supports text choice and matching questions. Use the source quiz for image or hotspot review; this mark is retained.'
             elif not opts['media_available'](row['media_json']):
                 m['practice_reason']='Required images or content pack are unavailable.'
             elif scope and not scope.allows_source(row):
                 m['practice_reason']='Excluded by Learning Scope. The mark and direct source access are retained.'
-            if row.get('_direct_only') or kind!='choice' or json.loads(row['media_json'] or '{}'):
+            if row.get('_direct_only') or kind!='choice' or _has_media(row['media_json']):
                 m['anki_reason']='Anki export supports text choice questions only; matching and image cards are not converted.'
         result.append(m)
     return result

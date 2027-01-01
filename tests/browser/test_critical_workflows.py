@@ -27,6 +27,7 @@ import pytest
 
 from dlms.rendering.quiz_artifacts import build_quiz_html
 from dlms.services.content_pack_mutations import _staged_pack_tree_sha256
+from dlms.services.study_sessions import question_revision
 from dlms.themes import THEME_IDS, THEME_REGISTRY
 from tests.browser._bidi import FirefoxBidi
 from tests.browser._help_screenshots import HELP_SCREENSHOTS, capture_help_screenshots
@@ -74,6 +75,26 @@ def _wait_for_quiz_mode_controls(browser, count=2):
         "!document.querySelector('.exam-mode-btn').disabled"
     )
 
+
+
+def _explicitly_discard_fixture_checkpoint(browser):
+    """Tests deliberately switching sessions use the same discard choice as learners."""
+    if browser.evaluate("!!document.querySelector('.quiz-recovery-panel:not([hidden]) .quiz-recovery-start-over')"):
+        browser.evaluate("window.__fixtureConfirm = window.confirm; window.confirm = () => true; true")
+        browser.click(".quiz-recovery-start-over")
+        browser.evaluate("window.confirm = window.__fixtureConfirm; delete window.__fixtureConfirm; true")
+
+
+def _assert_modes_preserve_checkpoint(browser, expected_action):
+    before = browser.evaluate("localStorage.getItem(quizRecoveryController.storageKey)")
+    assert before
+    for selector in (".study-mode-btn", ".exam-mode-btn"):
+        browser.click(selector)
+        browser.wait_for("document.querySelector('#quizRecoveryNotice')?.textContent.includes('Nothing was discarded')")
+        assert browser.evaluate("localStorage.getItem(quizRecoveryController.storageKey)") == before
+        assert browser.evaluate("document.querySelector('.quiz-recovery-resume').textContent") == expected_action
+        assert browser.evaluate("document.querySelector('#quiz').classList.contains('hidden')")
+        assert browser.evaluate("!quizRecoveryController.ownsState")
 
 def _new_four_question_study_quiz(stack):
     return _new_regular_study_quiz(stack, 4)
@@ -466,6 +487,61 @@ def test_regular_study_genuine_sequence_gap_keeps_resume(browser_stack):
         assert conn.execute("SELECT sequence FROM study_responses WHERE session_id IN (SELECT id FROM study_sessions WHERE quiz_id=?) ORDER BY sequence", (quiz_id,)).fetchall() == [(2,), (4,), (6,), (8,)]
 
 
+def test_older_unfinished_study_review_is_opened_exactly_from_history_after_newer_finish(browser_stack):
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 2)
+    url = base + "/quizzes/" + html
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null && document.querySelector('#choices .choice')")
+    browser.click("#choices .choice[data-index='1']")
+    browser.wait_for("studyLearningEventSaves.size === 0")
+    prior = browser.evaluate("learningSessionId")
+    browser.navigate(url)
+    browser.wait_for("quizRecoveryReady")
+    browser.evaluate("window.confirm = () => true")
+    browser.click(".quiz-recovery-start-over")
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null && document.querySelector('#choices .choice')")
+    newer = browser.evaluate("learningSessionId")
+    assert newer != prior
+    for i in range(2):
+        browser.click("#choices .choice[data-index='0']")
+        browser.wait_for("studyLearningEventSaves.size === 0")
+        if i == 0:
+            browser.click("#nextBtn")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("studyCompletionMessage.includes('Review completed') && !studyCompletionInProgress")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        completed = conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (newer,)).fetchone()[0]
+        assert completed
+        assert conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (prior,)).fetchone()[0] is None
+    browser.navigate(url)
+    browser.wait_for("quizRecoveryReady && document.querySelector('#durableStudyResume button')")
+    assert browser.evaluate("document.querySelector('#durableStudyResume').textContent.includes('1 of 2')")
+    browser.navigate(base + "/study-history/session/" + prior)
+    browser.wait_for("document.querySelector('a[href*=\"resumeStudy=\"]')")
+    browser.click('a[href*="resumeStudy="]')
+    browser.wait_for("quizRecoveryReady && document.querySelector('#durableStudyResume button')")
+    assert browser.evaluate("new URLSearchParams(location.search).get('resumeStudy')") == prior
+    assert browser.evaluate("durableStudySession === null")  # opening History link is read-only
+    browser.click("#durableStudyResume button")
+    browser.wait_for("durableStudySession !== null && !document.querySelector('#quiz').classList.contains('hidden')")
+    assert browser.evaluate("learningSessionId") == prior
+    assert browser.evaluate("userAnswers.q0") == [1]
+    browser.click("#nextBtn")
+    browser.click("#choices .choice[data-index='0']")
+    browser.wait_for("studyLearningEventSaves.size === 0")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("studyCompletionMessage.includes('Review completed') && !studyCompletionInProgress")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        assert conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (newer,)).fetchone()[0] == completed
+        assert conn.execute("SELECT completed_at FROM study_sessions WHERE id=?", (prior,)).fetchone()[0]
+        assert conn.execute("SELECT sequence,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+                            (prior,)).fetchall() == [(1, 0), (2, 1)]
+        assert conn.execute("SELECT sequence,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+                            (newer,)).fetchall() == [(1, 1), (2, 1)]
+
+
 def test_study_completion_lookup_preserves_other_and_changed_recovery(browser_stack):
     browser = browser_stack.browser
     browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["companion_html"])
@@ -674,6 +750,218 @@ def test_legacy_quiz_notice_is_served_without_rewriting(browser_stack):
         (Path(os.environ["DLMS_STUDY_CAPTURE_DIR"]) / "legacy-study-notice-360.png").write_bytes(base64.b64decode(capture["data"]))
 
 
+def _open_keyboard_quiz(stack, questions, mode):
+    """Publish only in this Firefox fixture's disposable profile."""
+    published = subprocess.run(
+        [sys.executable, "-c", "import app,json,sys; print(app._publish_quiz('Keyboard',json.load(sys.stdin))[1])"],
+        cwd=ROOT, env={**os.environ, "QUIZAPP_DATA_DIR": str(stack.data_root), "DLMS_NO_BROWSER": "1"},
+        input=json.dumps(questions), text=True, capture_output=True, check=True, timeout=20,
+    )
+    browser = stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(stack.base_url + "/quizzes/" + published.stdout.splitlines()[-1])
+    browser.activate()
+    browser.wait_for("document.hasFocus() && quizRecoveryReady")
+    browser.click(f".{mode}-mode-btn")
+    browser.wait_for("document.querySelector('#choices button') !== null")
+    if mode == "study":
+        browser.wait_for("durableStudySession !== null")
+    # Start immediately before the answer group. All answer navigation is native.
+    browser.evaluate("document.getElementById('qText').tabIndex=-1;document.getElementById('qText').focus();true")
+    return browser
+
+
+def _assert_answer_focus(browser, selector):
+    active = browser.evaluate(f"""(() => {{
+        const el = document.activeElement;
+        return {{matches:el.matches({json.dumps(selector)}), visible:el.matches(':focus-visible'),
+                outline:getComputedStyle(el).outlineWidth, tag:el.tagName, label:el.getAttribute('aria-label')}};
+    }})()""")
+    assert active["matches"] and active["visible"] and active["outline"] != "0px", active
+
+
+@pytest.mark.parametrize("mode", ["study", "exam"])
+def test_choice_keyboard_focus_after_answer_redraw(browser_stack, mode):
+    questions = [
+        {"type": "choice", "number": number, "question": prompt, "correct": correct,
+         "choices": [{"label": letter, "text": text, "is_correct": letter in correct}
+                     for letter, text in zip("ABC", ["One", "Two", "Three"])]}
+        for number, prompt, correct in [(1, "Which are greater than one?", ["B", "C"]),
+                                        (2, "Which is three?", ["C"])]
+    ]
+    b = _open_keyboard_quiz(browser_stack, questions, mode)
+    tab, enter, space = "\ue004", "\ue007", "\ue00d"
+    b.press_key(tab)
+    b.press_key(tab)
+    _assert_answer_focus(b, ".choice[data-index='1']")
+    b.press_key(enter)
+    assert b.evaluate("userAnswers.q0") == [1]
+    _assert_answer_focus(b, ".choice[data-index='1'][aria-pressed=true]")
+    b.press_key(tab)
+    _assert_answer_focus(b, ".choice[data-index='2']")
+    b.press_key(space)
+    _assert_answer_focus(b, ".choice[data-index='2'][aria-pressed=true]")
+    assert b.evaluate("userAnswers.q0") == [1, 2]
+    assert b.evaluate("document.querySelectorAll('#choices .correct-choice').length") == (2 if mode == "study" else 0)
+
+    b.press_key(tab)
+    assert b.evaluate("document.activeElement.id") == "nextBtn"
+    assert b.evaluate("renderQuestion();document.activeElement.id") == "nextBtn"
+    b.press_key(enter)
+    b.wait_for("index === 1 && document.activeElement.id === 'qText'")
+    b.press_key(tab)
+    b.press_key(tab)
+    b.press_key(enter)  # Deliberately wrong single answer.
+    _assert_answer_focus(b, ".choice[data-index='1'][aria-pressed=true]")
+    assert b.evaluate("userAnswers.q1") == [1]
+
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        if mode == "study":
+            b.wait_for("studyLearningEventSaves.size === 0")
+            rows = conn.execute("SELECT payload_json,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+                                (b.evaluate("learningSessionId"),)).fetchall()
+            assert [(json.loads(data)["selected"], grade) for data, grade in rows] == [
+                (["B"], None), (["B", "C"], 1), (["B"], 0)]
+        else:
+            assert b.evaluate("pauseExam();renderQuestion();!document.getElementById('choices').contains(document.activeElement)")
+            b.evaluate("resumeExam();window.confirm=()=>true;true")
+            b.click("#submitBtn")
+            b.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
+            qid = b.evaluate("Number(window.QUIZ_ID)")
+            assert conn.execute("SELECT score,total,percent FROM attempts WHERE quiz_id=?", (qid,)).fetchall() == [(1, 2, 50)]
+            rows = conn.execute("SELECT response_json,was_correct FROM learning_events WHERE quiz_id=? AND event_type='exam_answer' ORDER BY id",
+                                (qid,)).fetchall()
+            assert [(json.loads(data)["selected"], grade) for data, grade in rows] == [(["B", "C"], 1), (["B"], 0)]
+
+
+@pytest.mark.parametrize("mode", ["study", "exam"])
+@pytest.mark.parametrize("zoom", [1, 2])
+def test_question_navigation_focus_at_native_zoom(browser_stack, mode, zoom):
+    choices = [
+        {"label": letter, "text": f"{letter} " + "A deliberately long sample option. " * 4,
+         "is_correct": letter == "A"}
+        for letter in "ABCDEFGH"
+    ]
+    questions = [
+        {"type": "choice", "number": number, "question": f"Keyboard zoom question {number}",
+         "correct": ["A"], "choices": choices}
+        for number in range(1, 4)
+    ]
+    browser = _open_keyboard_quiz(browser_stack, questions, mode)
+    browser.wait_for(f"devicePixelRatio === {zoom}")
+    browser.press_key("\ue004")
+    browser.press_key("\ue007")
+    browser.wait_for("userAnswers.q0?.length === 1")
+    def keyboard_move(button_id, destination):
+        browser.evaluate(f"""(() => {{
+            const button = document.getElementById({json.dumps(button_id)});
+            button.scrollIntoView({{block: 'end', behavior: 'instant'}});
+            button.focus({{preventScroll: true}});
+        }})()""")
+        assert browser.evaluate("document.activeElement.id") == button_id
+        if zoom == 2:
+            assert browser.evaluate("document.getElementById('qText').getBoundingClientRect().bottom <= 0")
+
+        browser.press_key("\ue007")
+        browser.wait_for(f"index === {destination} && document.activeElement.id === 'qText'")
+        assert browser.evaluate(f"""(() => {{
+            const prompt = document.getElementById('qText');
+            const rect = prompt.getBoundingClientRect();
+            return prompt.textContent === 'Keyboard zoom question {destination + 1}' &&
+                rect.top >= 0 && rect.bottom <= innerHeight &&
+                document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === prompt;
+        }})()""")
+        browser.press_key("\ue004")
+        _assert_answer_focus(browser, "#choices .choice[data-index='0']")
+        assert browser.evaluate("userAnswers.q0.length === 1 && !userAnswers.q1")
+
+    keyboard_move("nextBtn", 1)
+    keyboard_move("prevBtn", 0)
+    assert browser.evaluate("""prev(); index === 0 && document.getElementById('prevBtn').disabled &&
+        document.activeElement.matches('#choices .choice[data-index="0"]')""")
+
+    # Native pointer clicks still move without sending focus to the prompt.
+    for button_id, destination in [("nextBtn", 1), ("prevBtn", 0), ("nextBtn", 1), ("nextBtn", 2)]:
+        browser.click("#" + button_id)
+        browser.wait_for(f"index === {destination}")
+        assert browser.evaluate("document.activeElement.id !== 'qText' && userAnswers.q0.length === 1")
+    assert browser.evaluate("""next(); index === 2 && document.activeElement.id !== 'qText' &&
+        getComputedStyle(document.getElementById('nextBtn')).display === 'none'""")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_study_laptop_feedback_and_navigation(browser_stack, theme):
+    """A short Study answer should not require scrolling to find feedback or Next."""
+    b = browser_stack.browser
+    b.navigate(browser_stack.base_url + "/settings/appearance")
+    _set_theme(b, theme)
+    choices = [{"label": letter, "text": text, "is_correct": letter == "B"}
+               for letter, text in zip("ABCD", ("Ethernet", "IP", "TCP", "HTTP"))]
+    question = dict(number=1, type="choice", question="Which protocol operates at Layer 3 of the OSI model?",
+                    choices=choices, correct=["B"])
+    long_text = "A longer explanation with more context. " * 120
+    b = _open_keyboard_quiz(browser_stack, [question, dict(question, number=2, explanation=long_text)], "study")
+    b.set_viewport(1366, 768)
+    b.press_key("\ue004")  # Tab from question to first answer.
+    b.press_key("\ue007")  # Enter, deliberately incorrect.
+    _assert_answer_focus(b, ".choice.wrong-choice")
+    assert b.evaluate("document.querySelector('.choice-study-explanation').innerText.includes('Not quite')")
+    assert b.evaluate("""scrollY === 0 && [...document.querySelectorAll(
+        '#qText, #choices .choice, .choice-study-explanation, #nextBtn')].every(el => {
+            const r = el.getBoundingClientRect();
+            return r.top >= 0 && r.bottom <= innerHeight && r.height > 0 &&
+                el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        })""")
+    b.click("#nextBtn")
+    b.wait_for("index === 1")
+    b.click(".choice[data-index='1']")
+    b.wait_for("!!document.querySelector('.choice-study-explanation.is-correct')")
+    assert b.evaluate("document.querySelector('.matching-study-explanation').textContent.trim()") == long_text.strip()
+    for width, height in [(1366, 768), (390, 844)]:
+        b.set_viewport(width, height)
+        assert b.evaluate("""(() => {
+            const note = document.querySelector('.choice-study-explanation');
+            const end = document.querySelector('#finishReviewBtn');
+            end.scrollIntoView({block:'end'});
+            return document.documentElement.scrollWidth <= innerWidth && scrollY > 0 &&
+                note.scrollHeight <= note.clientHeight + 1 &&
+                note.getBoundingClientRect().bottom <= end.getBoundingClientRect().top &&
+                end.getBoundingClientRect().bottom <= innerHeight + 1;
+        })()""")
+
+
+def test_matching_keyboard_focus_after_answer_redraw(browser_stack):
+    question = {"number": 1, "type": "matching", "question": "Match the numbers.",
+                "pairs": [{"left": "1", "right": "One"}, {"left": "2", "right": "Two"}]}
+    b = _open_keyboard_quiz(browser_stack, [question], "study")
+    tab, enter = "\ue004", "\ue007"
+    for _ in range(3):  # Both mode buttons, then the first shuffled answer.
+        b.press_key(tab)
+    answer = b.evaluate("document.activeElement.dataset.matchAnswer")
+    b.press_key(enter)
+    _assert_answer_focus(b, f"[data-match-answer='{answer}'][aria-pressed=true]")
+    b.press_key(tab)
+    b.press_key(tab)
+    b.press_key(enter)
+    _assert_answer_focus(b, "[data-match-target='0'].filled")
+    b.press_key(tab)
+    _assert_answer_focus(b, ".matching-clear-match")
+    b.press_key(enter)
+    _assert_answer_focus(b, "[data-match-target='0']:not(.filled)")
+    b.evaluate("document.getElementById('qText').focus();true")
+    b.press_key(tab)
+    b.press_key(tab)
+    b.press_key(enter)
+    _assert_answer_focus(b, ".matching-mode-button.active")
+    b.press_key(tab)
+    b.press_key("\ue015")  # ArrowDown changes the native select.
+    b.wait_for("userAnswers.q0[0] !== undefined && studyLearningEventSaves.size === 0")
+    _assert_answer_focus(b, ".matching-select")
+    assert b.evaluate("document.activeElement === document.querySelector('.matching-select')")
+    assert b.evaluate("""const dlg = document.body.appendChild(document.createElement('dialog'));
+        dlg.innerHTML='<button>Close</button>';dlg.showModal();renderQuestion();dlg.contains(document.activeElement)""")
+
+
 def test_hotspot_keyboard_positions_without_supplying_target(browser_stack):
     browser, base = browser_stack.browser, browser_stack.base_url
     browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
@@ -702,6 +990,7 @@ def test_hotspot_keyboard_positions_without_supplying_target(browser_stack):
     browser.wait_for("studyLearningEventSaves.size === 0 && userAnswers.q0 !== undefined")
     assert browser.evaluate("userAnswers.q0.x > .79 && userAnswers.q0.y === .5")
     assert browser.evaluate("document.querySelector('.hotspot-click-marker').classList.contains('wrong')")
+    _assert_answer_focus(browser, ".hotspot-image-wrap")
     browser.press_key("\ue015")  # ArrowDown: does not submit another response.
     assert browser.evaluate("studyLearningEventSequence") == 1
     browser.click("#finishReviewBtn")
@@ -863,6 +1152,22 @@ def test_appearance_help_readability_reference_and_keyboard(browser_stack, theme
         assert browser.evaluate("document.querySelector('#appearanceTheme').value") == theme
 
 
+def _assert_study_history_navigation(browser):
+    # The missed-question shortcut is an additional destination. Check the
+    # ordered labels and URLs so a duplicate link cannot satisfy a count.
+    expected = [
+        ["Dashboard", "/"],
+        ["Exam History", "/history"],
+        ["Quiz Library", "/library"],
+        ["Review missed Study questions", "/quiz-composer/study-mistakes"],
+        ["Study Help", "/help/quizzes#study-history"],
+    ]
+    links = """[...document.querySelectorAll('[aria-label="History navigation"] a')]"""
+    browser.wait_for_page_ready(f"{links}.some(a => a.classList.contains('dlms-action-control'))")
+    assert browser.evaluate(f"{links}.map(a => [a.textContent.trim(), a.getAttribute('href')])") == expected
+    assert browser.evaluate(f"{links}.every(a => a.classList.contains('dlms-action-control'))")
+
+
 @pytest.mark.parametrize('theme', sorted(THEME_IDS))
 def test_manual_theme_rendered_states_and_generated_compatibility(browser_stack, theme, tmp_path):
     """All entries use real selectors, pages, answers, and narrow layouts."""
@@ -976,7 +1281,7 @@ def test_manual_theme_rendered_states_and_generated_compatibility(browser_stack,
             if route == '/history':
                 browser.wait_for("document.querySelector('.history-quiz-cell strong')")
             if route == '/study-history':
-                browser.wait_for("document.querySelectorAll('[aria-label=\"History navigation\"] .dlms-action-control').length===4")
+                _assert_study_history_navigation(browser)
                 assert browser.evaluate("[...document.querySelectorAll('[aria-label=\"History navigation\"] a')].every(n=>n.getBoundingClientRect().height>=44 && n.querySelector('svg[aria-hidden=true][focusable=false]'))")
             if route.startswith('/exam-plans') or route == '/learning-profile':
                 browser.wait_for("document.querySelector('[data-action-controls] .dlms-action-control')")
@@ -1038,6 +1343,77 @@ def test_manual_theme_sidebar_failure_then_retry(browser_stack):
     })()""")
     browser.wait_for("document.querySelector('#dlmsQuickTheme')?.value==='omarchy-white' && !document.querySelector('#dlmsQuickTheme').disabled")
     assert json.loads(portal.read_text())['theme'] == 'omarchy-white'
+
+
+def test_sidebar_theme_does_not_silently_discard_pasted_quiz_edits(browser_stack):
+    browser, base = browser_stack.browser, browser_stack.base_url
+    browser.activate()
+    browser.set_viewport(1280, 900)
+    browser.navigate(base + '/paste?sample=1')
+    browser.wait_for("document.querySelector('#dlmsQuickTheme')?.value==='purple-gold'")
+
+    def choose(theme):
+        browser.evaluate(f"""(() => {{
+            const select = document.querySelector('#dlmsQuickTheme');
+            select.focus();
+            select.value = {json.dumps(theme)};
+            select.dispatchEvent(new Event('change', {{bubbles: true}}));
+            return true;
+        }})()""")
+
+    # The prefilled sample is clean. A reload should still persist the theme.
+    choose('dark')
+    browser.wait_for("document.querySelector('#dlmsQuickTheme')?.dataset.previous==='dark'")
+    assert browser.evaluate("document.querySelector('[name=quiz_title]').value") == 'Sample Quiz'
+    prior_theme = (browser_stack.data_root / 'config/portal.json').read_bytes()
+
+    browser.evaluate("""(() => {
+        window.confirm = message => { window.themeGuardMessage = message; return false; };
+        document.querySelector('[name=quiz_title]').value = 'Synthetic unsaved title';
+        document.querySelector('[name=exam_minutes]').value = '35';
+        document.querySelector('[name=preset_headers]').checked = true;
+        const text = document.querySelector('[name=quiz_text]');
+        text.value = 'Synthetic unsaved question';
+        window.beforeThemeChange = performance.timeOrigin;
+        return true;
+    })()""")
+    browser.click('[name=quiz_text]')
+    browser.evaluate("document.querySelector('[name=quiz_text]').setSelectionRange(5, 10); true")
+    choose('light')
+    assert browser.evaluate("window.themeGuardMessage") == (
+        'Changing the theme reloads this page and discards unsaved quiz edits. '
+        'Change theme and discard edits?'
+    )
+    preserved = browser.evaluate("""(() => {
+        const text = document.querySelector('[name=quiz_text]');
+        return {
+            samePage: performance.timeOrigin === window.beforeThemeChange,
+            theme: document.querySelector('#dlmsQuickTheme').value,
+            title: document.querySelector('[name=quiz_title]').value,
+            timer: document.querySelector('[name=exam_minutes]').value,
+            preset: document.querySelector('[name=preset_headers]').checked,
+            text: text.value,
+            focused: document.activeElement.name || document.activeElement.id || document.activeElement.tagName,
+            selection: [text.selectionStart, text.selectionEnd]
+        };
+    })()""")
+    assert preserved == dict(
+        samePage=True, theme='dark', title='Synthetic unsaved title', timer='35',
+        preset=True, text='Synthetic unsaved question', focused='quiz_text', selection=[5, 10],
+    )
+    assert (browser_stack.data_root / 'config/portal.json').read_bytes() == prior_theme
+
+    before_reload = browser.evaluate("performance.timeOrigin")
+    browser.evaluate("window.confirm = () => true; true")
+    choose('light')
+    browser.wait_for(
+        f"performance.timeOrigin !== {before_reload} && "
+        "document.querySelector('#dlmsQuickTheme')?.dataset.previous==='light'"
+    )
+    # Firefox may restore input values after a reload. Confirm the new
+    # document and the saved theme, not browser-managed form restoration.
+    assert browser.evaluate("document.querySelector('[name=quiz_title]').defaultValue") == 'Sample Quiz'
+    assert json.loads((browser_stack.data_root / 'config/portal.json').read_text())['theme'] == 'light'
 
 
 @pytest.mark.parametrize('theme', ('omarchy-catppuccin-latte', 'omarchy-tokyo-night', 'omarchy-miasma', 'omarchy-white'))
@@ -1491,7 +1867,7 @@ def _terminate_process_tree(process):
 
 
 @pytest.fixture
-def browser_server(tmp_path_factory):
+def browser_server(tmp_path_factory, request):
     _prepare_capture_directories()
     firefox = shutil.which("firefox") or shutil.which("firefox-esr")
     if not firefox:
@@ -1547,7 +1923,8 @@ def browser_server(tmp_path_factory):
     try:
         with server_log.open("w", encoding="utf-8") as server_output:
             server_process = subprocess.Popen(
-                [sys.executable, str(ROOT / "tests" / "browser" / "_server.py")],
+                [sys.executable, str(ROOT / "tests" / "browser" / "_server.py")]
+                + (["--empty-profile"] if getattr(request, "param", None) == "empty" else []),
                 cwd=ROOT,
                 env=env,
                 stdout=server_output,
@@ -1593,7 +1970,7 @@ def browser_stack(browser_server, request):
             'user_pref("browser.download.folderList", 2);',
             'user_pref("browser.download.dir", ' + json.dumps(str(downloads)) + ');',
             'user_pref("browser.download.useDownloadDir", true);',
-            'user_pref("browser.helperApps.neverAsk.saveToDisk", "application/octet-stream,application/zip,application/apkg");',
+            'user_pref("browser.helperApps.neverAsk.saveToDisk", "application/octet-stream,application/zip,application/apkg,application/json");',
             'user_pref("browser.download.always_ask_before_handling_new_types", false);',
         ]),
         encoding="utf-8",
@@ -3019,7 +3396,31 @@ def test_anki_submenu_consolidates_custom_and_printable_navigation(browser_stack
     ) == "Law Study Anki"
 
 
+def _save_verified_custom_anki_misses(browser_stack):
+    """Produce genuine current-performance evidence, not historical snapshot guesses."""
+    browser = browser_stack.browser
+    browser.navigate(f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}")
+    browser.wait_for("quizRecoveryReady")
+    browser.click(".exam-mode-btn")
+    browser.wait_for("examMode && document.querySelector('#choices .choice')")
+    # The shared fixture has a legacy historical miss with no per-answer
+    # proof, deliberately retained for the historical review/copy tests.
+    # Save a real two-question Exam here so the current Anki deck can
+    # independently verify each missed source, including its actual key.
+    assert browser.evaluate("quiz.map(q=>q.correct)") == [["A"], ["B"]]
+    browser.click("#choices .choice[data-index='1']")
+    browser.click("#nextBtn")
+    browser.wait_for("index === 1")
+    browser.click("#choices .choice[data-index='0']")
+    browser.evaluate("window.confirm=()=>true; true")
+    browser.click("#submitBtn")
+    browser.wait_for("!examAttemptSaveInProgress && !pendingExamAttempt && "
+                     "document.querySelector('#result') && "
+                     "!document.querySelector('#result').classList.contains('hidden')")
+
+
 def test_custom_anki_non_quiz_bulk_selection_and_law_filter_state(browser_stack):
+    _save_verified_custom_anki_misses(browser_stack)
     browser = browser_stack.browser
     browser.navigate(f"{browser_stack.base_url}/anki/custom")
     browser.wait_for(
@@ -3127,6 +3528,7 @@ def test_custom_anki_non_quiz_bulk_selection_and_law_filter_state(browser_stack)
 
 
 def test_custom_anki_performance_accordion_state_persists(browser_stack):
+    _save_verified_custom_anki_misses(browser_stack)
     browser = browser_stack.browser
     storage_key = "dlms.anki.custom.performanceHistory.openState.v1"
 
@@ -3242,6 +3644,7 @@ def test_study_feedback_exam_save_and_history_navigation(browser_stack, theme):
 
     browser.navigate(quiz_url)
     _wait_for_quiz_mode_controls(browser)
+    _explicitly_discard_fixture_checkpoint(browser)
     browser.click(".exam-mode-btn")
     exam_recovery_key = browser.evaluate("quizRecoveryController.storageKey")
     browser.wait_for("document.querySelectorAll('#choices .choice').length === 2")
@@ -3267,6 +3670,165 @@ def test_study_feedback_exam_save_and_history_navigation(browser_stack, theme):
     browser.wait_for("document.body.textContent.includes('Browser Critical Workflow')")
 
 
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+def test_text_import_blocks_incomplete_quiz_then_corrected_exam_saves(browser_stack, tmp_path):
+    """Neither text entry point silently omits a row or picks a conflicting key."""
+    browser = browser_stack.browser
+    base = browser_stack.base_url
+    data = browser_stack.data_root
+    database = data / "results.db"
+    first = "1. What is two plus two?\nA. Three\nB. Four\nC. Five\nD. Six\nCorrect Answer: B"
+    second = "2. Which color is grass?\nA. Red\nB. Green\nC. Blue\nD. Yellow"
+    mixed = first + "\n\n" + second
+    valid = mixed + "\nCorrect Answer: B"
+    conflict = valid + "\nCorrect Answer: C"
+    title = "Corrected text bank"
+    previous = _database_value(database, "SELECT COUNT(*) FROM quizzes")
+
+    def upload(source):
+        file = tmp_path / "bank.txt"
+        file.write_text(source, encoding="utf-8")
+        browser.navigate(base + "/upload")
+        browser.wait_for("document.querySelector('form[action=\"/process\"] [name=csrf_token]')")
+        browser.evaluate(f"document.querySelector('[name=quiz_title]').value={json.dumps(title)}")
+        browser.set_files("[name=file]", [str(file)])
+        browser.click("form[action='/process'] button[type=submit]")
+
+    for source, diagnostic, number in (
+        (conflict, "Conflicting answer keys", 2),
+        (mixed, "No correct answer found", 2),
+        (first.split("\nCorrect Answer:")[0], "No correct answer found", 1),
+    ):
+        upload(source)
+        browser.wait_for("document.querySelector('.parse-failed-card li')")
+        message = browser.evaluate("document.querySelector('.parse-failed-card').textContent")
+        assert "No quiz was saved" in message and diagnostic in message
+        assert f"Question {number}" in message
+        assert _database_value(database, "SELECT COUNT(*) FROM quizzes") == previous
+
+    browser.navigate(base + "/paste")
+    browser.wait_for("document.querySelector('form[action=\"/preview_paste\"] [name=csrf_token]')")
+    browser.evaluate(
+        f"document.querySelector('[name=quiz_title]').value={json.dumps(title)};"
+        f"document.querySelector('[name=quiz_text]').value={json.dumps(mixed)};true"
+    )
+    browser.click("form[action='/preview_paste'] button[type=submit]")
+    browser.wait_for("document.querySelector('form[action=\"/process_paste\"]')")
+    browser.click("form[action='/process_paste'] button[type=submit]")
+    browser.wait_for("document.querySelector('[aria-labelledby=pasteRetryHeading] li')")
+    assert "Question 2" in browser.evaluate("document.querySelector('[aria-labelledby=pasteRetryHeading] li').textContent")
+    assert "No quiz was saved" in browser.evaluate("document.querySelector('#pasteRetryDetails').textContent")
+    assert browser.evaluate("document.querySelector('[name=quiz_text]').value") == mixed
+    assert _database_value(database, "SELECT COUNT(*) FROM quizzes") == previous
+
+    upload(valid)
+    browser.wait_for("location.pathname === '/library'")
+    registry = json.loads((data / "config/quizzes.json").read_text(encoding="utf-8"))
+    entry = next(item for item in registry if item["title"] == title)
+    saved = json.loads((data / "data" / Path(entry["html"]).with_suffix(".json").name).read_text(encoding="utf-8"))
+    assert [(row["question"], row["correct"]) for row in saved] == [
+        ("What is two plus two?", ["B"]), ("Which color is grass?", ["B"]),
+    ]
+    assert _database_value(database, "SELECT COUNT(*) FROM questions WHERE quiz_id=?", (entry["id"],)) == 2
+
+    browser.navigate(base + "/quizzes/" + entry["html"])
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".exam-mode-btn")
+    for index, (question, answer) in enumerate((("two plus two", "Four"), ("color is grass", "Green"))):
+        browser.wait_for(f"document.getElementById('qText').textContent.includes({json.dumps(question)})")
+        choice = browser.evaluate(
+            f"[...document.querySelectorAll('#choices .choice')].find(n=>n.textContent.includes({json.dumps(answer)})).dataset.index"
+        )
+        browser.click(f"#choices .choice[data-index='{choice}']")
+        if index == 0:
+            browser.click("#nextBtn")
+    browser.evaluate("window.confirm = () => true; true")
+    browser.click("#submitBtn")
+    browser.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
+    assert "Score: 2 / 2 (100%)" in browser.evaluate("document.getElementById('result').textContent")
+    assert _database_value(
+        database, "SELECT COUNT(*) FROM attempts WHERE quiz_id=? AND score=2 AND total=2", (entry["id"],)
+    ) == 1
+
+
+def test_paused_exam_blocks_actions_and_recovers_keyboard_focus(browser_stack):
+    """Only the deliberate answer after Resume should count on the registered quiz."""
+    browser = browser_stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    url = browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"]
+    database = browser_stack.data_root / "results.db"
+    browser.navigate(url)
+    browser.activate()
+    browser.wait_for("document.hasFocus()")
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".exam-mode-btn")
+    browser.wait_for("examMode && examTimer !== null")
+    browser.click("#pauseBtn")
+    remaining = browser.evaluate("timeRemaining")
+
+    for recovered in (False, True):
+        if recovered:
+            browser.navigate(url)
+            browser.wait_for("document.querySelector('.quiz-recovery-resume') !== null")
+            browser.click(".quiz-recovery-resume")
+        browser.wait_for("paused && document.querySelector('#pauseOverlay.show') !== null")
+        # On the original page, Tab from Pause reached answer A behind the overlay.
+        resume_focused = browser.evaluate("document.activeElement.matches('#pauseOverlay button')")
+        browser.press_key("\ue004")
+        inside_quiz = browser.evaluate("document.activeElement.closest('#quizWrapper') !== null")
+        if inside_quiz:
+            browser.press_key("\ue007")  # Reproduce the original unwanted selection.
+        assert browser.evaluate("userAnswers") == {}
+        assert not inside_quiz
+        assert resume_focused
+        assert browser.evaluate("document.getElementById('quizWrapper').inert")
+
+        # Exercise the handlers too, including forced submission, independently of inert.
+        browser.evaluate("selectChoice(0); next(); true")
+        assert browser.evaluate("({index, userAnswers})") == {"index": 0, "userAnswers": {}}
+        browser.evaluate("window.confirm = () => { throw Error('Paused submit prompted'); }; true")
+        browser.evaluate("submitQuiz()")
+        browser.evaluate("submitQuiz(true)")
+        assert browser.evaluate("paused && examTimer !== null && !pendingExamAttempt")
+        # Observe at least one full countdown interval in each paused state.
+        start = browser.evaluate("performance.now()")
+        browser.wait_for(f"performance.now() - {start} > 1100")
+        assert browser.evaluate("timeRemaining") == remaining
+
+    browser.evaluate("document.querySelector('#pauseOverlay button').focus(); true")
+    browser.press_key("\ue007")
+    browser.wait_for("!paused && document.activeElement.id === 'pauseBtn'")
+    browser.wait_for(f"timeRemaining < {remaining}")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('#choices .choice[data-index=\"0\"]')")
+    browser.click("#nextBtn")
+    browser.click("#pauseBtn")
+    browser.evaluate("prev(); true")
+    assert browser.evaluate("index") == 1
+    browser.press_key("\ue007")
+    browser.wait_for("!paused && document.activeElement.id === 'pauseBtn'")
+    browser.press_key("\ue004")
+    browser.press_key("\ue004")
+    browser.press_key("\ue007")
+    _assert_answer_focus(browser, ".choice[data-index='1'][aria-pressed=true]")
+    assert browser.evaluate("userAnswers") == {"q1": [1]}
+
+    browser.evaluate("window.confirm = () => true; true")
+    browser.click("#submitBtn")
+    browser.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
+    assert "Score: 1 / 2 (50%)" in browser.evaluate("document.getElementById('result').textContent")
+    with sqlite3.connect(database) as conn:
+        attempts = conn.execute(
+            "SELECT id, score, total, percent FROM attempts WHERE quiz_id = ? AND id != ?",
+            (browser_stack.metadata["critical_id"], "browser-anki-missed-attempt"),
+        ).fetchall()
+        assert [row[1:] for row in attempts] == [(1, 2, 50)]
+        assert conn.execute(
+            "SELECT attempt_question_number, selected_letters, correct_letters "
+            "FROM missed_questions WHERE attempt_id = ?", (attempts[0][0],)
+        ).fetchall() == [(1, "", "A")]
+
+
 def test_study_feedback_waits_for_deferred_recovery_initialization(browser_stack):
     """Question-array availability does not mean the mode controls are ready."""
     b = browser_stack.browser
@@ -3274,23 +3836,33 @@ def test_study_feedback_waits_for_deferred_recovery_initialization(browser_stack
     state = {'visits': 0, 'interception': None, 'held': False, 'observations': []}
     blocked = []
     url = browser_stack.base_url + '/api/study/quiz/' + str(browser_stack.metadata['critical_id'])
+    recovery_url = url + '?recover=1'
 
     def record():
         raw = receive()
         event = json.loads(raw)
         if event.get('method') == 'network.beforeRequestSent' and event['params'].get('isBlocked'):
-            blocked.append(event['params']['request']['request'])
+            request = event['params']['request']
+            blocked.append((request['request'], request['url']))
         return raw
 
-    def request_arrived():
+    def request_arrived(expected_url):
         deadline = time.monotonic() + 6
         while not blocked and time.monotonic() < deadline:
             b.evaluate('true')
-        assert blocked, 'Expected the controlled Study-status request'
+        assert blocked, f'Expected intercepted Study request: {expected_url}'
+        assert blocked[0][1] == expected_url
 
     def release():
-        b.command('network.continueRequest', {'request': blocked.pop(0)})
+        b.command('network.continueRequest', {'request': blocked.pop(0)[0]})
         state['held'] = False
+
+    def finish_delayed_recovery():
+        release()
+        # Intercept only the startup pair; later mode changes may legitimately
+        # request the same status resource again.
+        b.command('network.removeIntercept', {'intercept': state['interception']})
+        state['interception'] = None
 
     def observed_navigate(target):
         if '/quizzes/' in target:
@@ -3299,15 +3871,15 @@ def test_study_feedback_waits_for_deferred_recovery_initialization(browser_stack
                 b.command('session.subscribe', {'events': ['network.beforeRequestSent'], 'contexts': [b.context]})
                 state['interception'] = b.command('network.addIntercept', {
                     'phases': ['beforeRequestSent'], 'contexts': [b.context],
-                    'urlPatterns': [{'type': 'string', 'pattern': url}],
+                    'urlPatterns': [{'type': 'string', 'pattern': address} for address in (url, recovery_url)],
                 })['intercept']
                 b._receive_text = record
         result = navigate(target)
         if state['visits'] == 2 and state['interception']:
-            request_arrived()
+            request_arrived(url)
             release()  # The initial readiness check succeeds.
             wait('quiz.length === 2')
-            request_arrived()  # Hold the subsequent durable-recovery lookup.
+            request_arrived(recovery_url)  # Hold the subsequent durable-recovery lookup.
             state['held'] = True
             observation = b.evaluate("({questions:quiz.length,recoveryReady:quizRecoveryReady,examDisabled:document.querySelector('.exam-mode-btn').disabled})")
             assert observation == {'questions': 2, 'recoveryReady': False, 'examDisabled': True}
@@ -3316,7 +3888,7 @@ def test_study_feedback_waits_for_deferred_recovery_initialization(browser_stack
 
     def observed_wait(expression, timeout=6.0):
         if state['held'] and 'quizRecoveryReady' in expression:
-            release()
+            finish_delayed_recovery()
         return wait(expression, timeout)
 
     def observed_click(selector):
@@ -3325,7 +3897,7 @@ def test_study_feedback_waits_for_deferred_recovery_initialization(browser_stack
             # With the pre-fix array-only wait this disabled click is ignored.
             # Release loading, without supplying a second click or a result.
             state['observations'].append(b.evaluate("({ignoredClick:!examMode,quizHidden:document.getElementById('quiz').classList.contains('hidden')})"))
-            release()
+            finish_delayed_recovery()
             wait("quizRecoveryReady && !document.querySelector('.exam-mode-btn').disabled")
         return result
 
@@ -3477,7 +4049,7 @@ def test_quiz_recovery_preserves_failed_study_event_identity_until_explicit_resu
 
     browser.navigate(quiz_url)
     browser.wait_for("document.querySelector('.quiz-recovery-resume') !== null")
-    assert browser.evaluate("document.querySelector('.quiz-recovery-resume').textContent") == "Resume and retry saves"
+    _assert_modes_preserve_checkpoint(browser, "Resume and retry saves")
     assert _database_value(
         browser_stack.data_root / "results.db",
         "SELECT COUNT(*) FROM learning_events WHERE quiz_id = ? AND event_type = 'study_answer'", (quiz_id,),
@@ -3957,7 +4529,10 @@ def test_final_study_answer_save_failure_keeps_recovery(browser_stack):
     assert "This browser" in recovery_copy
 
 
-def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement(browser_stack):
+@pytest.mark.parametrize("legacy_paused,request_reached_server", [(False, False), (False, True), (True, True)])
+def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement(
+    browser_stack, legacy_paused, request_reached_server
+):
     browser = browser_stack.browser
     quiz_id = browser_stack.metadata["critical_id"]
     quiz_url = f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}"
@@ -3973,8 +4548,10 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
     browser.wait_for("quizRecoveryReady === true")
     assert browser.evaluate(
         "window.__recoveryFetch = window.fetch.bind(window);"
-        "window.fetch = async (...args) => { const response = await window.__recoveryFetch(...args);"
-        "if (String(args[0]).includes('/record_attempt')) throw new Error('simulated lost acknowledgement');"
+        "window.fetch = async (...args) => { const isAttempt = String(args[0]).includes('/record_attempt');"
+        f"if (isAttempt && {json.dumps(not request_reached_server)}) throw new Error('simulated failed request');"
+        "const response = await window.__recoveryFetch(...args);"
+        "if (isAttempt) throw new Error('simulated lost acknowledgement');"
         "return response; }; true"
     ) is True
     browser.click(".exam-mode-btn")
@@ -3991,11 +4568,16 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
     _wait_for_database_value(
         browser_stack.data_root / "results.db",
         f"SELECT COUNT(*) FROM attempts WHERE quiz_id = {int(quiz_id)}",
-        attempts_before + 1,
+        attempts_before + int(request_reached_server),
     )
 
+    if legacy_paused:
+        # Simulate the older player's paused flag when pagehide snapshots a submitted exam.
+        browser.evaluate("paused = true")
     browser.navigate(quiz_url)
     browser.wait_for("document.querySelector('.quiz-recovery-resume')?.textContent.includes('Finish Saving')")
+    assert browser.evaluate(f"JSON.parse(localStorage.getItem({json.dumps(storage_key)})).timer.paused") is legacy_paused
+    _assert_modes_preserve_checkpoint(browser, "Finish Saving Submitted Attempt")
     assert browser.evaluate(
         "window.__recoveryFetch = window.fetch.bind(window);"
         "window.fetch = (...args) => {"
@@ -4016,7 +4598,7 @@ def test_quiz_recovery_resends_one_exact_exam_attempt_after_lost_acknowledgement
     browser.evaluate("window.__releaseReadiness();true")
     browser.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
     assert browser.evaluate("JSON.parse(window.__recoveryRetryPayload)") == original_payload
-    assert browser.evaluate("window.__recoveryRetryResponse.already_recorded") is True
+    assert browser.evaluate("Boolean(window.__recoveryRetryResponse.already_recorded)") is request_reached_server
     assert _database_value(
         browser_stack.data_root / "results.db", "SELECT COUNT(*) FROM attempts WHERE id = ?", (attempt_id,)
     ) == 1
@@ -4096,7 +4678,11 @@ def test_quiz_recovery_rejects_bad_state_and_enforces_single_writer(browser_stac
     ) is True
     browser.navigate(quiz_url)
     browser.wait_for("quizRecoveryReady === true")
-    assert browser.evaluate("document.querySelector('.quiz-recovery-panel')") is None
+    assert browser.evaluate("document.querySelector('.quiz-recovery-panel').textContent.includes('older quiz revision')")
+    assert browser.evaluate("document.querySelector('.quiz-recovery-resume')") is None
+    assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") is not None
+    browser.evaluate("window.confirm = () => true")
+    browser.click(".quiz-recovery-start-over")
     assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") is None
 
     browser.click(".exam-mode-btn")
@@ -4389,23 +4975,37 @@ def test_quiz_recovery_fingerprint_invalidation_tracks_playable_content_not_titl
     assert fingerprints["base"] == fingerprints["identical"] == fingerprints["title"]
     assert len({fingerprints[name] for name in ("base", "question", "reorder", "matching", "hotspot", "timer")}) == 6
 
-    quiz_url = f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['recovery_html']}"
-    artifact = browser_stack.data_root / "data" / browser_stack.metadata["recovery_json"]
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 2)
+    quiz_url = f"{browser_stack.base_url}/quizzes/{html}"
+    artifact = browser_stack.data_root / "data" / Path(html).with_suffix(".json").name
     original_bytes = artifact.read_bytes()
     try:
         browser.navigate(quiz_url)
         browser.wait_for("quizRecoveryReady === true")
-        browser.click(".study-mode-btn")
-        browser.wait_for("(!durableStudySupported || durableStudySession !== null) && !document.getElementById('quiz').classList.contains('hidden')")
+        browser.click(".exam-mode-btn")
+        browser.wait_for("quizRecoveryController.ownsState && !document.getElementById('quiz').classList.contains('hidden')")
         browser.click("#choices .choice[data-index='0']")
         storage_key = browser.evaluate("quizRecoveryController.storageKey")
-        browser.navigate(f"{browser_stack.base_url}/")
+        browser.wait_for("localStorage.getItem(quizRecoveryController.storageKey) !== null")
+        old_checkpoint = browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})")
+        assert old_checkpoint is not None
+        browser.navigate(f"{browser_stack.base_url}/library")
+        browser.evaluate(f"localStorage.setItem({json.dumps(storage_key)}, {json.dumps(old_checkpoint)}); true")
         changed = json.loads(original_bytes.decode("utf-8"))
         changed[0]["question"] = "Materially changed recovery question"
         artifact.write_text(json.dumps(changed), encoding="utf-8")
         browser.navigate(quiz_url)
         browser.wait_for("quizRecoveryReady === true")
-        assert browser.evaluate("document.querySelector('.quiz-recovery-panel')") is None
+        assert browser.evaluate("document.querySelector('.quiz-recovery-panel').textContent.includes('older quiz revision')")
+        assert browser.evaluate("document.querySelector('.quiz-recovery-resume, #durableStudyResume button')") is None
+        assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") == old_checkpoint
+        browser.click(".study-mode-btn")
+        assert browser.evaluate("document.querySelector('#quizRecoveryNotice').textContent.includes('Nothing was discarded')")
+        browser.evaluate("window.confirm = () => false")
+        browser.click(".quiz-recovery-start-over")
+        assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") == old_checkpoint
+        browser.evaluate("window.confirm = () => true")
+        browser.click(".quiz-recovery-start-over")
         assert browser.evaluate(f"localStorage.getItem({json.dumps(storage_key)})") is None
     finally:
         artifact.write_bytes(original_bytes)
@@ -4484,6 +5084,7 @@ def test_study_and_exam_quiz_shell_follow_each_theme(browser_stack):
             assert pre_quiz["mode"]["right"] <= pre_quiz["modeCard"]["right"]
             assert pre_quiz["heroColor"] == pre_quiz["shellText"]
 
+            _explicitly_discard_fixture_checkpoint(browser)
             browser.click(mode_selector)
             browser.wait_for("!document.getElementById('quiz').classList.contains('hidden')")
             shell = browser.evaluate(
@@ -4540,6 +5141,7 @@ def test_quiz_header_uses_site_heading_and_branded_title_across_modes_themes_and
             browser.set_viewport(1440, 1000)
             browser.navigate(quiz_url)
             browser.wait_for("quizRecoveryReady === true && quiz.length === 4")
+            _explicitly_discard_fixture_checkpoint(browser)
             browser.click(mode_selector)
             browser.wait_for("!document.getElementById('quiz').classList.contains('hidden')")
             for width in (1440, 1024, 760, 420):
@@ -4601,6 +5203,7 @@ def test_quiz_header_uses_site_heading_and_branded_title_across_modes_themes_and
         browser.set_viewport(420, 1000)
         browser.navigate(f"{browser_stack.base_url}/quizzes/{no_logo_name}")
         browser.wait_for("quizRecoveryReady === true && quiz.length === 4")
+        _explicitly_discard_fixture_checkpoint(browser)
         browser.click(mode_selector)
         browser.wait_for("!document.getElementById('quiz').classList.contains('hidden')")
         assert browser.evaluate(
@@ -4737,20 +5340,10 @@ def test_study_session_panel_is_study_only_and_contained_across_themes(browser_s
         "!document.getElementById('studyModeBadge').hidden"
     )
 
+    # Calling the same mode entry point cannot replace a restored active Study.
     browser.evaluate("startQuiz(true); true")
-    exam = browser.evaluate(
-        "(() => {const bar=document.querySelector('.top-bar');"
-        "const intro=document.getElementById('studySessionIntro');"
-        "const badge=document.getElementById('studyModeBadge');"
-        "const visible=id=>getComputedStyle(document.getElementById(id)).display!=='none';"
-        "return {introHidden:intro.hidden,badgeHidden:badge.hidden,"
-        "submit:visible('submitBtn'),timer:visible('timer'),pause:visible('pauseBtn'),"
-        "progressAfter:document.querySelector('.quiz-progress-card').previousElementSibling===bar};})()"
-    )
-    assert exam == {
-        "introHidden": True, "badgeHidden": True, "submit": True,
-        "timer": True, "pause": True, "progressAfter": True,
-    }
+    assert browser.evaluate("!examMode && !document.getElementById('studySessionIntro').hidden")
+    assert browser.evaluate("document.getElementById('quizRecoveryNotice').textContent.includes('Nothing was discarded')")
 
     browser.navigate(quiz_url)
     browser.wait_for("quizRecoveryReady === true && quiz.length === 4")
@@ -4770,6 +5363,120 @@ def test_study_session_panel_is_study_only_and_contained_across_themes(browser_s
         "introAbsent": True, "badgeAbsent": True, "submitInLeft": True,
         "timerInRight": True, "timerVisible": True, "progressAfter": True,
     }, fresh_exam
+
+
+@pytest.mark.parametrize("selections, expected", [
+    pytest.param([], """Correct Answer:
+(Correct answer not visible)
+
+My Answer:
+Not answered yet.""", id="unanswered"),
+    pytest.param([1], """Correct Answer:
+(Correct answer not visible)
+
+My Answer:
+C
+
+Feedback:
+✕ Not quite — try another answer.""", id="wrong"),
+    pytest.param([0], """Correct Answer:
+A
+
+My Answer:
+A
+
+Feedback:
+✓ Correct
+Only two is even here.""", id="correct"),
+    pytest.param([3, 0], """Correct Answer:
+(Correct answer not visible)
+
+My Answer:
+A, F
+
+Feedback:
+Keep going — select all correct answers.""", id="partial-multi"),
+    pytest.param([3, 0, 2], """Correct Answer:
+A, D, F
+
+My Answer:
+A, D, F
+
+Feedback:
+✓ Correct
+All three are divisible by two.""", id="correct-multi"),
+])
+def test_study_prompt_exact_copy_and_ai_review(browser_stack, selections, expected):
+    """Both actions must independently match the visible Study answer policy."""
+    browser = browser_stack.browser
+    multi = len(selections) > 1
+    question = {
+        "number": 1, "type": "choice", "question": "Which numbers are even?" if multi else "Which number is even?",
+        "choices": [
+            {"label": "A", "text": "Two", "is_correct": True},
+            {"label": "C", "text": "Three", "is_correct": False},
+        ],
+        "correct": ["A", "D", "F"] if multi else ["A"],
+        "explanation": "All three are divisible by two." if multi else "Only two is even here.",
+    }
+    if multi:
+        question["choices"].extend([
+            {"label": "D", "text": "Four", "is_correct": True},
+            {"label": "F", "text": "Six", "is_correct": True},
+        ])
+    published = subprocess.run(
+        [sys.executable, "-c", "import app,json,sys; print(app._publish_quiz('Study prompts', [json.load(sys.stdin)])[1])"],
+        input=json.dumps(question), cwd=ROOT, capture_output=True, text=True, timeout=20, check=True,
+        env={**os.environ, "QUIZAPP_DATA_DIR": str(browser_stack.data_root), "DLMS_NO_BROWSER": "1"},
+    )
+    browser.navigate(browser_stack.base_url + "/quizzes/" + published.stdout.splitlines()[-1])
+    browser.wait_for("quizRecoveryReady && studyAIConfig !== null")
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null && document.querySelector('#choices .choice')")
+    for position in selections:
+        browser.click(f"#choices .choice[data-index='{position}']")
+    browser.wait_for("studyLearningEventSaves.size === 0")
+
+    # Capture the async clipboard and synchronous textarea paths independently.
+    browser.evaluate("""
+        studyAIConfig = {ai_helper_enabled:true, ai_provider:'local', ai_custom_url:location.origin};
+        window.promptCopies = []; window.promptReviews = []; window.promptOpens = [];
+        window.open = url => { promptOpens.push(url); return null; };
+        Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+            writeText: async text => { promptCopies.push(text); }
+        }});
+        document.execCommand = command => {
+            if (command !== 'copy') return false;
+            promptReviews.push(document.activeElement.value);
+            return true;
+        };
+        true
+    """)
+    browser.click("#studyCopyBtn")
+    browser.wait_for("document.getElementById('questionCopyStatus').textContent === 'Copied to clipboard'")
+    assert browser.evaluate("promptOpens") == []
+    browser.click("#studyAiBtn")
+    browser.wait_for("promptOpens.length === 1 && studyLearningEventSaves.size === 0")
+
+    body = ("Which numbers are even?\n\nAnswer Choices:\nA. Two\nC. Three\nD. Four\nF. Six"
+            if multi else "Which number is even?\n\nAnswer Choices:\nA. Two\nC. Three")
+    prompt = """I am studying this question and want help understanding it.
+
+Please:
+1. Explain the core concept being tested in simple terms.
+2. Identify the correct answer.
+3. Explain why the correct answer is correct.
+4. Briefly explain why the other answer choices are not the best answer.
+5. Keep the explanation concise and beginner-friendly, and offer to go deeper if I ask.
+
+---
+
+Question
+---------------------
+""" + body + "\n\n" + expected
+    assert browser.evaluate("({copy: promptCopies, review: promptReviews})") == {
+        "copy": [prompt], "review": [prompt],
+    }
 
 
 def test_quiz_question_tools_share_prompt_and_preserve_attempt_state(browser_stack):
@@ -4799,6 +5506,7 @@ def test_quiz_question_tools_share_prompt_and_preserve_attempt_state(browser_sta
     browser.wait_for("document.getElementById('reviewMarkStatus')?.textContent.includes('cannot verify its source')")
     assert browser.evaluate("[...studyAnkiSelections]") == [0]
     assert browser.evaluate("reviewMarkContext === null && reviewMarkPending === null")
+    assert browser.evaluate("window.__toolCalls.requests") == []
     assert _database_value(browser_stack.data_root / 'results.db', 'SELECT count(*) FROM review_marks') == 0
     browser.click("#choices .choice[data-index='1']")
     browser.wait_for("[...studyLearningEventSaves.values()].every(record => record.state === 'failed')")
@@ -4862,6 +5570,7 @@ def test_quiz_question_tools_share_prompt_and_preserve_attempt_state(browser_sta
 
     browser.navigate(f"{quiz_url}?exam=1")
     browser.wait_for("quizRecoveryReady === true")
+    _explicitly_discard_fixture_checkpoint(browser)
     browser.click(".exam-mode-btn")
     assert browser.evaluate("getComputedStyle(document.getElementById('questionTools')).display") == "none"
     assert browser.evaluate("(() => {try {buildCurrentQuestionAIPrompt();return false}catch(error){return true}})()") is True
@@ -4990,13 +5699,24 @@ def test_quiz_question_copy_uses_real_legacy_fallback_when_clipboard_api_is_unav
 def test_quiz_question_tools_wrap_across_themes_and_widths(browser_stack):
     browser = browser_stack.browser
     quiz_url = f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}"
+    study_session_id = None
     for theme in ("light", "dark", "purple-gold", "maroon-gold", "ethereal"):
         browser.navigate(f"{browser_stack.base_url}/settings")
         _set_theme(browser, theme)
         browser.navigate(quiz_url)
-        browser.wait_for("quizRecoveryReady === true")
-        browser.click(".study-mode-btn")
-        browser.wait_for("(!durableStudySupported || durableStudySession !== null) && !document.getElementById('quiz').classList.contains('hidden')")
+        _wait_for_quiz_mode_controls(browser)
+        if study_session_id is None:
+            browser.click(".study-mode-btn")
+        else:
+            # Reloading after a theme change keeps the real browser checkpoint.
+            # Resume the same Study instead of attempting a conflicting new mode.
+            browser.wait_for("document.querySelector('.quiz-recovery-panel:not([hidden]) .quiz-recovery-resume')")
+            browser.click(".quiz-recovery-resume")
+        browser.wait_for("durableStudySession !== null && !examMode && !document.getElementById('quiz').classList.contains('hidden')")
+        session_id = browser.evaluate("durableStudySession.id")
+        assert session_id
+        assert study_session_id in (None, session_id)
+        study_session_id = session_id
         browser.evaluate("quiz[0].question='Long question '+ 'W'.repeat(180);renderQuestion();true")
         for width in (1440, 1024, 760, 420):
             browser.set_viewport(width, 900)
@@ -5055,6 +5775,11 @@ def test_anki_summary_cards_across_themes_and_widths(browser_stack):
                 "probe.style.color = `var(${name})`; document.body.appendChild(probe);"
                 "const result = getComputedStyle(probe).color; probe.remove(); return result; };"
                 "return {text:card.textContent.replace(/\\s+/g,' ').trim(),"
+                "missedTotal:card.querySelector('.anki-missed-summary-total strong').textContent.trim(),"
+                "metrics:items.map(item => [item.querySelector('strong').textContent.trim(),"
+                "item.querySelector('span').textContent.trim()]),"
+                "skippedNotice:[...document.querySelectorAll('p')].map(item=>item.innerText)"
+                ".find(text=>text.includes('recorded misses across all quizzes left out')), "
                 "itemCount:items.length, associated:items.every(item => "
                 "Boolean(item.querySelector('strong') && item.querySelector('span'))),"
                 "overflow:card.scrollWidth > card.clientWidth,"
@@ -5074,13 +5799,25 @@ def test_anki_summary_cards_across_themes_and_widths(browser_stack):
                 "metricColors:items.map(item => getComputedStyle(item.querySelector('strong')).color),"
                 "heading:resolve('--theme-heading')}; })()"
             )
-            assert "Questions ever missed" in summary["text"]
-            assert "not yet revisited" in summary["text"]
-            assert "revisited later" in summary["text"]
+            assert "Current missed-question cards" in summary["text"]
+            assert "recovery not verified" in summary["text"]
+            assert "verified recovered later" in summary["text"]
             assert "missed more than once" in summary["text"]
             assert "Repeat count overlaps revisit status." in summary["text"]
             assert summary["itemCount"] == 3
-            assert summary["labels"] == ["Quizzes", "Questions ever missed", "Law Flashcards"]
+            assert summary["labels"] == ["Quizzes", "Current missed-question cards", "Law Flashcards"]
+            # The shared fixture contains two historical misses without
+            # current question-revision evidence. Neither is a verified card.
+            assert summary["missedTotal"] == "0"
+            assert summary["metrics"] == [
+                ["0", "recovery not verified"],
+                ["0", "verified recovered later"],
+                ["0", "missed more than once"],
+            ]
+            assert summary["skippedNotice"] == (
+                "2 recorded misses across all quizzes left out: DLMS could not confirm a current, "
+                "gradable question. Use Exam History to export original cards as taken."
+            )
             assert summary["lawCount"] == str(custom_law_count) == "3"
             assert summary["associated"] is True
             assert summary["overflow"] is False
@@ -5338,6 +6075,59 @@ def test_manual_quiz_choice_labels_are_readable_across_themes(browser_stack):
     ) == 200
 
 
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_starter_quiz_keyboard_and_explicit_build(browser_stack, theme):
+    browser, base = browser_stack.browser, browser_stack.base_url
+    db = browser_stack.data_root / "results.db"
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(base + "/settings/appearance")
+    _set_theme(browser, theme)
+    browser.navigate(base + "/")
+    browser.activate()
+    browser.wait_for("document.querySelector('#dailyReviewEmpty [data-dashboard-primary]')"
+                     " && document.querySelector('#recentActivity').getAttribute('aria-busy') === 'false'")
+    text = browser.evaluate("document.body.innerText")
+    assert "Welcome to DLMS." in text and "Try the sample quiz" in text
+    assert "Continue your quiz sequence" not in text and "Browse Quiz Library" not in text
+    for width, height in ((390, 844), (1366, 768)):
+        browser.set_viewport(width, height)
+        browser.wait_for("!document.getAnimations().some(a => a.playState === 'running'"
+                         " && a.effect.getTiming().iterations !== Infinity)")
+        assert browser.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert browser.evaluate("""(() => {
+            const action = document.querySelector('#dailyReviewEmpty .daily-review-action');
+            const rect = action.getBoundingClientRect();
+            return rect.bottom <= innerHeight && action.contains(document.elementFromPoint(
+                rect.left + rect.width / 2, rect.top + rect.height / 2));
+        })()""")
+        output = os.environ.get("DLMS_PRESENTATION_CAPTURE_DIR")
+        if output:
+            shot = browser.command("browsingContext.captureScreenshot", {"context": browser.context})
+            (Path(output) / f"starter-{theme}-{width}.png").write_bytes(base64.b64decode(shot["data"]))
+    browser.evaluate("document.querySelector('#dailyReviewEmpty a[href=\"/upload\"]').focus(); true")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('#dailyReviewEmpty a:focus-visible')"
+                            " && document.activeElement.href.endsWith('/paste?sample=1')")
+    browser.press_key("\ue007")
+    browser.wait_for_page_ready("location.pathname === '/paste'")
+    assert browser.evaluate("document.querySelector('[name=quiz_title]').value") == "Sample Quiz"
+    sample = (ROOT / "release_assets/sample_quiz.txt").read_text(encoding="utf-8").strip()
+    assert browser.evaluate("document.querySelector('[name=quiz_text]').value.trim()") == sample
+    browser.click('form[action="/preview_paste"] button[type=submit]')
+    browser.wait_for_page_ready("location.pathname === '/preview_paste'")
+    assert "Preview Text Cleanup" in browser.evaluate("document.body.innerText")
+    assert _database_value(db, "SELECT COUNT(*) FROM quizzes") == 0
+    browser.click('form[action="/process_paste"] button[type=submit]')
+    browser.wait_for_page_ready("location.pathname === '/library'")
+    assert _database_value(db, "SELECT COUNT(*) FROM quizzes") == 1
+    assert _database_value(db, "SELECT COUNT(*) FROM questions") == 10
+    browser.navigate(base + "/")
+    browser.wait_for("document.querySelector('.dashboard-quiz-sequence')")
+    assert "Welcome back." in browser.evaluate("document.body.innerText")
+    assert browser.evaluate("document.getElementById('starterQuiz') === null")
+
+
 def test_paste_preview_diff_is_inert_and_fix_preserves_state(browser_stack):
     browser = browser_stack.browser
     base = browser_stack.base_url
@@ -5488,7 +6278,7 @@ def test_paste_quiz_and_preview_readability_across_themes(browser_stack, tmp_pat
             + "; form.requestSubmit(); return true; })()"
         ) is True
         browser.wait_for(
-            "document.querySelector('.hero-title')?.textContent.includes('Preview Quiz Before Building')"
+            "document.querySelector('.hero-title')?.textContent.includes('Preview Text Cleanup')"
         )
         preview_styles = browser.evaluate(
             "(() => {"
@@ -5761,7 +6551,7 @@ def test_reset_remove_destructive_controls_requests_and_failure_recovery(browser
         "calls": [{"url": "/api/clear_db_history", "method": "POST"}],
         "confirms": [
             "Clear all saved quiz attempts and missed-question history?\n\n"
-            "Your quizzes will remain available.\n\n"
+            "Your quizzes will remain available, but pending Exam submissions from open tabs cannot be saved afterward.\n\n"
             "Create a backup first if you may need this history later."
         ],
         "status": "Saved attempt and missed-question history cleared.",
@@ -5972,6 +6762,8 @@ def test_backup_limit_guidance_layout_themes(browser_stack):
 
 def test_restore_failure_guidance_layout_themes(browser_stack):
     browser = browser_stack.browser
+    backup_dir = browser_stack.data_root / "backups"
+    initial_backups = set(backup_dir.glob("*.zip"))
     for theme in ("light", "dark", "purple-gold", "maroon-gold", "ethereal"):
         browser.navigate(f"{browser_stack.base_url}/settings/backup")
         _set_theme(browser, theme)
@@ -5980,13 +6772,21 @@ def test_restore_failure_guidance_layout_themes(browser_stack):
             browser.navigate(f"{browser_stack.base_url}/settings/backup")
             browser.wait_for("window.dlmsCsrfToken")
             browser.evaluate("(() => {const form=document.createElement('form');form.method='POST';form.action='/settings/backup/restore/confirm/'+'0'.repeat(32);const input=document.createElement('input');input.name='csrf_token';input.value=window.dlmsCsrfToken;form.append(input);document.body.append(form);form.submit();return true})()")
-            browser.wait_for("document.querySelector('.settings-critical-panel')?.textContent.includes('before changing live data')")
+            browser.wait_for_page_ready("document.querySelector('h1')?.textContent === 'Restore confirmation unavailable'")
+            assert browser.evaluate("performance.getEntriesByType('navigation')[0].responseStatus") == 410
+            assert browser.evaluate("document.querySelector('.settings-critical-panel span').textContent") == (
+                "This restore confirmation has expired, was canceled, or was already used. "
+                "This request did not start another restore. Prepare a new restore from your backup ZIP."
+            )
+            assert browser.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"), (theme, width)
+            assert _theme_contrast_snapshot(browser, {"stale": ".settings-critical-panel span"})["stale"]["contrast"] >= 4.5
             # Service/integration tests establish this outcome. Exercise the same
             # error panel with the longest recovery guidance for layout coverage.
             browser.evaluate("document.querySelector('.settings-critical-panel span').textContent='Recovery is still required. DLMS could not confirm a complete recovery; live data may be partially restored. Stop making changes and keep the safety backup and retained recovery journal in the DLMS data folder. After checking disk space and data-folder access, restart DLMS to retry automatic recovery. If it still fails, seek help with your DLMS version and this message; do not delete recovery files or run a reset.';true")
             assert browser.evaluate("document.documentElement.scrollWidth<=window.innerWidth+1"), (theme, width)
             contrast = _theme_contrast_snapshot(browser, {"recovery": ".settings-critical-panel span"})
             assert contrast["recovery"]["contrast"] >= 4.5, (theme, width, contrast)
+    assert set(backup_dir.glob("*.zip")) == initial_backups
 
 
 def test_system_tools_rebuild_workflow_states_csrf_and_text_rendering(browser_stack):
@@ -6207,8 +7007,8 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
         "menuLabel:document.getElementById('menuButton').getAttribute('aria-label'),"
         "menuControls:document.getElementById('menuButton').getAttribute('aria-controls'),"
         "dialogHidden:document.getElementById('deletePackDialog').hidden,"
-        "dialogRole:document.querySelector('.content-pack-delete-dialog').getAttribute('role'),"
-        "dialogModal:document.querySelector('.content-pack-delete-dialog').getAttribute('aria-modal'),"
+        "dialogRole:document.getElementById('deletePackDialog').getAttribute('role'),"
+        "dialogModal:document.getElementById('deletePackDialog').getAttribute('aria-modal'),"
         "importCsrf:document.querySelector(\"form[action='/content-packs/import'] input[name=csrf_token]\")?.value.length>0,"
         "deleteCsrf:document.querySelector(\"form[action='/content-packs/delete'] input[name=csrf_token]\")?.value.length>0"
         "}))()"
@@ -6296,6 +7096,29 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
     browser.click(".pack-more summary")
     browser.click(".content-pack-action.danger")
     browser.wait_for("!document.getElementById('deletePackDialog').hidden")
+    assert browser.evaluate("document.activeElement.id === 'deletePackCancel' && document.querySelector('#deletePackDialog').matches(':modal')")
+    tab = chr(0xE004)
+    browser.press_key(tab)
+    assert browser.evaluate("document.activeElement.type === 'submit' && document.activeElement.form.id === 'deletePackForm'")
+    browser.press_key(tab)
+    assert browser.evaluate("document.activeElement.name === 'confirm_delete'")
+    browser.command("input.performActions", {
+        "context": browser.context, "actions": [{
+            "type": "key", "id": "keyboard", "actions": [
+                {"type": "keyDown", "value": chr(0xE008)},
+                {"type": "keyDown", "value": tab}, {"type": "keyUp", "value": tab},
+                {"type": "keyUp", "value": chr(0xE008)},
+            ],
+        }],
+    })
+    browser.command("input.releaseActions", {"context": browser.context})
+    assert browser.evaluate("document.activeElement.type === 'submit' && document.activeElement.form.id === 'deletePackForm'")
+    browser.press_key(chr(0xE00C))  # Escape cancels and restores the exact opener.
+    assert browser.evaluate("!document.querySelector('#deletePackDialog').open && document.activeElement === document.querySelector('.content-pack-action.danger') && document.activeElement.closest('details').open")
+    assert pack_root.is_dir()
+
+    browser.press_key(chr(0xE007))  # Reopen from the same keyboard-focused button.
+    browser.wait_for("document.querySelector('#deletePackDialog').open && document.activeElement.id === 'deletePackCancel'")
     opened = browser.evaluate(
         "(() => {const dialog=document.getElementById('deletePackDialog');"
         "const checkbox=dialog.querySelector('input[name=confirm_delete]');checkbox.checked=true;"
@@ -6312,7 +7135,8 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
     browser.click("#deletePackDialog button[type=button]")
     assert browser.evaluate(
         "document.getElementById('deletePackDialog').hidden && "
-        "!document.querySelector('#deletePackDialog input[name=confirm_delete]').checked"
+        "!document.querySelector('#deletePackDialog input[name=confirm_delete]').checked && "
+        "document.activeElement === document.querySelector('.content-pack-action.danger') && document.activeElement.closest('details').open"
     ) is True
 
     browser.evaluate(
@@ -6344,6 +7168,24 @@ def test_content_pack_catalog_detail_dialog_navigation_and_escaping(browser_stac
         "exportHref": f"/content-packs/export/{encoded_folder}",
         "injected": False,
     }
+
+    # Ordinary confirmed deletion redirects to a surviving success target.
+    target = browser_stack.data_root / "content_packs" / "browser-delete-target"
+    shutil.copytree(pack_root, target)
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    manifest.update(id="browser_delete_target", name="Browser Delete Target")
+    (target / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    browser.navigate(f"{base_url}/content-packs")
+    row = '[data-name="Browser Delete Target"]'
+    browser.click(f"{row} .pack-more summary")
+    browser.click(f"{row} .content-pack-action.danger")
+    browser.click("#deletePackDialog button[type=submit]")
+    assert target.is_dir() and browser.evaluate("document.querySelector('#deletePackDialog').open")
+    browser.click("#deletePackDialog input[name=confirm_delete]")
+    browser.click("#deletePackDialog button[type=submit]")
+    browser.wait_for("document.activeElement.matches('[data-pack-delete-result]')")
+    assert "browser-delete-target" in browser.evaluate("document.activeElement.textContent")
+    assert not target.exists() and pack_root.is_dir()
 
 
 def test_pack_manager_sorting_keeps_details_and_actions_with_packs(browser_stack):
@@ -6653,9 +7495,9 @@ def test_content_pack_detail_and_library_consistency_across_themes(browser_stack
             "bodyColor:getComputedStyle(body).backgroundColor,"
             "titleColor:getComputedStyle(title).color,titleWrap:getComputedStyle(title).overflowWrap,"
             "selectedBorder:getComputedStyle(selected).borderTopColor,"
-            "heroStatsGap:blockGap(hero,stats),statsSmartGap:blockGap(stats,smart),"
-            "smartToolbarGap:blockGap(smart,toolbar),"
-            "toolbarTipGap:blockGap(toolbar,tip),tipFolderGap:blockGap(tip,folder),"
+            "heroToolbarGap:blockGap(hero,toolbar),toolbarStatsGap:blockGap(toolbar,stats),"
+            "statsSmartGap:blockGap(stats,smart),"
+            "smartTipGap:blockGap(smart,tip),tipFolderGap:blockGap(tip,folder),"
             "folderFooterGap:blockGap(document.querySelector('.library-folder:last-child'),footer),"
             "focusVisibleSupported:CSS.supports('selector(:focus-visible)'),"
             "documentContained:document.documentElement.scrollWidth<=document.documentElement.clientWidth+1,"
@@ -6669,10 +7511,12 @@ def test_content_pack_detail_and_library_consistency_across_themes(browser_stack
         assert library["titleColor"] == library["heading"]
         assert library["titleWrap"] == "anywhere"
         assert library["selectedBorder"] == library["accent"]
-        assert library["heroStatsGap"] == 18
+        # The Library toolbar now follows the hero for faster access and
+        # keyboard order. Require the same measured spacing in the new order.
+        assert library["heroToolbarGap"] == 18
+        assert library["toolbarStatsGap"] == 18
         assert library["statsSmartGap"] == 18
-        assert library["smartToolbarGap"] == 18
-        assert 8 <= library["toolbarTipGap"] <= 12
+        assert 8 <= library["smartTipGap"] <= 12
         assert 8 <= library["tipFolderGap"] <= 12
         assert library["folderFooterGap"] == 18
         assert library["focusVisibleSupported"] is True
@@ -6691,20 +7535,78 @@ def test_content_pack_detail_and_library_consistency_across_themes(browser_stack
             "const footer=document.querySelector('.library-footer-actions');"
             "const gap=(before,after)=>Math.round(after.getBoundingClientRect().top-"
             "before.getBoundingClientRect().bottom);"
-            "return {heroStats:gap(hero,stats),statsSmart:gap(stats,smart),"
-            "smartToolbar:gap(smart,toolbar),"
+            "return {heroToolbar:gap(hero,toolbar),toolbarStats:gap(toolbar,stats),"
+            "statsSmart:gap(stats,smart),"
             "folderFooter:gap(folders.at(-1),footer),"
             "contained:document.documentElement.scrollWidth<=document.documentElement.clientWidth+1};})()"
         )
         assert desktop_gaps == {
-            "heroStats": 18,
+            "heroToolbar": 18,
+            "toolbarStats": 18,
             "statsSmart": 18,
-            "smartToolbar": 18,
             "folderFooter": 18,
             "contained": True,
         }
 
     set_theme(original_theme)
+
+
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+def test_content_pack_upload_reflows_and_keeps_validate_focusable(browser_stack, tmp_path):
+    """A native file input must not force the upload card wider than its pane."""
+    browser = browser_stack.browser
+    upload = tmp_path / ("narrow-viewport-synthetic-study-pack-" * 3 + ".zip")
+    with zipfile.ZipFile(upload, "w") as archive:
+        archive.writestr("DLMS_Study_reflow/manifest.json", json.dumps({
+            "schema_version": 1, "id": "study_reflow", "name": "Synthetic reflow pack",
+            "version": "1.0.0", "content_domain": "general",
+            "datasets": [{"id": "terms", "title": "Terms", "type": "matching", "path": "data/terms.json"}],
+            "image_datasets": [], "quiz_datasets": [],
+        }))
+        archive.writestr("DLMS_Study_reflow/data/terms.json", json.dumps({
+            "schema_version": 1, "id": "terms", "title": "Terms",
+            "source": {"organization": "DLMS test", "license": "CC0"},
+            "terms": [{"term": "Alpha", "definition": "First."}, {"term": "Beta", "definition": "Second."}],
+        }))
+    form = ".content-pack-upload-form"
+    file_input = form + " input[type=file]"
+    submit = form + " button[type=submit]"
+    pack_root = browser_stack.data_root / "content_packs"
+    baseline = {x.name for x in pack_root.iterdir()} if pack_root.exists() else set()
+    for viewport in (320, 360, 1280):
+        browser.set_viewport(viewport, 850)
+        browser.navigate(browser_stack.base_url + "/content-packs")
+        browser.wait_for(
+            "document.readyState === 'complete' && "
+            "document.querySelector('.content-pack-upload-form [name=csrf_token]')?.value.length > 0"
+        )
+        browser.activate()
+        browser.set_files(file_input, [str(upload)])
+        assert browser.evaluate(f"document.querySelector({json.dumps(form)}).checkValidity()")
+        bounds = browser.evaluate("""(() => {
+          const rect = selector => {
+            const x = document.querySelector(selector).getBoundingClientRect();
+            return {left:x.left,right:x.right,width:x.width};
+          };
+          return {screen:innerWidth, client:document.documentElement.clientWidth,
+            scroll:document.documentElement.scrollWidth, panel:rect('.content-pack-upload-panel'),
+            form:rect('.content-pack-upload-form'), file:rect('.content-pack-upload-form input[type=file]'),
+            button:rect('.content-pack-upload-form button[type=submit]')};
+        })()""")
+        assert bounds["screen"] == viewport
+        assert bounds["scroll"] <= bounds["client"] + 1, bounds
+        for child, parent in (("form", "panel"), ("file", "form"), ("button", "form")):
+            assert bounds[parent]["left"] <= bounds[child]["left"]
+            assert bounds[child]["right"] <= bounds[parent]["right"] + 1, bounds
+            assert bounds[child]["width"] > 0
+        browser.evaluate(f"document.querySelector({json.dumps(file_input)}).focus();true")
+        browser.press_key("\ue004")  # Tab from the file control to Validate ZIP.
+        assert browser.evaluate(f"document.activeElement === document.querySelector({json.dumps(submit)})")
+        # Exercise the same native submit control's real upload action.
+        browser.click(submit)
+        browser.wait_for("location.pathname.startsWith('/content-packs/import/')")
+        browser.wait_for("document.querySelector('form[action$=\"/install\"]')")
+        assert ({x.name for x in pack_root.iterdir()} if pack_root.exists() else set()) == baseline
 
 
 @pytest.mark.parametrize("theme", ("purple-gold", "ethereal"))
@@ -8767,6 +9669,183 @@ def test_segment19_smart_pdf_and_advanced_authoring_external_templates(browser_s
     ]
 
 
+def test_glossary_validation_keeps_every_edit_and_focuses_the_missing_definition(browser_stack):
+    browser = browser_stack.browser
+    data_root = browser_stack.data_root
+    draft_id = "glossary_retry_browser"
+    drafts = data_root / "pdf_import_drafts"
+    drafts.mkdir(exist_ok=True)
+    draft_file = drafts / f"{draft_id}.json"
+    draft_file.write_text(json.dumps({
+        "id": draft_id, "document_type": "glossary", "source_kind": "user-provided-pdf",
+        "source_name": "Synthetic terms.pdf", "page_count": 1, "detection": {},
+        "quiz_title": "Original title", "exam_minutes": 30,
+        "summary": {"detected": 3, "complete": 2, "review": 1, "incomplete": 0},
+        "terms": [
+            {"number": i, "term": f"Original term {i}", "definition": f"Original definition {i}",
+             "pages": [1], "status": "review" if i == 1 else "complete", "issues": []}
+            for i in (1, 2, 3)
+        ],
+    }), encoding="utf-8")
+    original = draft_file.read_bytes()
+    banks = data_root / "pdf_terminology_banks"
+    before = set(banks.glob("*.json"))
+    browser.navigate(f"{browser_stack.base_url}/pdf-import/review/{draft_id}")
+    browser.wait_for("document.querySelector('#pdfTermReviewForm [name=csrf_token]')")
+    browser.evaluate("""
+        const rows = [...document.querySelectorAll('.pdf-term-review-card')];
+        const field = (i, role) => rows[i].querySelector('[data-term-role=' + role + ']');
+        document.querySelector('[name=quiz_title]').value = '  Revised glossary  ';
+        document.querySelector('[name=exam_minutes]').value = '67';
+        field(0, 'term').value = '  Revised first term  ';
+        field(0, 'definition').value = '\\nRevised first definition';
+        field(0, 'select').click();
+        field(1, 'term').value = 'Revised second term';
+        field(1, 'definition').value = '';
+        field(2, 'definition').value = 'Later edited definition';
+        field(2, 'exclude').click();
+        field(2, 'select').click();
+        true
+    """)
+    browser.click('button[data-filter="review"]')
+    assert browser.evaluate("document.querySelector('[data-term-index=\"1\"]').hidden") is True
+    browser.click("#pdfTermReviewForm .build-primary-button")
+    browser.wait_for_page_ready(
+        "document.querySelector('[data-term-index=\"1\"] [data-term-role=definition][aria-invalid=true]')"
+    )
+    state = browser.evaluate("""(() => {
+        const rows = [...document.querySelectorAll('.pdf-term-review-card')];
+        const field = (i, role) => rows[i].querySelector('[data-term-role=' + role + ']');
+        return {
+          title:document.querySelector('[name=quiz_title]').value,
+          timer:document.querySelector('[name=exam_minutes]').value,
+          first:field(0,'term').value, firstDefinition:field(0,'definition').value,
+          second:field(1,'term').value, blank:field(1,'definition').value,
+          focus:document.activeElement===field(1,'definition'),
+          marked:field(1,'definition').getAttribute('aria-invalid'),
+          description:document.getElementById(field(1,'definition').getAttribute('aria-describedby')).textContent,
+          secondVisible:!rows[1].hidden, thirdHidden:rows[2].hidden,
+          later:field(2,'definition').value, excluded:field(2,'exclude').checked,
+          filter:document.querySelector('.pdf-import-filter-row [aria-pressed=true]').dataset.filter,
+          selected:document.getElementById('pdfTermSelectionCount').textContent
+        };
+    })()""")
+    assert state == {
+        "title": "  Revised glossary  ", "timer": "67", "first": "  Revised first term  ",
+        "firstDefinition": "\nRevised first definition", "second": "Revised second term",
+        "blank": "", "focus": True, "marked": "true", "description": "Enter a definition or exclude this row.",
+        "secondVisible": True, "thirdHidden": True, "later": "Later edited definition",
+        "excluded": True, "filter": "review", "selected": "2 selected",
+    }
+    assert draft_file.read_bytes() == original
+    assert set(banks.glob("*.json")) == before
+    browser.evaluate("document.activeElement.value='Repaired missing definition';true")
+    browser.click("#pdfTermReviewForm .build-primary-button")
+    browser.wait_for_page_ready("location.pathname.startsWith('/pdf-import/terms/')")
+    after = set(banks.glob("*.json")) - before
+    assert len(after) == 1
+    bank = json.loads(after.pop().read_text(encoding="utf-8"))
+    assert bank["title"] == "Revised glossary" and bank["default_exam_minutes"] == 67
+    assert [row["definition"] for row in bank["terms"]] == [
+        "Revised first definition", "Repaired missing definition", "Later edited definition",
+    ]
+    assert [row["active"] for row in bank["terms"]] == [True, True, False]
+    assert not draft_file.exists()
+
+
+def test_external_ai_draft_download_is_explicit_and_failure_keeps_edits(browser_stack, browser_server):
+    browser = browser_stack.browser
+    base = browser_stack.base_url
+    raw = json.dumps({
+        "schema_version": 1,
+        "content_type": "quiz",
+        "title": "Neutral draft download",
+        "source": {"organization": "Neutral notes", "dataset": "", "version": "", "url": "", "license": ""},
+        "questions": [{
+            "question": "Which neutral item is first?", "answer_mode": "single",
+            "choices": [{"text": "First item", "is_correct": True}, {"text": "Second item", "is_correct": False}],
+            "explanation": "The first item is listed first.", "concepts": ["neutral"],
+        }],
+    })
+    browser.navigate(f"{base}/external-ai/quiz-builder")
+    browser.wait_for("window.dlmsCsrfToken && document.getElementById('externalAiResponse')")
+    browser.evaluate(
+        "document.querySelector('[name=topic]').value='Neutral notes';"
+        "document.querySelector('[name=question_count]').value='1';"
+        f"document.getElementById('externalAiResponse').value={json.dumps(raw)};true"
+    )
+    browser.click("#externalAiBuilderForm .build-primary-button")
+    browser.wait_for_page_ready("location.pathname.startsWith('/external-ai/review/') && window.dlmsCsrfToken")
+    original_path = browser.evaluate("location.pathname")
+    browser.evaluate("""
+        window.draftPreparations = 0;
+        window.draftClicks = [];
+        window.draftKeys = [];
+        document.addEventListener("keydown", e => window.draftKeys.push([e.key,e.target.id,e.isTrusted]), true);
+        document.addEventListener("click", e => window.draftClicks.push([e.target.id, e.isTrusted]), true);
+        const previousFetch = window.fetch;
+        window.fetch = (url, options) => {
+          if (String(url).endsWith('/download-draft') && ++window.draftPreparations === 1) {
+            return Promise.resolve(new Response('{}', {status: 503}));
+          }
+          return previousFetch(url, options).then(response => {
+            if (String(url).endsWith("/download-draft")) window.draftPreparationResult = response.status;
+            return response;
+          }).catch(error => { window.draftFetchError = String(error); throw error; });
+        };
+        const title = document.querySelector('[name=quiz_title]');
+        title.value = 'Unsaved draft title';
+        document.querySelector('[name=exam_minutes]').value = '73';
+        document.querySelector('[data-pdf-role=question]').value = 'Unsaved browser edit';
+        title.focus();
+        true
+    """)
+    browser.press_key("\ue007")
+    assert browser.evaluate("window.draftPreparations") == 0
+    assert browser.evaluate("location.pathname") == original_path
+
+    browser.click("#externalAiDraftDownload")
+    browser.wait_for("document.getElementById('externalAiDraftDownloadStatus').textContent.includes('open edits are still here')")
+    assert browser.evaluate("window.draftPreparations") == 1
+    assert browser.evaluate("location.pathname") == original_path
+    assert browser.evaluate("document.querySelector('[name=quiz_title]').value") == "Unsaved draft title"
+    assert browser.evaluate("document.querySelector('[name=exam_minutes]').value") == "73"
+    assert browser.evaluate("document.querySelector('[data-pdf-role=question]').value") == "Unsaved browser edit"
+    assert not list(browser_server.work_root.glob("firefox-session-*/downloads/*.json"))
+
+    # Keyboard activation works on the explicit Download button, not a text field.
+    browser.wait_for("!document.getElementById('externalAiDraftDownload').disabled")
+    browser.evaluate("document.getElementById('externalAiDraftDownload').focus();true")
+    browser.press_key("\ue007")
+    try:
+        browser.wait_for("window.draftPreparations === 2 && window.draftPreparationResult")
+    except TimeoutError:
+        pytest.fail(str(browser.evaluate("""({
+            pathname:location.pathname, count:window.draftPreparations,
+            clicks:window.draftClicks, keys:window.draftKeys, result:window.draftPreparationResult,
+            error:window.draftFetchError, active:document.activeElement?.id,
+            status:document.getElementById('externalAiDraftDownloadStatus')?.textContent
+        })""")))
+    assert browser.evaluate("window.draftPreparationResult") == 200
+    browser.wait_for("document.getElementById('externalAiDraftDownloadStatus').textContent.includes('Download requested')")
+    deadline = time.monotonic() + 10
+    exported = None
+    while time.monotonic() < deadline:
+        for file in browser_server.work_root.glob("firefox-session-*/downloads/DLMS-external-ai-draft.json"):
+            try:
+                exported = json.loads(file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        if exported is not None:
+            break
+        time.sleep(0.05)
+    assert exported is not None
+    assert browser.evaluate("location.pathname") == original_path
+    assert exported["title"] == "Unsaved draft title"
+    assert exported["exam_minutes"] == 73
+    assert json.loads(exported["review_payload"])[0]["question"] == "Unsaved browser edit"
+
+
 def test_external_ai_shared_review_editor_and_publication(browser_stack):
     browser = browser_stack.browser
     base_url = browser_stack.base_url
@@ -9157,7 +10236,9 @@ def test_external_ai_shared_review_editor_and_publication(browser_stack):
         )
     )
     assert len(published) == 2
-    assert published[0]["answer_mode"] == "multiple"
+    # New ordinary choice artifacts derive answer mode from the exact key;
+    # redundant review-only metadata is not persisted in the playable JSON.
+    assert "answer_mode" not in published[0]
     assert published[0]["correct"] == ["A", "B"]
     assert published[0]["explanation"] == "Reviewed neutral explanation."
     assert published[0]["concepts"] == ["browser-review", "neutral-concept"]
@@ -9172,6 +10253,24 @@ def test_external_ai_shared_review_editor_and_publication(browser_stack):
     assert browser.evaluate(
         "document.getElementById('qText').textContent.includes('neutral browser option')"
     ) is True
+    # Exercise real multi-select Study controls and verify the server's
+    # durable partial/complete grades, rather than the old redundant field.
+    browser.wait_for("durableStudySession !== null")
+    for label in ("A", "B"):
+        choice_index = browser.evaluate(f"quiz[index].choices.findIndex(choice=>choice.label==={json.dumps(label)})")
+        assert choice_index >= 0
+        browser.click(f"#choices .choice[data-index='{choice_index}']")
+        browser.wait_for("studyLearningEventSaves.size === 0")
+    assert browser.evaluate("document.querySelectorAll('#choices .correct-choice').length") == 2
+    session_id = browser.evaluate("learningSessionId")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as connection:
+        rows = connection.execute(
+            "SELECT payload_json,was_correct FROM study_responses WHERE session_id=? ORDER BY sequence",
+            (session_id,),
+        ).fetchall()
+    assert [(json.loads(payload)["selected"], grade) for payload, grade in rows] == [
+        (["A"], None), (["A", "B"], 1),
+    ]
 
 
 def test_external_ai_matching_review_and_publication(browser_stack):
@@ -9896,6 +10995,142 @@ def test_selective_scanned_pdf_ocr_offer_merge_preview_and_theme_flow(browser_st
     )
     assert saved == {"rows": 2, "source": True}
     assert not (browser_stack.data_root / "uploads" / "ocr_pdfs" / draft_id).exists()
+
+
+def _open_text_pdf_review(browser_stack, tmp_path, lines):
+    from tests.fixtures.ocr.generate_pdf_fixtures import digital_pdf
+
+    fixture = tmp_path / "choice-notes.pdf"
+    fixture.write_bytes(digital_pdf(lines))
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/pdf-import")
+    form = 'form[action="/pdf-import/analyze"]'
+    browser.wait_for("window.dlmsCsrfToken")
+    browser.set_files(form + " [name=pdf_file]", [str(fixture)])
+    browser.evaluate("""(() => {
+        const form = document.querySelector('form[action="/pdf-import/analyze"]');
+        form.elements.quiz_title.value = 'Choice notes';
+        form.elements.rights_ok.checked = true;
+        return true;
+    })()""")
+    browser.click(form + " button[type=submit]")
+    browser.wait_for_page_ready("location.pathname.startsWith('/pdf-import/review/') && document.getElementById('pdfReviewForm')")
+
+
+def test_pdf_parenthesized_feedback_survives_review_and_save(browser_stack, tmp_path):
+    browser = browser_stack.browser
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "Which instrument measures temperature?",
+        "A) Thermometer", "B) Wind vane", "C) Rain gauge", "Answer: A",
+        "A thermometer measures temperature.", "Why The Other Options Are Incorrect",
+        "B) Measures wind direction.", "C) Measures rainfall.",
+    ])
+    expected = {"B": "Measures wind direction.", "C": "Measures rainfall."}
+    browser.click(".pdf-feedback-details summary")
+    assert browser.evaluate("""Object.fromEntries(
+        [...document.querySelectorAll('[data-pdf-role="feedback"]')].map(el => [el.dataset.choiceLabel, el.value])
+    )""") == expected
+
+    _submit_reviewed_pdf_bank(browser_stack)
+    bank_id = browser.evaluate("location.pathname.split('/').pop()")
+    bank = browser_stack.data_root / "pdf_question_banks" / f"{bank_id}.json"
+    question, = json.loads(bank.read_text(encoding="utf-8"))["questions"]
+    assert question["correct_answers"] == ["A"]
+    assert question["choice_feedback"] == expected
+    assert "B: Measures wind direction. | C: Measures rainfall." in question["explanation"]
+
+
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_pdf_signed_answer_requires_repair_before_exam(browser_stack, tmp_path):
+    b = browser_stack.browser
+    b.context = b.command("browsingContext.create", {"type": "tab"})["context"]
+    b.activate()
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "What is two minus four?", "A) -2", "B) 2", "Correct Answer: B - -2",
+        "Subtract four from two and check the sign.",
+    ])
+    assert b.evaluate("document.querySelector('.pdf-import-question-card').dataset.status") == "review"
+    assert b.evaluate("document.querySelector('[data-pdf-role=single-correct]:checked') === null")
+    b.wait_for("document.hasFocus()")
+    for selector in ("[data-pdf-role=single-correct][value=A]", "[data-pdf-role=correctness-confirmed]"):
+        b.evaluate(f"document.querySelector({json.dumps(selector)}).focus();true")
+        assert b.evaluate(f"document.activeElement.matches({json.dumps(selector)})")
+        b.press_key("\ue00d")  # WebDriver Space
+        assert b.evaluate(f"document.querySelector({json.dumps(selector)}).checked")
+    _submit_reviewed_pdf_bank(browser_stack)
+    b.click(".pdf-bank-generator-form button[type=submit]")
+    b.wait_for("location.pathname.startsWith('/edit_quiz/') && document.querySelector('[data-dlms-quick-start=exam]')")
+    b.click("[data-dlms-quick-start=exam]")
+    b.wait_for("examMode && document.querySelector('#choices .choice')")
+    assert "-2" in b.evaluate("document.querySelector('#choices .choice').textContent")
+    b.click("#choices .choice[data-index='0']")
+    assert b.click_with_prompt("#submitBtn", accept=True)
+    b.wait_for("result.textContent.includes('saved successfully')")
+    assert "Score: 1 / 1 (100%)" in b.evaluate("result.textContent")
+
+
+def test_pdf_failed_save_keeps_other_repairs(browser_stack, tmp_path):
+    b = browser_stack.browser
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "Which planet is red?", "A) Mars", "B) Earth", "Answer: A", "Correct Answer: B",
+        "Question 2", "Choose the even values.", "A) One", "B) Two", "C) Four", "Correct Answer: A",
+        "Why The Other Options Are Incorrect", "B) Original note.",
+        "Question 3", "Keep this row?", "A) Yes", "B) No", "Answer: B",
+    ])
+    b.evaluate("""(() => {
+        const form = document.getElementById('pdfReviewForm');
+        form.elements.quiz_title.value = 'Repaired bank';
+        form.elements.exam_minutes.value = '37';
+        form.elements.question_0.value = 'Which planet is known as the red planet?';
+        form.elements.correct_0.value = 'A';
+        const second = document.querySelector('[data-question-index="1"]');
+        second.querySelector('[data-pdf-role=feedback]').value = 'Edited note.';
+        second.querySelector('[data-pdf-role=explanation]').value = 'Two and four are even.';
+        second.querySelector('[data-choice-label=B] [data-pdf-action=choice-up]').click();
+        const mode = second.querySelector('[data-pdf-role=answer-mode]');
+        mode.value = 'multiple';
+        mode.dispatchEvent(new Event('change', {bubbles:true}));
+        second.querySelectorAll('[data-pdf-role=multiple-correct]').forEach(el => el.checked = ['A', 'C'].includes(el.value));
+        form.elements.delete_2.checked = true;
+        window.originalReview = true;
+        return true;
+    })()""")
+    # Q1 lacks confirmation. Every row, including excluded Q3, must survive the round trip.
+    b.click("#pdfReviewForm button[type=submit]:not([formaction])")
+    b.wait_for_page_ready("!window.originalReview && location.pathname.startsWith('/pdf-import/review/')")
+    assert "confirm" in b.evaluate("document.body.innerText").lower()
+    assert b.evaluate("document.querySelector('#pdfReviewForm [name=quiz_title]').value") == "Repaired bank"
+    assert b.evaluate("document.querySelector('[name=correct_0]:checked').value") == "A"
+    assert not b.evaluate("document.querySelector('[data-pdf-role=correctness-confirmed]').checked")
+    b.click("[data-pdf-role=correctness-confirmed]")
+    _submit_reviewed_pdf_bank(browser_stack)
+    bank_id = b.evaluate("location.pathname.split('/').pop()")
+    bank = json.loads((browser_stack.data_root / "pdf_question_banks" / f"{bank_id}.json").read_text())
+    assert bank["default_exam_minutes"] == 37
+    first, second, third = bank["questions"]
+    assert first["question"] == "Which planet is known as the red planet?"
+    assert first["correct_answers"] == ["A"] and first["correctness_confirmed"]
+    assert [row["text"] for row in second["choices"]] == ["Two", "One", "Four"]
+    assert second["answer_mode"] == "multiple" and second["correct_answers"] == ["A", "C"]
+    assert second["choice_feedback"] == {"A": "Edited note."}
+    assert "Two and four are even." in second["explanation"]
+    assert not third["active"]
+
+
+def test_pdf_duplicate_choice_edit_blocks_bank_save(browser_stack, tmp_path):
+    b = browser_stack.browser
+    _open_text_pdf_review(browser_stack, tmp_path, [
+        "Question 1", "Which value is even?", "A) Two", "B) Three", "Correct Answer: A",
+        "An even integer is divisible by two. Three leaves a remainder of one when divided by two.",
+    ])
+    b.evaluate("document.querySelector('[name=choice_0_B]').value='Two';window.beforeSave=true")
+    b.click("#pdfReviewForm button[type=submit]:not([formaction])")
+    b.wait_for_page_ready("!window.beforeSave")
+    assert b.evaluate("location.pathname.startsWith('/pdf-import/review/')")
+    assert "duplicate" in b.evaluate("document.body.innerText").lower()
+    assert b.evaluate("document.querySelector('[name=choice_0_B]').value") == "Two"
+    b.evaluate("document.querySelector('[name=choice_0_B]').value='Five';true")
+    _submit_reviewed_pdf_bank(browser_stack)
 
 
 def test_pdf_review_large_bulk_confirmation_status_stays_compact(browser_stack):
@@ -10982,11 +12217,14 @@ def test_browser_presence_runtime_mode_isolated_server(
         _terminate_process_tree(server_process)
 
 
-def test_legacy_shell_theme_closure_across_all_themes(browser_stack):
+def test_legacy_shell_theme_closure_across_all_themes(browser_stack, tmp_path):
     browser = browser_stack.browser
     base_url = browser_stack.base_url
     browser.set_viewport(1280, 1000)
     browser.navigate(base_url + "/")
+    bad_upload = tmp_path / "synthetic-theme-rejection.txt"
+    bad_upload.write_text("This text cannot be parsed as a quiz.", encoding="utf-8")
+
 
     def set_theme(theme):
         status = browser.evaluate(
@@ -11083,18 +12321,16 @@ def test_legacy_shell_theme_closure_across_all_themes(browser_stack):
         for role in ("heading", "message", "action"):
             assert rejected[role]["contrast"] >= 4.5, (theme, role, rejected[role])
 
-        browser.navigate(base_url + "/paste")
-        browser.wait_for(
-            "document.querySelector('form[action=\"/preview_paste\"] input[name=csrf_token]')"
-        )
+        # File upload still renders the legacy parse-error page. Pasted drafts
+        # now have their own retained-retry view and independent theme test.
+        browser.navigate(base_url + "/upload")
+        browser.wait_for("document.querySelector('form[action=\"/process\"] [name=csrf_token]')")
         browser.evaluate(
-            "(() => {const token=document.querySelector('input[name=csrf_token]').value;"
-            "const form=document.createElement('form');form.method='POST';form.action='/process_paste';"
-            "for(const [name,value] of Object.entries({csrf_token:token,quiz_title:'Theme closure',"
-            "quiz_text:'This text cannot be parsed as a quiz.'})){const input=document.createElement('input');"
-            "input.name=name;input.value=value;form.appendChild(input);}document.body.appendChild(form);"
-            "form.submit();return true;})()"
+            "document.querySelector('form[action=\"/process\"] [name=quiz_title]').value="
+            "'Theme closure upload';true"
         )
+        browser.set_files('form[action="/process"] input[type=file]', [str(bad_upload)])
+        browser.click('form[action="/process"] button[type=submit]')
         browser.wait_for("document.body.classList.contains('parse-failed-page')")
         browser.wait_for(
             "getComputedStyle(document.documentElement)"
@@ -11131,6 +12367,43 @@ def test_legacy_shell_theme_closure_across_all_themes(browser_stack):
         browser.navigate(base_url + path)
         browser.wait_for(ready)
         assert browser.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1") is True
+
+
+def test_retained_paste_retry_shows_draft_and_heading_across_legacy_themes(browser_stack):
+    browser, base = browser_stack.browser, browser_stack.base_url
+    browser.set_viewport(1280, 1000)
+    draft = "This text cannot be parsed as a quiz."
+    title = "Synthetic retained theme draft"
+    for theme in ("light", "dark", "purple-gold", "maroon-gold", "ethereal"):
+        browser.navigate(base + "/paste")
+        _set_theme(browser, theme)
+        browser.navigate(base + "/paste")
+        browser.wait_for("document.querySelector('form[action=\"/preview_paste\"] [name=csrf_token]')")
+        browser.evaluate(
+            "(() => {const source=document.querySelector('form[action=\"/preview_paste\"]');"
+            "const form=document.createElement('form');form.method='POST';form.action='/process_paste';"
+            "for(const [name,value] of Object.entries({csrf_token:source.elements.csrf_token.value,"
+            "quiz_title:" + json.dumps(title) + ",quiz_text:" + json.dumps(draft) + "})){"
+            "const input=document.createElement('input');input.name=name;input.value=value;"
+            "form.appendChild(input);}document.body.appendChild(form);form.submit();return true;})()"
+        )
+        browser.wait_for(
+            "Boolean(document.querySelector('#pasteRetryHeading')) && "
+            "document.querySelector('#pasteRetryDetails')?.textContent.includes('No quiz was saved')"
+        )
+        assert browser.evaluate(
+            "[document.querySelector('[name=quiz_title]').value,"
+            "document.querySelector('textarea[name=quiz_text]').value]"
+        ) == [title, draft], theme
+        browser.wait_for(
+            "document.querySelector('#dashboardSidebar')?.dataset.theme===" + json.dumps(theme)
+        )
+        retry = _theme_contrast_snapshot(
+            browser, {"heading": "#pasteRetryHeading", "copy": "#pasteRetryDetails"},
+            include_gradients=True,
+        )
+        for role, measurement in retry.items():
+            assert measurement["contrast"] >= 4.5, (theme, role, measurement)
 
 
 def test_post_310_workflows_stack_by_available_content_width(browser_stack):
@@ -12331,6 +13604,13 @@ def test_portable_quiz_bundle_library_preview_and_import(browser_stack):
         ).fetchone()[0] == 1
 
 
+def _current_exam_response(connection, question_id, **response):
+    """Seed evidence for the question as shown, leaving legacy answers unversioned."""
+    revision = question_revision(connection.cursor(), question_id)
+    assert revision is not None
+    return json.dumps({**response, "question_revision": revision})
+
+
 def test_native_spaced_review_displays_due_reason_and_creates_session(browser_stack):
     """Exercise the DLMS-129 schedule UI and normal quiz-publication seam."""
     database_path = browser_stack.data_root / "results.db"
@@ -12363,9 +13643,10 @@ def test_native_spaced_review_displays_due_reason_and_creates_session(browser_st
             INSERT INTO learning_events (
                 event_type, quiz_id, question_id, attempt_id, mode,
                 was_correct, response_json, occurred_at
-            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, '{}', ?)
+            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, ?, ?)
             """,
-            (quiz_id, question_id, "browser-native-attempt", "2020-01-01T00:00:00+00:00"),
+            (quiz_id, question_id, "browser-native-attempt",
+             _current_exam_response(connection, question_id), "2020-01-01T00:00:00+00:00"),
         )
         for ordinal in range(2, 12):
             cursor = connection.execute(
@@ -12390,12 +13671,13 @@ def test_native_spaced_review_displays_due_reason_and_creates_session(browser_st
                 INSERT INTO learning_events (
                     event_type, quiz_id, question_id, attempt_id, mode,
                     was_correct, response_json, occurred_at
-                ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, '{}', ?)
+                ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, ?, ?)
                 """,
                 (
                     quiz_id,
                     batch_question_id,
                     f"browser-native-attempt-{ordinal}",
+                    _current_exam_response(connection, batch_question_id),
                     "2020-01-01T00:00:00+00:00",
                 ),
             )
@@ -12426,12 +13708,13 @@ def test_native_spaced_review_displays_due_reason_and_creates_session(browser_st
                     INSERT INTO learning_events (
                         event_type, quiz_id, question_id, attempt_id, mode,
                         was_correct, response_json, occurred_at
-                    ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 1, '{}', ?)
+                    ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 1, ?, ?)
                     """,
                     (
                         quiz_id,
                         filtered_question_id,
                         "browser-native-attempt-upcoming",
+                        _current_exam_response(connection, filtered_question_id),
                         datetime.now(timezone.utc).isoformat(),
                     ),
                 )
@@ -12677,6 +13960,8 @@ def test_core_filter_state_and_repeated_builder_fields_are_accessible(browser_st
         "left:pairs.at(-1).querySelector('.match-left').getAttribute('aria-label'),"
         "right:pairs.at(-1).querySelector('.match-right').getAttribute('aria-label'),"
         "deletePair:pairs.at(-1).querySelector('.btn-delete').getAttribute('aria-label'),"
+        "labels:[...pairs.at(-1).querySelectorAll('label span')].map(label=>label.textContent),"
+        "focusOnNew:document.activeElement===pairs.at(-1).querySelector('.match-left'),"
         "overflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()"
     )
     assert dynamic_names == {
@@ -12684,8 +13969,15 @@ def test_core_filter_state_and_repeated_builder_fields_are_accessible(browser_st
         "left": "Question 1 matching term 5",
         "right": "Question 1 matching definition 5",
         "deletePair": "Delete question 1 matching pair 5",
+        "labels": ["Term", "Definition"],
+        "focusOnNew": True,
         "overflow": True,
     }
+    browser.click(".matching-editor .build-match-pair:nth-child(2) .btn-delete")
+    assert browser.evaluate(
+        "document.querySelectorAll('.matching-editor:not([hidden]) .build-match-pair').length===4 && "
+        "document.activeElement.getAttribute('aria-label')==='Question 1 matching term 2'"
+    )
 
     for theme in ("light", "dark", "purple-gold", "maroon-gold", "ethereal"):
         _set_theme(browser, theme)
@@ -12709,6 +14001,49 @@ def test_core_filter_state_and_repeated_builder_fields_are_accessible(browser_st
     assert browser.evaluate(
         "[...document.querySelectorAll('[data-origin-filter]')].filter(button=>button.getAttribute('aria-pressed')==='true').map(button=>button.dataset.originFilter)"
     ) == ["quiz"]
+
+
+def test_shared_skip_link_moves_real_keyboard_focus_and_preserves_mobile_navigation(browser_stack):
+    browser = browser_stack.browser
+    base = browser_stack.base_url
+    for width in (1440, 640):
+        browser.set_viewport(width, 900)
+        for path in ("/", "/library", "/settings/backup", "/content-packs", "/create_short_quiz?count=2"):
+            browser.navigate(base + path)
+            browser.wait_for("document.querySelector('.dlms-skip-link')")
+            browser.press_key(chr(0xE004))
+            assert browser.evaluate("document.activeElement.matches('.dlms-skip-link')"), path
+            browser.press_key(chr(0xE007))
+            assert browser.evaluate("document.activeElement === document.querySelector('main')"), path
+        if width == 640:
+            browser.navigate(base + "/")
+            browser.wait_for("document.querySelector('#menuButton')")
+            browser.click("#menuButton")
+            browser.wait_for("document.querySelector('#menuButton').getAttribute('aria-expanded')==='true'")
+            browser.press_key(chr(0xE00C))
+            assert browser.evaluate("document.activeElement.id==='menuButton' && document.activeElement.getAttribute('aria-expanded')==='false'")
+
+
+def test_persisted_editor_matching_pairs_keep_distinct_visible_and_accessible_controls(browser_stack):
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/matching_bank_import")
+    browser.evaluate(
+        "document.querySelector('[name=quiz_title]').value='Synthetic keyboard matching';"
+        "const files=new DataTransfer();files.items.add(new File("
+        "['term,definition\\nAlpha,First\\nBeta,Second\\nGamma,Third\\n'],"
+        "'matching.csv',{type:'text/csv'}));document.querySelector('[name=csv_file]').files=files.files;true"
+    )
+    browser.click('form button[type=submit]')
+    browser.wait_for_page_ready("location.pathname.startsWith('/edit_quiz/')")
+    names = browser.evaluate("""[...document.querySelectorAll('.build-match-pair')].map(row=>[
+        ...[...row.querySelectorAll('label')].map(label=>[label.querySelector('span').textContent,label.control.getAttribute('aria-label')]),
+        row.querySelector('button').getAttribute('aria-label')
+    ])""")
+    assert names == [
+        [["Term", f"Question 1 matching term {i}"], ["Definition", f"Question 1 matching definition {i}"],
+         f"Delete question 1 matching pair {i}"]
+        for i in range(1, 4)
+    ]
 
 
 def test_dashboard_today_review_unifies_due_and_unfinished_actions(browser_stack):
@@ -12743,12 +14078,13 @@ def test_dashboard_today_review_unifies_due_and_unfinished_actions(browser_stack
             INSERT INTO learning_events (
                 event_type, quiz_id, question_id, attempt_id, mode,
                 was_correct, response_json, occurred_at
-            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, '{}', ?)
+            ) VALUES ('exam_answer', ?, ?, ?, 'Exam', 0, ?, ?)
             """,
             (
                 source_quiz_id,
                 source_question_id,
                 "browser-daily-review-attempt",
+                _current_exam_response(connection, source_question_id),
                 "2020-01-01T00:00:00+00:00",
             ),
         )
@@ -12870,11 +14206,13 @@ def test_dashboard_today_review_unifies_due_and_unfinished_actions(browser_stack
 
 
 def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles(
-    browser_server,
+    browser_stack,
 ):
-    """Two browser profiles share scheduling data, never recovery checkpoints."""
-    database_path = browser_server.data_root / "results.db"
-    with sqlite3.connect(database_path) as connection:
+    """Isolated Firefox storage contexts share server scheduling, never checkpoints."""
+    from contextlib import closing
+
+    database_path = browser_stack.data_root / "results.db"
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         for ordinal in (1, 2):
             cursor = connection.execute(
                 "INSERT INTO quizzes (title, source_file) VALUES (?, ?)",
@@ -12906,50 +14244,61 @@ def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
                 INSERT INTO learning_events (
                     event_type, quiz_id, question_id, attempt_id, session_id,
                     mode, was_correct, response_json, occurred_at
-                ) VALUES ('exam_answer', ?, ?, ?, NULL, 'Exam', 0, '{}', ?)
+                ) VALUES ('exam_answer', ?, ?, ?, NULL, 'Exam', 0, ?, ?)
                 """,
                 (
                     quiz_id,
                     question_id,
                     f"shared-due-history-{ordinal}",
+                    _current_exam_response(connection, question_id),
                     "2020-01-01T00:00:00+00:00",
                 ),
             )
 
-    launched = []
+    def original_exam_evidence():
+        with closing(sqlite3.connect(database_path)) as connection:
+            return connection.execute(
+                "SELECT * FROM learning_events WHERE attempt_id LIKE 'shared-due-history-%' ORDER BY id"
+            ).fetchall()
 
-    def launch(label):
-        port = _free_loopback_port()
-        session_root = browser_server.work_root / f"multi-client-{label}"
-        profile = session_root / "profile"
-        profile.mkdir(parents=True)
-        log_path = session_root / "firefox.log"
-        output = log_path.open("w", encoding="utf-8")
-        process = subprocess.Popen(
-            _firefox_command(browser_server.firefox, profile, port, browser_server.env),
-            cwd=ROOT,
-            env=browser_server.env,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            **browser_server.process_options,
-        )
-        try:
-            browser = _connect_firefox(port, process, log_path)
-        except Exception:
-            _terminate_process_tree(process)
-            output.close()
-            raise
-        launched.append((browser, process, output))
-        return browser
+    original_history = original_exam_evidence()
+    assert len(original_history) == 2
+
+    # Distinct Firefox user contexts partition cookies and storage like two
+    # fresh profiles, without two competing headless input dispatchers.
+    firefox = browser_stack.browser
+    first_context = firefox.context
+    second_user_context = firefox.command("browser.createUserContext", {})["userContext"]
+
+    class UserContextBrowser:
+        def __init__(self, context):
+            self.context = context
+
+        def __getattr__(self, name):
+            def in_context(*args, **kwargs):
+                firefox.context = self.context
+                if name in {"activate", "click", "press_key"}:
+                    firefox.activate()
+                return getattr(firefox, name)(*args, **kwargs)
+            return in_context
 
     def dashboard_state(browser, due_count):
-        browser.navigate(f"{browser_server.base_url}/")
+        browser.navigate(f"{browser_stack.base_url}/")
         due_condition = (
             f"document.querySelector('.daily-review-native_due')?.textContent.includes('{due_count} source question')"
             if due_count
             else "document.getElementById('dailyReviewCount').textContent !== 'Loading…' && !document.querySelector('.daily-review-native_due')"
         )
         browser.wait_for(due_condition)
+        server_due = browser.evaluate(
+            "fetch('/api/daily-review-plan',{cache:'no-store'}).then(async response=>{"
+            "if(!response.ok) throw Error('Daily review plan HTTP '+response.status);"
+            "return (await response.json()).items.find(item=>item.kind==='native_due') || null;})"
+        )
+        if due_count:
+            assert server_due is not None and server_due["action"]["fields"]["question_count"] == str(due_count)
+        else:
+            assert server_due is None
         return browser.evaluate(
             "(() => ({"
             "due:document.querySelector('.daily-review-native_due')?.textContent||'',"
@@ -12964,7 +14313,7 @@ def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
             "if(!input)return false;input.value='1';return true;})()"
         ) is True
         browser.click(".daily-review-native_due button")
-        browser.wait_for("location.pathname.startsWith('/quizzes/spaced_review_native_')")
+        browser.wait_for_page_ready("location.pathname.startsWith('/quizzes/spaced_review_native_')")
         browser.wait_for("quizRecoveryReady === true && quiz.length === 1")
         browser.click(".study-mode-btn")
         browser.wait_for("(!durableStudySupported || durableStudySession !== null) && !document.getElementById('quiz').classList.contains('hidden')")
@@ -12985,11 +14334,20 @@ def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
         return recovery_key
 
     try:
-        first = launch("first")
-        second = launch("second")
+        second_context = firefox.command(
+            "browsingContext.create", {"type": "tab", "userContext": second_user_context}
+        )["context"]
+        first = UserContextBrowser(first_context)
+        second = UserContextBrowser(second_context)
+        first.navigate(f"{browser_stack.base_url}/")
+        second.navigate(f"{browser_stack.base_url}/")
+        first.evaluate("localStorage.setItem('dlms-test-isolation', 'first'); true")
+        second.evaluate("localStorage.setItem('dlms-test-isolation', 'second'); true")
+        assert first.evaluate("localStorage.getItem('dlms-test-isolation')") == "first"
+        assert second.evaluate("localStorage.getItem('dlms-test-isolation')") == "second"
 
         first.navigate(
-            f"{browser_server.base_url}/quizzes/{browser_server.metadata['critical_html']}"
+            f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}"
         )
         first.wait_for("quizRecoveryReady === true")
         first.click(".study-mode-btn")
@@ -12997,7 +14355,7 @@ def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
         first_recovery_key = first.evaluate("quizRecoveryController.storageKey")
 
         second.navigate(
-            f"{browser_server.base_url}/quizzes/{browser_server.metadata['companion_html']}"
+            f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['companion_html']}"
         )
         second.wait_for("quizRecoveryReady === true")
         second.click(".study-mode-btn")
@@ -13020,7 +14378,7 @@ def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
         ) is True
 
         # Clear one profile's checkpoint while the other keeps its own intact.
-        second.navigate(f"{browser_server.base_url}/quizzes/{browser_server.metadata['critical_html']}")
+        second.navigate(f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}")
         second.wait_for("quizRecoveryReady === true")
         second.click(".exam-mode-btn")
         dashboard_state(second, 2)
@@ -13060,14 +14418,10 @@ def test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
         ) is True
         assert not first_final["unfinished"]  # This profile explicitly abandoned its session.
         assert "Browser Companion" in " ".join(second_final["unfinished"])
+        assert original_exam_evidence() == original_history
     finally:
-        for browser, process, output in reversed(launched):
-            try:
-                browser.command("browser.close", {}, timeout=3.0)
-            except Exception:
-                browser.close()
-            _terminate_process_tree(process)
-            output.close()
+        firefox.context = first_context
+        firefox.command("browser.removeUserContext", {"userContext": second_user_context})
 
 
 def test_today_review_clear_is_guarded_accessible_and_preserves_other_checkpoints(browser_stack):
@@ -13743,6 +15097,223 @@ def _open_dashboard_layout_from_settings(browser):
     browser.wait_for("location.pathname==='/settings/layout'")
 
 
+def _save_browser_edit(stack, quiz_id, change):
+    b = stack.browser
+    b.navigate(stack.base_url + f"/edit_quiz/{quiz_id}")
+    b.wait_for("window.dlmsCsrfToken && document.querySelector('#edit-quiz-form')")
+    b.evaluate("window.editingOriginal = true;" + change + ";true")
+    b.click("#edit-quiz-form .build-primary-button")
+    b.wait_for_page_ready("!window.editingOriginal && location.pathname.startsWith('/edit_quiz/')")
+    assert "could not be saved" not in b.evaluate("document.body.innerText")
+
+
+def test_first_short_quiz_rename_keeps_partial_study(browser_stack):
+    # Use the real builder: its initial JSON omits optional empty fields.
+    b = browser_stack.browser
+    quiz_id, name = _new_regular_study_quiz(browser_stack, 2)
+    b.click(".study-mode-btn")
+    b.wait_for("!!durableStudySession")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size === 0")
+    session_id = b.evaluate("learningSessionId")
+    _save_browser_edit(browser_stack, quiz_id, "document.querySelector('[name=quiz_title]').value='Renamed'")
+    b.navigate(browser_stack.base_url + "/quizzes/" + name)
+    b.wait_for("quizRecoveryReady && document.querySelector('.quiz-recovery-resume, #durableStudyResume button')")
+    assert b.evaluate("document.title") == "Renamed"
+    b.click(".quiz-recovery-resume, #durableStudyResume button")
+    b.wait_for("!!durableStudySession || document.body.innerText.includes('older assessment')")
+    assert b.evaluate("durableStudySession?.id") == session_id
+    b.wait_for("!!document.querySelector('#choices .correct-choice')")
+    b.click("#nextBtn")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size === 0")
+    b.click("#finishReviewBtn")
+    b.wait_for("!!durableStudySession.completed_at")
+    assert _database_value(browser_stack.data_root / "results.db",
+                           "SELECT count(*) FROM study_responses WHERE session_id=? AND kind='response'",
+                           (session_id,)) == 2
+
+
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_exam_diagnostics_do_not_relabel_past_answers(browser_stack):
+    b = browser_stack.browser
+    quiz_id, name = _new_regular_study_quiz(browser_stack, 1)
+    db = browser_stack.data_root / "results.db"
+    for _ in range(2):
+        b.navigate(browser_stack.base_url + "/quizzes/" + name)
+        _wait_for_quiz_mode_controls(b, 1)
+        b.click(".exam-mode-btn")
+        b.click("#choices .choice[data-index='1']")
+        assert b.click_with_prompt("#submitBtn", accept=True)
+        b.wait_for("result.textContent.includes('saved successfully')")
+    diagnostics = "fetch('/api/learning-diagnostics').then(r=>r.json()).then(d=>d.confusions)"
+    assert any(p["selected_text"] == "Option B" and p["correct_text"] == "Option A" and p["count"] == 2
+               for p in b.evaluate(diagnostics))
+    _save_browser_edit(browser_stack, quiz_id, """
+        document.querySelector('.question-text').value='Different question?';
+        document.querySelectorAll('input[name^="choice_"][type=text]').forEach((input, i) => {
+            input.value = 'Replacement ' + i;
+        })
+    """)
+    assert b.evaluate("document.querySelector('input[name^=choice_][type=text]').value") == "Replacement 0"
+    assert all("Replacement" not in p["selected_text"] + p["correct_text"] for p in b.evaluate(diagnostics))
+    with sqlite3.connect(db) as conn:
+        saved = conn.execute("""SELECT a.score, m.question_text, m.selected_text, m.correct_text
+                               FROM attempts a JOIN missed_questions m ON m.attempt_id = a.id
+                               WHERE a.quiz_id = ?""", (quiz_id,)).fetchall()
+    assert saved == [(0, "Completion question 1?", "B — Option B", "A — Option A")] * 2
+    b.navigate(browser_stack.base_url + "/learning-diagnostics")
+    b.wait_for_page_ready("document.querySelector('#examEvidenceNotice:not([hidden])')")
+    assert "2 Exam answers" in b.evaluate("document.querySelector('#examEvidenceNotice').innerText")
+    assert b.evaluate("document.querySelector('#examEvidenceNotice a').pathname") == "/history"
+
+
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_exam_edit_resets_topic_recommendations(browser_stack):
+    """Past planet misses must not make an unanswered RGB question a weak topic."""
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id, filename = _new_regular_study_quiz(browser_stack, 1)
+
+    def edit(topic, question, choices):
+        _save_browser_edit(browser_stack, quiz_id, """
+            const [topic, question, choices] = """ + json.dumps([topic, question, choices]) + """;
+            document.querySelector('[name=quiz_title]').value = topic;
+            document.querySelector('.question-text').value = question;
+            document.querySelector('[name^=concepts_]').value = topic;
+            document.querySelectorAll('input[name^=choice_][type=text]').forEach((input, i) => {
+                input.value = choices[i];
+            })
+        """)
+        assert browser.evaluate("document.querySelector('.question-text').value") == question
+        assert browser.evaluate("document.querySelector('[name^=concepts_]').value") == topic
+
+    def recommendation():
+        browser.navigate(base + "/")
+        browser.wait_for("document.querySelector('#dailyReviewList .daily-review-item form button')")
+        return browser.evaluate("""(() => {
+            const item = document.querySelector('#dailyReviewList .daily-review-item');
+            return [item.querySelector('h3').innerText, item.querySelector('form').getAttribute('action')];
+        })()""")
+
+    edit("Planets", "Which planet is closest to the Sun?", ["Mercury", "Mars", "Earth", "Venus"])
+    for _ in range(3):
+        browser.navigate(base + "/quizzes/" + filename)
+        _wait_for_quiz_mode_controls(browser, 1)
+        browser.click(".exam-mode-btn")
+        assert "Mars" in browser.evaluate("document.querySelector('#choices .choice[data-index=\"1\"]').innerText")
+        browser.click("#choices .choice[data-index='1']")
+        assert browser.click_with_prompt("#submitBtn", accept=True)
+        browser.wait_for("result.textContent.includes('saved successfully')")
+
+    # Prove that the three genuine misses crossed the threshold before the edit.
+    assert recommendation() == ["Review Planets", "/concept-review/generate"]
+    browser.navigate(base + "/learning-intelligence")
+    browser.wait_for("document.getElementById('liLoading').hidden")
+    assert "3 responses · 0% accuracy" in browser.evaluate("document.querySelector('#liWeakList').innerText")
+
+    edit("Color theory", "Which color is primary in RGB?", ["Red", "Brown", "Gold", "Purple"])
+    assert recommendation() == ["Start with a practice set", "/adaptive-study/generate"]
+    browser.navigate(base + "/learning-intelligence")
+    browser.wait_for("document.getElementById('liLoading').hidden && window.dlmsCsrfToken")
+    assert browser.evaluate("!document.getElementById('liNoEvidence').hidden")
+    browser.click("#liToggleZeroEvidence")
+    row = browser.evaluate("document.querySelector('#liRows tr').innerText")
+    assert "Color theory" in row and "0 responses" in row
+    browser.click("#liSmartReviewButton")
+    browser.wait_for("document.getElementById('liSmartReviewStatus').textContent.includes('evidence threshold')")
+    assert browser.evaluate("document.getElementById('liSmartReviewStart').hidden")
+
+
+@pytest.mark.parametrize("browser_stack", [{"alwaysMatch": {"unhandledPromptBehavior": "ignore"}}], indirect=True)
+def test_open_exam_rejects_second_tab_edit_before_writes(browser_stack):
+    b = browser_stack.browser
+    quiz_id, _ = _new_regular_study_quiz(browser_stack, 1)
+    b.click(".exam-mode-btn")
+    b.click("#choices .choice[data-index='1']")
+    original = b.context
+    b.context = b.command("browsingContext.create", {"type": "tab"})["context"]
+    b.activate()
+    _save_browser_edit(browser_stack, quiz_id, "document.querySelector('.question-text').value='Different question?'")
+    assert b.evaluate("document.querySelector('.question-text').value") == "Different question?"
+    b.context = original
+    b.activate()
+    assert "Completion question 1?" in b.evaluate("qText.textContent")
+    assert b.click_with_prompt("#submitBtn", accept=True)
+    b.wait_for("!examAttemptSaveInProgress && result.querySelector('[role=alert], [role=status]')")
+    assert "changed" in b.evaluate("result.innerText").lower()
+    pending = b.evaluate("JSON.parse(localStorage.getItem(quizRecoveryController.storageKey)).pendingAttempt")
+    assert pending["attemptId"] == b.evaluate("pendingExamAttempt.attemptId")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        for table in ("attempts", "learning_events"):
+            assert conn.execute(f"SELECT count(*) FROM {table} WHERE quiz_id=?", (quiz_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM missed_questions WHERE question_text='Different question?'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("edit", ["unchanged", "title", "prompt", "answer"])
+def test_dashboard_study_sequence_after_quiz_editor_save(browser_stack, edit):
+    """Only a changed playable revision should block the next regular quiz."""
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id = browser_stack.metadata["critical_id"]
+    quiz_html = browser_stack.metadata["critical_html"]
+    next_html = browser_stack.metadata["companion_html"]
+    artifact = browser_stack.data_root / "data" / Path(quiz_html).with_suffix(".json").name
+    # Freshly published and regenerated artifacts can key the same objects
+    # differently. Prove this save preserves the actual active fingerprint.
+    original = json.dumps(json.loads(artifact.read_bytes()), sort_keys=True).encode("utf-8")
+    artifact.write_bytes(original)
+
+    browser.navigate(base + "/quizzes/" + quiz_html)
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null")
+    for position, choice in enumerate((0, 1)):
+        browser.click(f'#choices .choice[data-index="{choice}"]')
+        browser.wait_for("studyLearningEventSaves.size === 0")
+        if position == 0:
+            browser.click("#nextBtn")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("durableStudySession.completed_at !== null")
+
+    # Verify the same folder has an available next quiz before editing.
+    next_link = "#recentActivity .dashboard-sequence-link"
+    browser.navigate(base + "/")
+    browser.wait_for(f"document.querySelector({json.dumps(next_link)})?.textContent === 'Open next quiz'")
+
+    browser.navigate(base + f"/edit_quiz/{quiz_id}")
+    browser.wait_for("document.querySelector('[name=quiz_title]') && window.dlmsCsrfToken")
+    if edit == "title":
+        browser.evaluate("document.querySelector('[name=quiz_title]').value='Renamed browser quiz';true")
+    elif edit == "prompt":
+        browser.evaluate("document.querySelector('.question-text').value='New first question?';true")
+    elif edit == "answer":
+        browser.evaluate("""(() => {
+            const [first, second] = document.querySelectorAll('input[name^=correct_]');
+            first.checked = false; second.checked = true; return true;
+        })()""")
+    browser.evaluate("window.continuityEditDocument = true")
+    browser.click("#edit-quiz-form .build-primary-button")
+    browser.wait_for_page_ready("!window.continuityEditDocument && location.pathname.startsWith('/edit_quiz/')")
+    assert "could not be saved" not in browser.evaluate("document.body.innerText")
+    browser.navigate(base + "/")
+    browser.wait_for("document.getElementById('recentActivity')?.getAttribute('aria-busy') === 'false'")
+    if edit in {"unchanged", "title"}:
+        browser.wait_for(f"document.querySelector({json.dumps(next_link)})?.textContent === 'Open next quiz'")
+        assert browser.evaluate(f"document.querySelector({json.dumps(next_link)}).getAttribute('href')") == "/quizzes/" + next_html
+        assert artifact.read_bytes() == original
+        if edit == "title":
+            browser.navigate(base + "/quizzes/" + quiz_html)
+            _wait_for_quiz_mode_controls(browser)
+            assert browser.evaluate("document.title === 'Renamed browser quiz'")
+    else:
+        assert not browser.evaluate(f"document.querySelector({json.dumps(next_link)})?.textContent === 'Open next quiz'")
+        assert browser.evaluate("document.getElementById('recentActivity').innerText.includes('quiz has changed')")
+        assert artifact.read_bytes() != original
+        # Historical completion remains saved even when the current revision differs.
+        browser.navigate(base + "/study-history")
+        assert browser.evaluate("document.body.innerText.includes('Finished · 2 / 2 reviewed')")
+
+
 def test_dashboard_activity_consolidation_order_identity_and_error(browser_stack):
     """Sequence uses its own completion DTO and works in either load order."""
     browser, base = browser_stack.browser, browser_stack.base_url
@@ -14042,6 +15613,50 @@ def test_dashboard_card_customization_and_all_hidden_requests(browser_stack, the
     assert browser.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
+def test_dashboard_genuine_edit_offers_optional_next_without_new_credit(browser_stack):
+    """Review is due for the changed quiz even after opening its successor."""
+    browser, base = browser_stack.browser, browser_stack.base_url
+    quiz_id = browser_stack.metadata["critical_id"]
+    quiz_html = browser_stack.metadata["critical_html"]
+    next_html = browser_stack.metadata["companion_html"]
+    browser.navigate(base + "/quizzes/" + quiz_html)
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".study-mode-btn")
+    browser.wait_for("durableStudySession !== null")
+    for position, choice in enumerate((0, 1)):
+        browser.click(f'#choices .choice[data-index="{choice}"]')
+        browser.wait_for("studyLearningEventSaves.size === 0")
+        if position == 0:
+            browser.click("#nextBtn")
+    browser.click("#finishReviewBtn")
+    browser.wait_for("durableStudySession.completed_at !== null")
+
+    browser.navigate(base + f"/edit_quiz/{quiz_id}")
+    browser.wait_for("document.querySelector('.question-text') && window.dlmsCsrfToken")
+    browser.evaluate("""document.querySelector('.question-text').value='A substantively revised question?';
+        window.beforeSequenceEdit = true; true""")
+    browser.click("#edit-quiz-form .build-primary-button")
+    browser.wait_for_page_ready("!window.beforeSequenceEdit && location.pathname.startsWith('/edit_quiz/')")
+    assert "could not be saved" not in browser.evaluate("document.body.innerText")
+
+    browser.navigate(base + "/")
+    section = "#recentActivity .dashboard-quiz-sequence"
+    next_url = "/quizzes/" + next_html
+    selector = section + " a[href=" + json.dumps(next_url) + "]"
+    browser.wait_for("document.querySelector(" + json.dumps(selector) + ")?.textContent === 'Continue to next quiz'")
+    assert browser.evaluate("document.querySelector(" + json.dumps(section) + ").textContent.includes('updated quiz still needs review')")
+    browser.wait_for("document.querySelector('#regularStudyContinuity')?.textContent.includes('previous coverage is historical')")
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        before = list(conn.iterdump())
+    browser.click(selector)
+    browser.wait_for("quizRecoveryReady && location.pathname === " + json.dumps(next_url))
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        assert list(conn.iterdump()) == before
+
+    browser.navigate(base + "/study-history")
+    assert browser.evaluate("document.body.innerText.includes('Finished · 2 / 2 reviewed')")
+
+
 def test_dashboard_activity_saved_responses_exam_and_retry(browser_stack):
     browser = browser_stack.browser
     quiz_url = f"{browser_stack.base_url}/quizzes/{browser_stack.metadata['critical_html']}"
@@ -14062,6 +15677,7 @@ def test_dashboard_activity_saved_responses_exam_and_retry(browser_stack):
     assert browser.evaluate("document.querySelector('.dashboard-activity-context time').dateTime.endsWith('+00:00')")
     browser.navigate(quiz_url)
     _wait_for_quiz_mode_controls(browser)
+    _explicitly_discard_fixture_checkpoint(browser)
     browser.click(".exam-mode-btn")
     browser.click("#choices .choice[data-index='0']")
     browser.click("#nextBtn")
@@ -15076,14 +16692,18 @@ def test_marked_http_real_actions_and_download(browser_stack,browser_server,coun
         assert len(lineage)==count and lineage<=source
 
 
-def _seed_marked_http_pages(browser_server):
+def _seed_marked_http_pages(browser_server, *, mixed=False):
     """Publish and mark only synthetic questions in the isolated server profile."""
-    script="""import app,json,hashlib,uuid
+    script="""import app,json,hashlib,uuid,sys
 from pathlib import Path
 client=app.app.test_client();client.get('/');headers={'X-CSRFToken':client.get_cookie('dlms_csrf_token').value}
 result=[]
 for title,count in [('Risk',26),('Governance',2)]:
  questions=[{'number':i+1,'type':'choice','question':title+' question '+str(i+1)+'?','choices':[{'label':'A','text':'Accountable owner','is_correct':True},{'label':'B','text':'Vendor','is_correct':False}]} for i in range(count)]
+ if sys.argv[1]=='mixed' and title=='Risk':
+  for i in range(5):
+   questions[i]={'number':i+1,'type':'matching','question':f'Match risk roles {i+1}',
+                 'pairs':[{'left':'Owner','right':'Accept risk'},{'left':'Auditor','right':'Assess controls'}]}
  qid,html=app._publish_quiz(title,questions,filename_prefix='marked_http')
  entry=next(e for e in app.load_registry() if e['id']==qid);_,name=app._quiz_artifact_names(entry);raw=Path(app.DATA_FOLDER,name).read_text()
  identity='\\0'.join(('quiz-recovery-v1','1',str(qid),'/data/'+name,str(entry.get('exam_minutes') or 90),raw))
@@ -15094,9 +16714,81 @@ for title,count in [('Risk',26),('Governance',2)]:
  result.append(dict(id=qid,html=html,title=title,count=count))
 print(json.dumps(result))
 """
-    seeded=subprocess.run([sys.executable,'-c',script],cwd=ROOT,env={**os.environ,'QUIZAPP_DATA_DIR':str(browser_server.data_root),'DLMS_NO_BROWSER':'1','PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=20)
+    seeded=subprocess.run([sys.executable,'-c',script,'mixed' if mixed else 'choice'],cwd=ROOT,env={**os.environ,'QUIZAPP_DATA_DIR':str(browser_server.data_root),'DLMS_NO_BROWSER':'1','PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=20)
     assert seeded.returncode==0,seeded.stdout+seeded.stderr
     return json.loads(seeded.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize("width,action", [
+    (1280, "pointer"), (360, "pointer"), (320, "mixed"), (360, "keyboard"),
+])
+def test_marked_paging_during_eligibility_preview(browser_stack, browser_server, width, action):
+    """The link a learner aims at must survive the asynchronous selection check."""
+    _seed_marked_http_pages(browser_server, mixed=action == "mixed")
+    b = browser_stack.browser
+    b.context = b.command("browsingContext.create", {"type": "tab"})["context"]
+    b.set_viewport(1280, 850)
+    b.navigate(_marked_http_base(browser_stack) + "/library")
+    b.activate()
+    b.wait_for_page_ready("""document.hasFocus() && document.querySelector('#dashboardSidebar a[href="/marked-questions"]')""")
+    b.click('#dashboardSidebar a[href="/marked-questions"]')
+    b.wait_for_page_ready("document.querySelectorAll('[data-mark-id]').length === 25")
+    b.set_viewport(width, 850)
+
+    # Hold only delivery of the real preview. The pointer must move before the
+    # response changes the page, and the click must use that original position.
+    b.evaluate("""(() => {
+        const send = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+            const response = await send(...args);
+            if (String(args[0]).endsWith('/review-marks/preview'))
+                await new Promise(resolve => { window.releasePreview = resolve; });
+            return response;
+        };
+        return true;
+    })()""")
+    b.click("#selectPageMarks")
+    b.wait_for("window.releasePreview && markEligibility.textContent.includes('Checking')")
+    link = 'nav[aria-label="Marked question pages"] a'
+    b.evaluate(f"window.nextLink = document.querySelector({json.dumps(link)}); nextLink.scrollIntoView({{block:'center'}}); true")
+    b.wait_for_pointer_target(link)
+    assert b.evaluate("nextLink.textContent") == "Next page"
+    if action == "keyboard":
+        b.evaluate("document.querySelectorAll('[data-unmark]')[24].focus(); true")
+        b.press_key("\ue004")  # Tab from the last question to the native page link.
+        assert b.evaluate("document.activeElement === nextLink && nextLink.matches(':focus-visible')")
+    else:
+        x, y = b.evaluate("""(() => {
+            const r = nextLink.getBoundingClientRect();
+            return [Math.floor(r.x + r.width / 2), Math.floor(r.y + r.height / 2)];
+        })()""")
+
+        def pointer(*actions):
+            b.command("input.performActions", {"context": b.context, "actions": [{
+                "type": "pointer", "id": "paging", "parameters": {"pointerType": "mouse"},
+                "actions": list(actions),
+            }]})
+
+        pointer({"type": "pointerMove", "origin": "viewport", "duration": 0, "x": x, "y": y})
+        assert b.evaluate(f"document.elementFromPoint({x}, {y}) === nextLink")
+
+    b.evaluate("releasePreview(); true")
+    if action == "mixed":
+        # Matching questions add an explanation for the Anki exclusion.
+        b.wait_for("markEligibility.querySelector('details') && !practiceMarks.disabled && exportMarks.disabled")
+    else:
+        b.wait_for("markEligibility.textContent.includes('Anki: 25 included · 0 excluded.')")
+    if action == "keyboard":
+        assert b.evaluate("document.activeElement === nextLink && nextLink.matches(':focus-visible')")
+        b.press_key("\ue007")
+    else:
+        # No element lookup or scrolling in the click. A moved link would hit
+        # the preceding question, exactly as in the original Firefox trace.
+        pointer({"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0})
+        b.command("input.releaseActions", {"context": b.context})
+    b.wait_for_page_ready("location.search === '?page=2' && document.querySelectorAll('[data-mark-id]').length === 3")
+    assert b.evaluate("""document.querySelector('nav[aria-label="Marked question pages"] span').textContent""") == "Page 2 of 2"
+    assert b.evaluate("markSelectionCount.textContent") == "25 questions selected across pages · 0 on this page."
 
 
 def test_marked_http_paging_selection_and_full_download(browser_stack,browser_server):
@@ -15404,8 +17096,8 @@ def test_dashboard_more_review_options_with_exam_plans(browser_stack, theme):
         for index, question in enumerate(ids):
             stamp = now if index < 3 else now - timedelta(days=10)
             conn.execute("""INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,
-                was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,'{}',?)""",
-                (qid, question, f'fixture-{index}', stamp.isoformat()))
+                was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,?,?)""",
+                (qid, question, f'fixture-{index}', _current_exam_response(conn, question), stamp.isoformat()))
     browser.navigate(base + '/exam-plans/new')
     browser.wait_for("document.getElementById('examPlanForm') && window.dlmsCsrfToken")
     browser.evaluate("""document.querySelector('[name=name]').value='CISM certification preparation';
@@ -15535,7 +17227,8 @@ def test_review_options_shared_eligibility_with_local_generated_resume(browser_s
         for n in range(104):
             q = conn.execute("INSERT INTO questions(quiz_id,question_number,question_text,question_type,explanation,media_json) VALUES (?, ?, ?, 'choice', 'Fixture explanation', '{}')", (source,n+1,f'Shared due question {n+1}?')).lastrowid
             conn.executemany('INSERT INTO choices(question_id,label,text,is_correct) VALUES (?,?,?,?)',[(q,'A','Expected',1),(q,'B','Alternative',0)])
-            conn.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,'{}','2020-01-01T00:00:00+00:00')",(source,q,f'shared-overdue-{n}'))
+            conn.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',0,?,'2020-01-01T00:00:00+00:00')",
+                         (source, q, f'shared-overdue-{n}', _current_exam_response(conn, q)))
     first.navigate(base+'/exam-plans/new')
     first.wait_for("document.getElementById('examPlanForm') && window.dlmsCsrfToken")
     first.evaluate("""document.querySelector('[name=name]').value='CISM';
@@ -15743,8 +17436,8 @@ def test_dashboard_and_study_history_action_controls(browser_stack, theme):
     browser.evaluate('document.querySelector('+json.dumps(view)+').focus();true'); browser.press_key('\ue007')
     browser.wait_for('location.pathname==='+json.dumps(destination))
     with sqlite3.connect(browser_stack.data_root/'results.db') as conn: assert list(conn.iterdump())==before
-    browser.navigate(base+'/study-history'); browser.wait_for("document.querySelectorAll('[aria-label=\"History navigation\"] .dlms-action-control').length===4")
-    assert browser.evaluate("[...document.querySelectorAll('[aria-label=\"History navigation\"] a')].map(n=>[n.textContent,n.getAttribute('href')])") == [['Dashboard','/'],['Exam History','/history'],['Quiz Library','/library'],['Study Help','/help/quizzes#study-history']]
+    browser.navigate(base + "/study-history")
+    _assert_study_history_navigation(browser)
     assert not browser.evaluate("performance.getEntriesByType('resource').some(e=>e.name.includes('/study-history/session/'))")
     for width in (1440,390,320):
         browser.set_viewport(width,1000)
@@ -15838,7 +17531,7 @@ def test_exam_plan_and_profile_action_controls(browser_stack, theme):
     browser.navigate(base + '/exam-plans')
     browser.wait_for("document.querySelector('.plan-list-card > .dlms-action-control')")
     assert 'Unavailable saved plan' in browser.evaluate('document.querySelector("main").textContent')
-    browser.click('.plan-list-card > a'); browser.wait_for('document.querySelector("[role=alert]")')
+    browser.click('.plan-list-card > a'); browser.wait_for_page_ready('document.querySelector("[role=alert]")')
     assert browser.evaluate("document.querySelector('button[value=delete]').matches('.dlms-action-destructive')")
     assert facts() == initial_facts
 
@@ -16020,7 +17713,11 @@ def test_certification_trophy_and_workspace_themes(browser_stack, theme):
 @pytest.fixture(autouse=True)
 def certification_native_zoom_profile(request, monkeypatch):
     """Firefox's native 200% content zoom, configured in this disposable profile only."""
-    if not request.node.name.startswith(('test_certification_native_zoom', 'test_portable_native_zoom', 'test_study_mistakes_native_zoom')):
+    next_zoom = (request.node.name.startswith('test_question_navigation_focus_at_native_zoom')
+                 and request.node.callspec.params["zoom"] == 2)
+    if not next_zoom and not request.node.name.startswith(
+        ('test_certification_native_zoom', 'test_portable_native_zoom', 'test_study_mistakes_native_zoom')
+    ):
         return
     original = _firefox_command
     def command(firefox, profile, port, env):
@@ -16303,6 +18000,8 @@ def test_matching_exam_round_identity_resume_and_lost_acknowledgement(browser_st
     b.click('.exam-mode-btn')
     b.wait_for(f"document.querySelectorAll('.matching-drop-target').length==={round_size}")
     variant = b.evaluate('quiz[0]._matching_variant')
+    first_order = b.evaluate('matchingOptionOrders.q0')
+    assert b.evaluate("JSON.parse(localStorage.getItem(quizRecoveryController.storageKey)).matchingVariants['0'].optionOrder") == first_order
     b.click('[data-match-answer="0"]')
     b.click('[data-match-target="0"]')
     preload=b.command('script.addPreloadScript', {'contexts':[b.context], 'functionDeclaration':
@@ -16321,6 +18020,7 @@ def test_matching_exam_round_identity_resume_and_lost_acknowledgement(browser_st
     b.click('.quiz-recovery-resume')
     b.wait_for(f"document.querySelectorAll('.matching-drop-target').length==={round_size}")
     assert b.evaluate('quiz[0]._matching_variant') == variant
+    assert b.evaluate('matchingOptionOrders.q0') == first_order
     for index in range(1, round_size):
         b.click(f'[data-match-answer="{index}"]')
         b.click(f'[data-match-target="{index}"]')
@@ -16445,6 +18145,157 @@ def test_library_post_move_waits_for_document_and_search_listener(browser_stack)
         if state['interception']:
             b.command('network.removeIntercept', {'intercept': state['interception']})
         b.evaluate, b.wait_for_page_ready, b._receive_text = evaluate, ready, receive
+
+
+@pytest.mark.parametrize('theme', ('light', 'dark'))
+def test_training_library_browsing(browser_stack, theme):
+    import uuid
+    from dlms.services import certifications as service
+
+    b, root = browser_stack.browser, browser_stack.data_root
+    base = browser_stack.base_url
+    b.context = b.command('browsingContext.create', {'type': 'tab'})['context']
+    b.navigate(base + '/settings/appearance')
+    _set_theme(b, theme)
+    b.set_viewport(360, 800)
+    b.navigate(base + '/certifications/training')
+    assert b.evaluate("document.querySelector('main').textContent.includes('No training recorded yet.')")
+    with sqlite3.connect(root / 'results.db') as conn:
+        conn.row_factory = sqlite3.Row
+        for name, provider, date, minutes in [
+                ('Winter', 'Pine', '2025-12-31', 45),
+                ('Alpine', 'Lake', '2026-01-01', 30),
+                ('Summit', 'Pine', '2026-01-02', 60),
+                ('Forest', 'Lake', '2026-01-02', 5)]:
+            service.apply(conn, dict(action='training', request_id=uuid.uuid4().hex,
+                data=dict(name=name, provider=provider, completed=date, duration_minutes=minutes),
+                **service.state(conn.cursor())))
+        before = list(conn.execute('SELECT * FROM certification_training ORDER BY id'))
+        state = service.state(conn.cursor())
+
+    def titles():
+        return b.evaluate("[...document.querySelectorAll('.cert-log-row h2')].map(n=>n.textContent)")
+
+    def check_width():
+        assert b.evaluate("""document.documentElement.scrollWidth <= innerWidth &&
+            [...document.querySelectorAll('.cert-browse :is(input,select,button,a)')].every(el=>{
+                const r=el.getBoundingClientRect();
+                return r.left>=0 && r.right<=innerWidth && r.height>=40 && el.scrollWidth<=el.clientWidth+1;
+            })""")
+
+    def tab_to(selector):
+        b.press_key('\ue004')
+        assert b.evaluate(f"document.activeElement.matches('{selector}:focus-visible')"), selector
+        assert b.evaluate("parseFloat(getComputedStyle(document.activeElement).outlineWidth) >= 2"), selector
+
+    b.navigate(base + '/certifications/training')
+    initial = ['Forest', 'Summit', 'Alpine', 'Winter']
+    assert titles() == initial
+    check_width()
+    assert b.evaluate("[...document.querySelector('[name=year]').options].map(o=>o.text)") == [
+        'All years', '2026', '2025']
+    b.activate()
+    b.evaluate("document.querySelector('#training-search').focus();true")
+    for key in 'pine':
+        b.press_key(key)
+    tab_to('[name=year]')
+    b.press_key('\ue015')  # Down to the newest completion year
+    tab_to('[name=sort]')
+    b.press_key('\ue015')  # Oldest first
+    tab_to('.cert-browse button')
+    b.press_key('\ue007')
+    b.wait_for_page_ready("location.search.includes('year=2026') && location.search.includes('sort=oldest')")
+    assert titles() == ['Alpine', 'Summit']
+    assert b.evaluate("document.querySelector('#training-search').value") == 'pine'
+    totals = b.evaluate("[...document.querySelectorAll('#training-results p')].map(n=>n.innerText)")
+    assert '1 h 30 min' in totals[0] and '2 saved courses' in totals[0]
+    assert '2 h 20 min' in totals[1] and '4 saved courses' in totals[1]
+    check_width()
+    b.evaluate("document.querySelector('.cert-browse button').focus();true")
+    tab_to('.cert-browse a')
+    b.press_key('\ue007')
+    b.wait_for_page_ready("location.search==='' && document.querySelector('#training-search')?.value===''")
+    assert titles() == initial
+    assert b.evaluate("document.querySelector('[name=year]').value==='' && document.querySelector('[name=sort]').value==='newest'")
+    b.set_viewport(1280, 900)
+    check_width()
+    b.navigate(base + '/certifications/training?q=missing')
+    assert titles() == []
+    assert b.evaluate("document.querySelector('main').textContent.includes('No courses match')")
+    with sqlite3.connect(root / 'results.db') as conn:
+        conn.row_factory = sqlite3.Row
+        assert list(conn.execute('SELECT * FROM certification_training ORDER BY id')) == before
+        assert service.state(conn.cursor()) == state
+
+    # Edit via the rendered links. Cancel and Save should both restore the view.
+    b.navigate(base + '/certifications/training?q=pine&year=2026&sort=oldest')
+    for save in (False, True):
+        b.click('.cert-log-row a[data-action-icon=build]')
+        b.wait_for_page_ready("document.querySelector('[name=field_name]')?.value==='Alpine'")
+        b.evaluate("document.querySelector('[name=duration_minutes]').value='35';true")
+        b.click('.cert-form [type=submit]' if save else '.cert-form a[data-action-icon=back]')
+        b.wait_for_page_ready("location.pathname==='/certifications/training' && !!document.querySelector('.cert-browse')")
+        assert titles() == ['Alpine', 'Summit']
+        assert b.evaluate("[...document.querySelectorAll('.cert-browse input,.cert-browse select')].map(e=>e.value)") == [
+            'pine', '2026', 'oldest']
+        totals = b.evaluate("[...document.querySelectorAll('#training-results p')].map(n=>n.innerText)")
+        assert ('1 h 35 min' if save else '1 h 30 min') in totals[0]
+        assert ('2 h 25 min' if save else '2 h 20 min') in totals[1]
+
+
+def test_training_renewal_real_links_restore_library_filters_after_cancel_and_save(browser_stack):
+    from contextlib import closing
+    import uuid
+    from dlms.services import certifications as service
+
+    browser, base = browser_stack.browser, browser_stack.base_url
+    with closing(sqlite3.connect(browser_stack.data_root / "results.db")) as conn, conn:
+        conn.row_factory = sqlite3.Row
+
+        def create(action, **data):
+            return service.apply(conn, dict(action=action, request_id=uuid.uuid4().hex,
+                                            data=data, **service.state(conn.cursor())))["id"]
+
+        credential = create("certification", name="Synthetic renewal credential", issuer="Fictional guild",
+                            unit="hours", expiration="2028-01-01")
+        save_course = create("training", name="Alpha save", provider="A+B & Co", completed="2026-01-02", hours=1)
+        cancel_course = create("training", name="Zulu cancel", provider="A+B & Co", completed="2026-12-01", hours=1)
+        create("training", name="Unfiltered control", provider="A+B & Co", completed="2025-12-01", hours=1)
+
+    def rows():
+        return browser.evaluate("[...document.querySelectorAll('.cert-log-row h2')].map(heading=>heading.textContent)")
+
+    filtered = (
+        "new URLSearchParams(location.search).get('q')==='A+B & Co' && "
+        "document.querySelector('#training-search')?.value==='A+B & Co' && "
+        "document.querySelector('[name=year]')?.value==='2026' && "
+        "document.querySelector('[name=sort]')?.value==='title'"
+    )
+    browser.navigate(base + "/certifications/training")
+    browser.evaluate("document.querySelector('#training-search').value='A+B & Co';"
+                     "document.querySelector('[name=year]').value='2026';"
+                     "document.querySelector('[name=sort]').value='title';true")
+    browser.click(".cert-browse button[type=submit]")
+    browser.wait_for_page_ready(filtered)
+    assert rows() == ["Alpha save", "Zulu cancel"]
+
+    browser.click(f'a[href^="/certifications/training/{cancel_course}/renewals?"]')
+    browser.wait_for_page_ready("document.querySelector('.cert-use-form')")
+    browser.click('.cert-use-form a[href^="/certifications/training?"]')
+    browser.wait_for_page_ready(filtered)
+    assert rows() == ["Alpha save", "Zulu cancel"]
+    with closing(sqlite3.connect(browser_stack.data_root / "results.db")) as conn:
+        assert conn.execute("SELECT count(*) FROM certification_allocations").fetchone()[0] == 0
+
+    browser.click(f'a[href^="/certifications/training/{save_course}/renewals?"]')
+    browser.wait_for_page_ready("document.querySelector('.cert-use-form')")
+    browser.click(f'input[name=certifications][value="{credential}"]')
+    browser.click("[data-renewal-submit]")
+    browser.wait_for_page_ready(filtered + " && new URLSearchParams(location.search).get('saved')==='1'")
+    assert rows() == ["Alpha save", "Zulu cancel"]
+    with closing(sqlite3.connect(browser_stack.data_root / "results.db")) as conn:
+        allocated = conn.execute("SELECT training_id FROM certification_allocations").fetchall()
+        assert allocated == [(save_course,)]
 
 
 @pytest.mark.parametrize('theme', ('light','dark','ethereal'))
@@ -16669,7 +18520,7 @@ def test_ai_settings_coherent_save_cancel_and_focus(browser_stack, theme):
     b.click('#resetPortfolioPrompt')
     # Programmatic default reset also announces the form's dirty state when changed.
     b.evaluate("document.querySelector('#portfolioPromptTemplate').value='PORTFOLIO {{portfolio_context}}';document.querySelector('#certificationPromptTemplate').value='SINGLE {{certification_context}}';document.querySelector('#aiProvider').value='claude';document.querySelector('#aiProvider').dispatchEvent(new Event('change',{bubbles:true}));true")
-    b.click('#aiSettingsForm [type=submit]');b.wait_for("location.search==='?saved=1'")
+    b.click('#aiSettingsForm [type=submit]', stable=True);b.wait_for("location.search==='?saved=1'")
     assert 'saved' in b.evaluate("document.querySelector('.settings-success-banner').textContent")
     b.navigate(base+'/settings/ai')
     assert b.evaluate("document.querySelector('#portfolioPromptTemplate').value")=='PORTFOLIO {{portfolio_context}}'
@@ -16677,7 +18528,7 @@ def test_ai_settings_coherent_save_cancel_and_focus(browser_stack, theme):
     assert b.evaluate("document.querySelector('#aiProvider').value")=='claude'
     # Validation returns every editor, not a dead-end text error or a partial write.
     b.evaluate("document.querySelector('#aiCustomUrl').value='javascript:invalid';document.querySelector('#portfolioPromptTemplate').value='RETAINED {{portfolio_context}}';true")
-    b.click('#aiSettingsForm [type=submit]');b.wait_for("document.querySelector('[role=alert]')")
+    b.click('#aiSettingsForm [type=submit]', stable=True);b.wait_for("document.querySelector('[role=alert]')")
     assert b.evaluate("document.querySelector('#portfolioPromptTemplate').value")=='RETAINED {{portfolio_context}}'
     b.evaluate("window.confirm=()=>true;true");b.click('#cancelAISettings')
     b.wait_for("document.querySelector('#portfolioPromptTemplate')?.value==='PORTFOLIO {{portfolio_context}}'")
@@ -16880,9 +18731,11 @@ def _check_certification_control_spacing(browser_stack, theme, native_zoom=False
         if width:b.set_viewport(width,1000)
         variant=str(width or 'native200')+'-'+theme
         b.navigate(base+'/certifications');b.wait_for_page_ready()
-        b.evaluate("document.querySelector('[name=sort]').value='name';true")
+        b.evaluate("window.__beforeCertificationSort=true;document.querySelector('[name=sort]').value='name';true")
         b.click('form[action="/certifications/display"] button')
-        b.wait_for_page_ready("location.pathname==='/certifications' && document.querySelector('[name=sort]')?.value==='name'")
+        # The selected value is already present in this document. Wait for the
+        # actual POST/redirect replacement before a new navigation can cancel it.
+        b.wait_for_page_ready("window.__beforeCertificationSort!==true && location.pathname==='/certifications' && document.querySelector('[name=sort]')?.value==='name'")
         b.navigate(base+'/certifications')
         b.wait_for_page_ready("document.querySelector('[name=sort]')?.value==='name'")
         assert b.evaluate("[...document.querySelectorAll('.cert-card')].map(n=>n.getAttribute('href'))")==['/certifications/'+alpha,'/certifications/'+cid]
@@ -16925,6 +18778,60 @@ def _check_certification_control_spacing(browser_stack, theme, native_zoom=False
 @pytest.mark.parametrize('theme',('light','dark'))
 def test_certification_control_spacing(browser_stack,theme):
     _check_certification_control_spacing(browser_stack,theme)
+
+
+def test_certification_sort_waits_for_submitted_document(browser_stack):
+    """A held real POST must not be mistaken for its already-edited old form."""
+    b = browser_stack.browser
+    click, ready, receive = b.click, b.wait_for_page_ready, b._receive_text
+    state = {'interception': None, 'pending': False, 'observed': False}
+    blocked = []
+
+    def record():
+        raw = receive()
+        event = json.loads(raw)
+        if event.get('method') == 'network.beforeRequestSent' and event['params'].get('isBlocked'):
+            blocked.append(event['params']['request']['request'])
+        return raw
+
+    def submit(selector):
+        intercept = selector == 'form[action="/certifications/display"] button' and not state['observed']
+        if intercept:
+            b.command('session.subscribe', {'events': ['network.beforeRequestSent'], 'contexts': [b.context]})
+            state['interception'] = b.command('network.addIntercept', {
+                'phases': ['beforeRequestSent'], 'contexts': [b.context],
+                'urlPatterns': [{'type': 'string', 'pattern': 'http://dlms-http.test:' + browser_stack.base_url.rsplit(':', 1)[1] + '/certifications/display'}],
+            })['intercept']
+            b._receive_text = record
+        result = click(selector)
+        if intercept:
+            state['pending'] = True
+        return result
+
+    def after_submit(expression='true', timeout=6.0):
+        if state['pending']:
+            # The original predicate was already true before any POST could
+            # reach DLMS. Continuing to navigate here could cancel the save.
+            assert b.evaluate("document.readyState === 'complete' && document.querySelector('[name=sort]').value === 'name'")
+            assert blocked
+            assert not b.evaluate(expression)
+            state['observed'] = True
+            while blocked:
+                b.command('network.continueRequest', {'request': blocked.pop()})
+            b.command('network.removeIntercept', {'intercept': state['interception']})
+            state.update(interception=None, pending=False)
+        return ready(expression, timeout)
+
+    b.click, b.wait_for_page_ready = submit, after_submit
+    try:
+        _check_certification_control_spacing(browser_stack, 'dark')
+        assert state['observed']
+    finally:
+        while blocked:
+            b.command('network.continueRequest', {'request': blocked.pop()})
+        if state['interception']:
+            b.command('network.removeIntercept', {'intercept': state['interception']})
+        b.click, b.wait_for_page_ready, b._receive_text = click, ready, receive
 
 
 @pytest.mark.parametrize('theme',('light','dark'))
@@ -17362,6 +19269,7 @@ def test_walkthrough_distinct_browser_exam_and_server_study(browser_stack):
     # An explicitly started Exam is distinct work; its recovery must not be
     # routed into Study or overwritten by the server-only continuation button.
     b.navigate(browser_stack.base_url + '/quizzes/' + html); b.wait_for('quizRecoveryReady')
+    _explicitly_discard_fixture_checkpoint(b)
     b.click('.exam-mode-btn'); b.click('#choices .choice[data-index="1"]')
     b.navigate(browser_stack.base_url + '/quizzes/' + html); b.wait_for('quizRecoveryReady')
     assert b.evaluate("document.querySelectorAll('.quiz-recovery-panel:not([hidden]),#durableStudyResume').length") == 2
@@ -17383,6 +19291,7 @@ def test_walkthrough_server_takeover_preserves_new_browser_queue(browser_stack):
     b.click('#choices .choice[data-index="0"]'); b.wait_for('studyLearningEventSaves.size===0')
     key = b.evaluate('quizRecoveryController.storageKey')
     b.navigate(browser_stack.base_url + '/quizzes/' + html); b.wait_for('quizRecoveryReady')
+    _explicitly_discard_fixture_checkpoint(b)
     b.click('.exam-mode-btn'); b.click('#choices .choice[data-index="1"]')
     raw = b.evaluate('localStorage.getItem(' + json.dumps(key) + ')')
     # Simulate another tab retaining its distinct valid Exam checkpoint. The
@@ -17399,6 +19308,48 @@ def test_walkthrough_server_takeover_preserves_new_browser_queue(browser_stack):
     assert b.evaluate('localStorage.getItem(' + json.dumps(key) + ')') == raw
     assert b.evaluate('quizRecoveryController.ownsState') is False
     assert b.evaluate("!document.querySelector('#modeSelect').classList.contains('hidden')")
+
+
+def test_ordinary_study_start_keeps_exam_checkpoint_created_during_server_claim(browser_stack):
+    b = browser_stack.browser
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 2)
+    url = browser_stack.base_url + '/quizzes/' + html
+    b.click('.study-mode-btn')
+    b.wait_for("durableStudySession !== null")
+    b.click('#choices .choice[data-index="0"]')
+    b.wait_for("studyLearningEventSaves.size === 0")
+    prior_review = b.evaluate("learningSessionId")
+    b.navigate(url)
+    _wait_for_quiz_mode_controls(b)
+    _explicitly_discard_fixture_checkpoint(b)
+    first = b.context
+    b.evaluate("""window.__realFetch=window.fetch;window.fetch=async (...args)=>{
+      const r=await __realFetch(...args);if(String(args[0])==='/api/study/session'){
+        await new Promise(resolve=>window.__releaseModeClaim=resolve);}
+      return r;};true""")
+    b.click('.study-mode-btn')
+    b.wait_for("typeof window.__releaseModeClaim === 'function'")
+    second = b.command("browsingContext.create", {"type": "tab"})["context"]
+    try:
+        b.context = second
+        b.navigate(url)
+        _wait_for_quiz_mode_controls(b)
+        b.click('.exam-mode-btn')
+        b.click('#choices .choice[data-index="1"]')
+        raw = b.evaluate("stopExamTimer(); localStorage.getItem(quizRecoveryController.storageKey)")
+        assert json.loads(raw)["session"]["mode"] == "Exam"
+        b.context = first
+        b.wait_for("!!document.querySelector('.quiz-recovery-panel:not([hidden]) .quiz-recovery-resume')")
+        b.click(".quiz-recovery-resume")
+        assert b.evaluate("!quizRecoveryController.ownsState && document.querySelector('#quiz').classList.contains('hidden')")
+        b.evaluate("window.__releaseModeClaim(); true")
+        b.wait_for("document.querySelector('#quizRecoveryNotice')?.textContent.includes('Nothing was discarded')")
+        assert b.evaluate("localStorage.getItem(quizRecoveryController.storageKey)") == raw
+        assert b.evaluate("!quizRecoveryController.ownsState && document.querySelector('#quiz').classList.contains('hidden')")
+        assert b.evaluate("!!document.querySelector('.quiz-recovery-panel:not([hidden]) .quiz-recovery-resume')")
+        assert b.evaluate(f"fetch('/api/study/quiz/{quiz_id}').then(r => r.json()).then(data => data.session.id)") == prior_review
+    finally:
+        _close_context_after_pagehide(b, second, first)
 
 
 def test_walkthrough_missing_browser_record_restores_server_action(browser_stack):
@@ -17631,7 +19582,8 @@ def test_topic_preserved_concepts_rendered_visibility_after_reset(browser_stack,
     with sqlite3.connect(browser_stack.data_root / 'results.db') as c:
         question = c.execute('SELECT id FROM questions WHERE quiz_id=? ORDER BY question_number', (browser_stack.metadata['critical_id'],)).fetchone()[0]
         c.execute("INSERT INTO learning_events(event_type,quiz_id,question_id,attempt_id,mode,was_correct,response_json,occurred_at) VALUES ('exam_answer',?,?,?,'Exam',1,?,?)",
-                  (browser_stack.metadata['critical_id'], question, 'topic-visibility-fixture', '{"selected":["A"]}', '2026-01-01T12:00:00Z'))
+                  (browser_stack.metadata['critical_id'], question, 'topic-visibility-fixture',
+                   _current_exam_response(c, question, selected=["A"]), '2026-01-01T12:00:00Z'))
     b.navigate(base + '/learning-intelligence'); b.wait_for("document.getElementById('liLoading').hidden")
     assert b.evaluate('state.hasEvidence')
     assert b.evaluate("document.getElementById('liToggleZeroEvidence').getClientRects().length") == 0
@@ -17725,6 +19677,217 @@ def _study_mistakes_browser_source(stack):
     return qid, html, sid
 
 
+def test_practice_misses_after_completed_study(browser_stack):
+    b, root = browser_stack.browser, browser_stack.data_root
+    qid, source_html, sid = _study_mistakes_browser_source(browser_stack)
+    with sqlite3.connect(root/'results.db') as db:
+        before = list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,)))
+    for width in (320, 1280):
+        b.set_viewport(width, 900)
+        assert b.evaluate("!document.querySelector('#practiceMissedQuestionsBtn').hidden")
+        assert b.evaluate("document.querySelector('#practiceMissedQuestionsBtn').getBoundingClientRect().right <= innerWidth")
+    b.evaluate("""window.realPracticeFetch=fetch;window.dropPracticeAck=true;
+      window.fetch=async(u,o)=>{const r=await realPracticeFetch(u,o);
+      if(String(u).includes('/api/study/practice-misses')&&dropPracticeAck&&r.ok){dropPracticeAck=false;throw new Error('Lost practice acknowledgement');}return r;};true""")
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message").textContent.includes("Lost practice acknowledgement")')
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('location.pathname.startsWith("/quizzes/smart_review_") && quizRecoveryReady && !!durableStudySession && !examMode')
+    b.wait_for('document.querySelector("#missedPracticeSummary")?.textContent.includes("2 verified missed")')
+    assert b.evaluate('quiz.length') == 2
+    assert b.evaluate('learningSessionId') != sid
+    with sqlite3.connect(root/'results.db') as db:
+        assert db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0] == 1
+        assert list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,))) == before
+
+
+def test_generated_missed_practice_with_all_correct_hides_empty_action(browser_stack):
+    b, root = browser_stack.browser, browser_stack.data_root
+    _, _, sid = _study_mistakes_browser_source(browser_stack)
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('location.pathname.startsWith("/quizzes/smart_review_") && quizRecoveryReady && !!durableStudySession')
+    generated_sid = b.evaluate('learningSessionId')
+    assert generated_sid != sid
+    with sqlite3.connect(root/'results.db') as db:
+        original = list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,)))
+    for position in range(2):
+        if position:
+            b.click('#nextBtn')
+        # Both generated source questions use A as the correct choice.
+        b.click('#choices .choice[data-index="0"]')
+        b.wait_for('studyLearningEventSaves.size===0')
+    b.click('#finishReviewBtn')
+    b.wait_for('generatedPracticeStatus.completed && document.querySelector(".study-learning-save-message")?.textContent.includes("Review completed")')
+    assert b.evaluate('document.querySelector(".study-learning-save-message").textContent.includes("No missed questions to practice")')
+    assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").hidden && missedPracticeCredentials===null')
+    assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").getClientRects().length===0')
+    assert b.evaluate('!document.querySelector("#finishReviewBtn").disabled')
+    with sqlite3.connect(root/'results.db') as db:
+        assert db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0] == 1
+        assert db.execute('SELECT completed_at FROM study_sessions WHERE id=?', (generated_sid,)).fetchone()[0]
+        assert list(db.execute('SELECT was_correct FROM study_responses WHERE session_id=? ORDER BY sequence', (generated_sid,))) == [(1,), (1,)]
+        assert list(db.execute('SELECT * FROM study_responses WHERE session_id=? ORDER BY sequence', (sid,))) == original
+
+
+def test_finish_unknown_miss_count_is_not_a_positive_empty_state(browser_stack):
+    b = browser_stack.browser
+    _new_regular_study_quiz(browser_stack, 1)
+    b.click('.study-mode-btn')
+    b.wait_for('!!durableStudySession')
+    b.click('#choices .choice[data-index="0"]')
+    b.wait_for('studyLearningEventSaves.size===0')
+    # Lose the first Finish acknowledgement, then model older/malformed
+    # completion responses without changing any actual server-side facts.
+    b.evaluate("""window.originalFinishFetch=fetch;window.finishCountCase="drop";
+      window.fetch=async(u,o)=>{const r=await originalFinishFetch(u,o);
+        if(!String(u).includes('/api/study/finish')||!r.ok)return r;
+        if(finishCountCase==="drop")throw new Error("Lost Finish acknowledgement");
+        const result=await r.json();
+        if(finishCountCase==="missing")delete result.recorded_incorrect_responses;
+        else if(finishCountCase==="null")result.recorded_incorrect_responses=null;
+        else if(finishCountCase==="negative")result.recorded_incorrect_responses=-1;
+        else if(finishCountCase==="fraction")result.recorded_incorrect_responses=0.5;
+        else if(finishCountCase==="string")result.recorded_incorrect_responses="0";
+        return new Response(JSON.stringify(result),{status:r.status,headers:{"Content-Type":"application/json"}});
+      };true""")
+    b.click('#finishReviewBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message")?.textContent.includes("Finish Review was not confirmed")')
+    assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    for case in ("missing", "null", "negative", "fraction", "string", "valid"):
+        b.evaluate(f'window.finishCountCase={json.dumps(case)};true')
+        b.click('#finishReviewBtn')
+        b.wait_for('!studyCompletionInProgress && document.querySelector(".study-learning-save-message").textContent.includes("Review completed")')
+        if case == "valid":
+            assert b.evaluate('document.querySelector(".study-learning-save-message").textContent.includes("No missed questions to practice")')
+            assert b.evaluate('document.querySelector("#practiceMissedQuestionsBtn").hidden')
+        else:
+            assert b.evaluate('document.querySelector(".study-learning-save-message").textContent.includes("Missed-question count could not be confirmed")')
+            assert b.evaluate('!document.querySelector("#practiceMissedQuestionsBtn").hidden')
+
+
+def test_completed_recorded_misses_with_changed_sources_are_not_zero_misses(browser_stack):
+    b, root = browser_stack.browser, browser_stack.data_root
+    qid, _, _ = _study_mistakes_browser_source(browser_stack)
+    # Change only the disposable sources *after* Finish was acknowledged.
+    with sqlite3.connect(root/'results.db') as db:
+        db.execute("UPDATE questions SET question_text=question_text || ' later change' WHERE quiz_id=?", (qid,))
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message").textContent.includes("2 skipped")')
+    assert b.evaluate('!document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    assert b.evaluate('!document.querySelector(".study-learning-save-message").textContent.includes("No missed questions to practice")')
+    # A missing count in a practice response must not masquerade as zero.
+    b.evaluate("""window.originalPracticeFetch=fetch;
+      window.fetch=async(u,o)=>{const r=await originalPracticeFetch(u,o);
+        if(!String(u).includes('/api/study/practice-misses')||!r.ok)return r;
+        const result=await r.json();delete result.recorded;
+        return new Response(JSON.stringify(result),{status:r.status,headers:{"Content-Type":"application/json"}});
+      };true""")
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('document.querySelector(".study-learning-save-message").textContent.includes("Missed-question count could not be confirmed")')
+    assert b.evaluate('!document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    with sqlite3.connect(root/'results.db') as db:
+        assert db.execute("SELECT count(*) FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0] == 0
+
+
+def test_session_misses_keep_automatic_groups_across_smart_views(browser_stack):
+    b,root=browser_stack.browser,browser_stack.data_root
+    qid,source_html,sid=_study_mistakes_browser_source(browser_stack)
+    b.click('#practiceMissedQuestionsBtn')
+    b.wait_for('location.pathname.startsWith("/quizzes/smart_review_") && quizRecoveryReady && !!durableStudySession')
+    first_url=b.evaluate('location.href');first_id=b.evaluate('durableStudySession.quiz_id')
+    # Finish the first generated review, with two saved misses, then create
+    # its recursive successor. The first stays completed and the new one is active.
+    b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    b.click('#nextBtn');b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    b.click('#finishReviewBtn');b.wait_for('generatedPracticeStatus.completed && !document.querySelector("#practiceMissedQuestionsBtn").hidden')
+    b.click('#practiceMissedQuestionsBtn');b.wait_for(f'location.href!=={json.dumps(first_url)} && quizRecoveryReady && !!durableStudySession && !examMode')
+    next_id=b.evaluate('durableStudySession.quiz_id');assert next_id!=first_id
+    b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    # Leave this fresh review unfinished, and start a retake of the earlier
+    # completed review. Its prior completion group must remain visible in Unfinished.
+    b.navigate(first_url);b.wait_for('quizRecoveryReady && document.querySelector(".study-mode-btn")')
+    b.click('.study-mode-btn');b.wait_for('!!durableStudySession && !examMode')
+    b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
+    base=browser_stack.base_url;registry_path=root/'config/quizzes.json'
+    b.navigate(base+'/library');b.wait_for(f'document.querySelector(`[data-quiz-id="{next_id}"]`)')
+    # Registry normalization already exists; capture after the normal page so
+    # the following views prove the new grouping itself is presentation-only.
+    registry_before=registry_path.read_bytes()
+    def group(value):
+        return b.evaluate(f'document.querySelector(`[data-quiz-id="{value}"]`)?.closest(".library-folder").dataset.folderLabel')
+    for view in ('','generated-practice','recently-added','unfinished'):
+        b.navigate(base+'/library?view=visible'+('&smart='+view if view else ''))
+        if view=='unfinished': b.wait_for('document.body.classList.contains("library-smart-view-ready")')
+        b.wait_for(f'document.querySelector(`[data-quiz-id="{next_id}"]`) && document.querySelector(`[data-quiz-id="{first_id}"]`)')
+        assert group(next_id)=='Generated Practice'
+        assert group(first_id)=='Completed Generated Practice'
+        if view in ('generated-practice','unfinished'):
+            assert b.evaluate('document.querySelector("#libraryThisViewStat strong").textContent')=='2'
+            assert b.evaluate('document.querySelector("#libraryFolderStat strong").textContent')=='0'
+        completed=f'document.querySelector(`[data-quiz-id="{first_id}"]`).closest(".library-folder")'
+        if view=='unfinished':
+            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='true'
+            assert b.evaluate(f'!!document.querySelector(`[data-quiz-id="{first_id}"]`).getClientRects().length')
+            # Users can still collapse and reopen this section in the view.
+            b.click('.library-folder-completed-practice .library-folder-toggle-button')
+            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='false'
+        else:
+            expected = 'false' if not view else 'true'
+            assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')==expected
+            if expected == 'true':
+                b.click('.library-folder-completed-practice .library-folder-toggle-button')
+        b.click('.library-folder-completed-practice .library-folder-toggle-button')
+        assert b.evaluate(completed+'.querySelector(".library-folder-toggle-button").getAttribute("aria-expanded")')=='true'
+        assert b.evaluate('[...document.querySelectorAll(".library-folder-system")].every(f=>f.dataset.folderDraggable==="false"&&!f.querySelector(".library-reorder-controls"))')
+        if view=='unfinished':
+            assert b.evaluate(f'!document.querySelector(`[data-quiz-id="{first_id}"]`).classList.contains("library-smart-view-excluded") && !document.querySelector(`[data-quiz-id="{next_id}"]`).classList.contains("library-smart-view-excluded")')
+        assert registry_path.read_bytes()==registry_before
+    # A filtered view with no generated cards must preserve the browser's
+    # earlier collapsed active group state, not prune its virtual identity.
+    b.navigate(base+'/library?view=visible&smart=generated-practice')
+    b.wait_for('!document.querySelector(".library-folder-completed-practice").classList.contains("collapsed")')
+    b.click('.library-folder-completed-practice .library-folder-toggle-button')
+    b.click('[data-generated-practice-group=true] .library-folder-toggle-button')
+    assert b.evaluate('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
+    collapsed_before=b.evaluate('getCollapsedLibraryFolders()')
+    b.navigate(base+'/library?view=visible&smart=unfinished')
+    b.wait_for('document.body.classList.contains("library-smart-view-ready")')
+    assert b.evaluate('getCollapsedLibraryFolders()')==collapsed_before
+    assert b.evaluate('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
+    assert b.evaluate(f'!!document.querySelector(`[data-quiz-id="{first_id}"]`).getClientRects().length')
+    b.evaluate("(()=>{const s=document.getElementById('librarySearch');s.value='no matching card';s.dispatchEvent(new Event('input'));return true})()")
+    b.wait_for('[...document.querySelectorAll(".library-quiz-card")].every(c=>!c.getClientRects().length)')
+    b.evaluate("(()=>{const s=document.getElementById('librarySearch');s.value='';s.dispatchEvent(new Event('input'));return true})()")
+    b.wait_for(f'!!document.querySelector(`[data-quiz-id="{first_id}"]`).getClientRects().length')
+    assert b.evaluate('getCollapsedLibraryFolders()')==collapsed_before
+    b.navigate(base+'/library?view=visible&smart=ocr-imported')
+    b.navigate(base+'/library?view=visible&smart=recently-added')
+    b.wait_for('document.querySelector("[data-generated-practice-group=true]").classList.contains("collapsed")')
+    assert registry_path.read_bytes()==registry_before
+
+
+def test_unfinished_smart_view_labels_real_saved_exam_and_study(browser_stack):
+    b=browser_stack.browser
+    exam_id,_=_new_regular_study_quiz(browser_stack,2)
+    b.click(".exam-mode-btn")
+    b.wait_for("examMode && examTimer !== null")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for(f'DLMSQuizRecovery.listStoredRecords().records.some(r=>r.quizId==="{exam_id}" && r.mode==="Exam")')
+    study_id,_=_new_regular_study_quiz(browser_stack,2)
+    b.click(".study-mode-btn")
+    b.wait_for("!!durableStudySession")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    b.navigate(browser_stack.base_url+"/library?smart=unfinished")
+    b.wait_for('document.body.classList.contains("library-smart-view-ready")')
+    assert b.evaluate('document.querySelector("#libraryThisViewStat strong").textContent')=="2"
+    for quiz_id,mode in ((exam_id,"Exam"),(study_id,"Study")):
+        card=f'document.querySelector(`[data-quiz-id="{quiz_id}"]`)'
+        assert b.evaluate(f'DLMSQuizRecovery.listStoredRecords().records.find(r=>r.quizId==="{quiz_id}").mode')==mode
+        assert b.evaluate(card+'.querySelector(".library-smart-match-reason").textContent')==f"{mode} session saved in this browser · ready to resume"
+        assert b.evaluate(card+'.getClientRects().length')>0
+
+
 def _mistake_browser_capture(b, name):
     output = os.environ.get('DLMS_PRESENTATION_CAPTURE_DIR')
     if output:
@@ -17767,11 +19930,16 @@ def test_study_mistakes_saved_mix_retry_study_exam_and_random(browser_stack):
     assert len(trace) == 2 and trace[0]['body'] == trace[1]['body']
     assert all(row['status'] == 200 for row in trace)
     assert b.evaluate('document.getElementById("createMistakeMix").disabled')
+    # The saved mix starts Study directly. A later plain visit still offers recovery.
+    b.wait_for('mistakeRefreshMessage.textContent.includes("Counts updated")')
+    assert b.evaluate('openMistakeMix.textContent.trim()') == 'Start Study on saved Mixed Quiz'
+    mix_path = b.evaluate('openMistakeMix.pathname')
+    assert mix_path.startswith('/quizzes/')
     b.click('#openMistakeMix')
-    _wait_for_quiz_mode_controls(b, 1)
+    b.wait_for('location.pathname === ' + json.dumps(mix_path) +
+               ' && quizRecoveryReady && quiz.length === 1 && !!durableStudySession && !examMode')
+    assert b.evaluate('sessionStorage.getItem("dlms.quick-start")') is None
     mix_id = b.evaluate('QUIZ_ID')
-    mix_path = b.evaluate('location.pathname')
-    b.click('.study-mode-btn');b.wait_for('durableStudySession !== null')
     b.click('#choices .choice[data-index="1"]');b.wait_for('studyLearningEventSaves.size===0')
     mix_sid = b.evaluate('learningSessionId')
     b.navigate(base+mix_path)
@@ -17998,7 +20166,7 @@ def test_study_mistakes_scope_browsing_stale_guards_and_legacy_pages(browser_sta
     legacy,_=_mistake_usability_source(browser_stack,25,'Legacy sample source','Alpha',wrong=False)
     with sqlite3.connect(root/'results.db') as c:
         for row in c.execute('SELECT id FROM questions WHERE quiz_id=?',(legacy,)).fetchall():
-            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)",(legacy,row[0],json.dumps({'selected':['B']})))
+            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)",(legacy,row[0],row[0],json.dumps({'selected':['B']})))
     route=browser_stack.base_url+'/quiz-composer/study-mistakes?quizzes='+str(qid)
     b.navigate(route);b.click('#startMistakePass');b.wait_for('document.readyState==="complete" && mistakePassSummary.textContent.includes("4 remaining")')
     old=b.evaluate('JSON.parse(studyMistakeContext.textContent).pass_id')
@@ -18109,7 +20277,7 @@ def _check_study_mistakes_browse_wording_and_table(browser_stack, theme, native_
     qid, _ = _mistake_usability_source(browser_stack, 2, 'Presentation sample source', 'Presentation sample', wrong=False)
     with sqlite3.connect(root/'results.db') as c:
         for row in c.execute('SELECT id FROM questions WHERE quiz_id=?', (qid,)).fetchall():
-            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,mode,was_correct,response_json) VALUES(?,?,'Study',0,?)", (qid, row[0], json.dumps({'selected': ['B']})))
+            c.execute("INSERT INTO study_legacy_responses(quiz_id,question_id,live_question_id,mode,was_correct,response_json) VALUES(?,?,?,'Study',0,?)", (qid, row[0], row[0], json.dumps({'selected': ['B']})))
         before = {table: list(c.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in ('questions', 'choices', 'study_legacy_responses')}
     b.navigate(browser_stack.base_url+'/settings/appearance'); _set_theme(b, theme)
     b.navigate(browser_stack.base_url+'/quiz-composer/study-mistakes?quizzes='+str(qid))
@@ -18214,9 +20382,7 @@ def test_desktop_history_reference_link_at_matched_ethereal_viewport(browser_sta
     assert b.evaluate("getComputedStyle(document.activeElement).outlineWidth") == '3px'
 
 
-@pytest.mark.parametrize('browser_stack', [{'alwaysMatch': {'unhandledPromptBehavior': 'ignore'}}], indirect=True)
-def test_imported_hotspot_marks_rebuild_preserve_runtime_history_and_grading(browser_stack):
-    """The actual pack generator, durable marks and maintenance UI share one assessment."""
+def _generate_hotspot_quiz(browser_stack):
     browser, base = browser_stack.browser, _marked_http_base(browser_stack)
     fixture = ROOT / 'tests/fixtures/hotspot-preservation/synthetic-pack.zip'
     with zipfile.ZipFile(fixture) as archive:
@@ -18236,16 +20402,53 @@ def test_imported_hotspot_marks_rebuild_preserve_runtime_history_and_grading(bro
     raw = runtime.read_bytes()
     questions = json.loads(raw)
     assert {q['target']['type'] for q in questions} == {'circle','polygon'}
+    return entry, runtime, raw, questions
+
+
+def _click_hotspot_target(browser, question):
+    browser.wait_for("document.querySelector('.hotspot-image').complete && document.querySelector('.hotspot-image').naturalWidth>0")
+    browser.evaluate("document.querySelector('.hotspot-image').scrollIntoView({block:'center'});true")
+    point = browser.evaluate("(() => {const r=document.querySelector('.hotspot-image').getBoundingClientRect();return {x:r.x+r.width*" + ('.25' if question['target']['type']=='circle' else '.75') + ",y:r.y+r.height*.5};})()")
+    browser.command('input.performActions', {'context':browser.context, 'actions':[{
+        'type':'pointer','id':'hotspot','parameters':{'pointerType':'mouse'},'actions':[
+            {'type':'pointerMove','origin':'viewport','x':round(point['x']),'y':round(point['y'])},
+            {'type':'pointerDown','button':0},{'type':'pointerUp','button':0}]}]})
+
+
+def test_imported_hotspot_exam_saved_score_and_missed_review(browser_stack):
+    browser, base = browser_stack.browser, _marked_http_base(browser_stack)
+    entry, _, _, questions = _generate_hotspot_quiz(browser_stack)
+    browser.click('.exam-mode-btn')
+    _click_hotspot_target(browser, questions[0])
+    browser.wait_for("document.querySelector('.hotspot-click-marker') !== null")
+    browser.click('#nextBtn')
+    browser.wait_for("index === 1")
+    browser.evaluate("window.confirm = () => true; true")
+    browser.click('#submitBtn')
+    browser.wait_for("document.getElementById('result').textContent.includes('saved successfully')")
+    assert 'Score: 1 / 2 (50%)' in browser.evaluate("document.getElementById('result').textContent")
+    with sqlite3.connect(browser_stack.data_root / 'results.db') as conn:
+        [(attempt, score, total, percent)] = conn.execute(
+            'SELECT id,score,total,percent FROM attempts WHERE quiz_id=?',
+            (entry['id'],)).fetchall()
+    assert (score, total, percent) == (1, 2, 50)
+    browser.navigate(base + '/review?attempt=' + str(attempt))
+    browser.wait_for("document.querySelector('.review-hotspot-no-answer') !== null")
+    assert browser.evaluate("document.querySelectorAll('.review-hotspot-block').length") == 1
+    assert questions[1]['target_label'] in browser.evaluate("document.querySelector('.review-hotspot-answer').textContent")
+    assert browser.evaluate("document.querySelector('.review-hotspot-marker.correct') !== null")
+
+
+@pytest.mark.parametrize('browser_stack', [{'alwaysMatch': {'unhandledPromptBehavior': 'ignore'}}], indirect=True)
+def test_imported_hotspot_marks_rebuild_preserve_runtime_history_and_grading(browser_stack):
+    """The actual pack generator, durable marks and maintenance UI share one assessment."""
+    browser, base = browser_stack.browser, _marked_http_base(browser_stack)
+    entry, runtime, raw, questions = _generate_hotspot_quiz(browser_stack)
+    qid = entry["id"]
     browser.click('.study-mode-btn')
     browser.wait_for('durableStudySession!==null && reviewMarkContext!==null')
     for ordinal, question in enumerate(questions):
-        browser.wait_for("document.querySelector('.hotspot-image').complete && document.querySelector('.hotspot-image').naturalWidth>0")
-        browser.evaluate("document.querySelector('.hotspot-image').scrollIntoView({block:'center'});true")
-        point = browser.evaluate("(() => {const r=document.querySelector('.hotspot-image').getBoundingClientRect();return {x:r.x+r.width*" + ('.25' if question['target']['type']=='circle' else '.75') + ",y:r.y+r.height*.5};})()")
-        browser.command('input.performActions', {'context':browser.context, 'actions':[{
-            'type':'pointer','id':'hotspot','parameters':{'pointerType':'mouse'},'actions':[
-                {'type':'pointerMove','origin':'viewport','x':round(point['x']),'y':round(point['y'])},
-                {'type':'pointerDown','button':0},{'type':'pointerUp','button':0}]}]})
+        _click_hotspot_target(browser, question)
         browser.wait_for("studyLearningEventSaves.size===0 && document.querySelector('.hotspot-click-marker.correct')!==null")
         browser.click('#studyAnkiBtn')
         browser.wait_for(f'reviewMarkContext.indexes.includes({ordinal}) && reviewMarkPending===null')
@@ -18361,6 +20564,46 @@ def test_attempt_missed_selected_apkg_content_and_repeat(browser_stack, browser_
     assert first!=second and again==notes
 
 
+def test_closed_narrow_sidebar_does_not_intercept_tab_focus(browser_stack):
+    """A fresh visit must not tab through links off-screen in a closed drawer."""
+    browser = browser_stack.browser
+    base = browser_stack.base_url
+    browser.context = browser.command('browsingContext.create', {'type': 'tab'})['context']
+    browser.activate()
+    browser.set_viewport(760, 620)
+    for path in ('/', '/upload', '/history', '/settings'):
+        browser.navigate(base + path)
+        browser.wait_for("document.hasFocus() && document.querySelector('#dashboardSidebar a')")
+        browser.press_key('\ue004')
+        assert browser.evaluate("document.activeElement.matches('.dlms-skip-link')"), path
+        browser.press_key('\ue004')
+        assert browser.evaluate(
+            "document.activeElement.matches('.dashboard-menu-button[aria-expanded=false]')"
+        ), path
+        browser.press_key('\ue007')
+        browser.wait_for("""(() => {
+            const sidebar = document.querySelector('#dashboardSidebar');
+            return sidebar.getBoundingClientRect().left >= 0 && sidebar.contains(document.activeElement);
+        })()""")
+        first = browser.evaluate("document.activeElement.getAttribute('href')")
+        browser.press_key('\ue004')
+        assert browser.evaluate("document.activeElement.closest('#dashboardSidebar') !== null"), path
+        assert browser.evaluate("document.activeElement.getAttribute('href')") != first, path
+        browser.press_key('\ue00c')
+        browser.wait_for("document.activeElement.matches('.dashboard-menu-button[aria-expanded=false]')")
+        browser.press_key('\ue004')
+        assert browser.evaluate("document.activeElement.closest('#dashboardSidebar') === null"), path
+
+    # Crossing the breakpoint restores the regular sidebar tab order.
+    browser.set_viewport(821, 620)
+    browser.navigate(base + '/')
+    browser.wait_for("document.hasFocus() && document.querySelector('#dashboardSidebar a')")
+    browser.press_key('\ue004')
+    assert browser.evaluate("document.activeElement.matches('.dlms-skip-link')")
+    browser.press_key('\ue004')
+    assert browser.evaluate("""document.activeElement.matches('#dashboardSidebar a[href="/"]')""")
+
+
 def test_bundle_sidebar_narrow_keyboard_and_wide_selection(browser_stack):
     b=browser_stack.browser;base=browser_stack.base_url
     b.context=b.command('browsingContext.create',{'type':'tab'})['context']
@@ -18421,7 +20664,9 @@ def test_current_study_rebuild_and_marked_sidebar(browser_stack):
         b.set_viewport(1280,850);b.activate();b.wait_for('document.hasFocus()')
         b.evaluate("document.querySelector('#dashboardSidebar a[href=\"/marked-questions\"]').focus();true")
         b.press_key('\ue007');b.wait_for("location.pathname==='/marked-questions'")
-        b.wait_for("document.querySelectorAll('[data-mark-id]').length===1")
+        # Mark rows are server-rendered; the canonical sidebar is installed by
+        # the later shared script. Its completed state is the relevant boundary.
+        b.wait_for_page_ready("document.querySelectorAll('[data-mark-id]').length===1 && document.querySelector('#dashboardSidebar a[href=\"/marked-questions\"]')?.getAttribute('aria-current')==='page'")
         assert b.evaluate("document.querySelector('#dashboardSidebar a[href=\"/marked-questions\"]').getAttribute('aria-current')")=='page'
         assert b.evaluate("document.querySelectorAll('#dashboardSidebar a[aria-current=page]').length")==1
     b.set_viewport(390,850)
@@ -18446,6 +20691,104 @@ def test_current_study_rebuild_and_marked_sidebar(browser_stack):
             evidence='source Firefox GUI; not packaged/native acceptance'),indent=2)+'\n')
 
 
+@pytest.mark.parametrize('browser_stack', [{'alwaysMatch': {'unhandledPromptBehavior': 'ignore'}}], indirect=True)
+def test_marked_navigation_waits_for_sidebar_script(browser_stack):
+    """Server-rendered marks can precede the shared sidebar's script execution."""
+    b = browser_stack.browser
+    press, wait, receive = b.press_key, b.wait_for, b._receive_text
+    state = {'interception': None, 'pending': False, 'observed': False}
+    blocked = []
+
+    def record():
+        raw = receive()
+        event = json.loads(raw)
+        if event.get('method') == 'network.beforeRequestSent' and event['params'].get('isBlocked'):
+            blocked.append(event['params']['request']['request'])
+        return raw
+
+    def navigate_from_link(key):
+        intercept = (key == '\ue007' and not state['observed'] and
+                     b.evaluate("document.activeElement?.getAttribute('href') === '/marked-questions'"))
+        if intercept:
+            b.command('session.subscribe', {'events': ['network.beforeRequestSent'], 'contexts': [b.context]})
+            state['interception'] = b.command('network.addIntercept', {
+                'phases': ['beforeRequestSent'], 'contexts': [b.context],
+                'urlPatterns': [{'type': 'string', 'pattern': browser_stack.base_url + '/static/nav-normalize.js'}],
+            })['intercept']
+            b.command('network.setCacheBehavior', {'cacheBehavior': 'bypass', 'contexts': [b.context]})
+            b._receive_text = record
+        result = press(key)
+        if intercept:
+            state['pending'] = True
+        return result
+
+    def after_navigation(expression, timeout=6.0):
+        if state['pending'] and '[data-mark-id]' in expression:
+            wait("document.querySelectorAll('[data-mark-id]').length === 1")
+            assert blocked
+            assert b.evaluate('document.readyState') != 'complete'
+            assert b.evaluate("document.querySelector('#dashboardSidebar a[href=\"/marked-questions\"]')") is None
+            state['observed'] = True
+            # The old row-count predicate is already true here. The actual
+            # workflow wait must remain unsatisfied until the shared sidebar
+            # exists; verify behavior without prescribing the predicate text.
+            assert not b.evaluate(expression)
+            while blocked:
+                b.command('network.continueRequest', {'request': blocked.pop()})
+            b.command('network.removeIntercept', {'intercept': state['interception']})
+            state.update(interception=None, pending=False)
+        return wait(expression, timeout)
+
+    b.press_key, b.wait_for = navigate_from_link, after_navigation
+    try:
+        test_current_study_rebuild_and_marked_sidebar(browser_stack)
+        assert state['observed']
+    finally:
+        while blocked:
+            b.command('network.continueRequest', {'request': blocked.pop()})
+        if state['interception']:
+            b.command('network.removeIntercept', {'intercept': state['interception']})
+        b.press_key, b.wait_for, b._receive_text = press, wait, receive
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+@pytest.mark.parametrize("question, correct, selected", [
+    ("What does $$15 mean next to $&?", "A. $$15 and $&", "B. $12.50"),
+    ("What is the price?", "A. $15", "B. $12.50"),
+], ids=["literal", "ordinary"])
+def test_missed_question_prompt_text(browser_stack, bulk, question, correct, selected):
+    b = browser_stack.browser
+    with sqlite3.connect(browser_stack.data_root / "results.db") as conn:
+        conn.execute("""UPDATE missed_questions SET question_text=?, correct_text=?, selected_text=?
+                        WHERE attempt_id='browser-anki-missed-attempt' AND attempt_question_number=1""",
+                     (question, correct, selected))
+    b.navigate(browser_stack.base_url + "/review?attempt=browser-anki-missed-attempt")
+    b.wait_for("missedCache.length === 2 && aiConfig !== null")
+    # Intercept both clipboard paths and the launch before activating any action.
+    b.evaluate(r"""
+        aiConfig = {ai_helper_enabled:true, ai_auto_copy_prompt:true, ai_provider:'local',
+                    ai_custom_url:location.origin, ai_prompt_template:'Start\n{{questions}}\nEnd'};
+        window.capturedPrompts = [];
+        copyTextToClipboard = async text => capturedPrompts.push(text);
+        copyTextToClipboardSynchronously = text => capturedPrompts.push(text);
+        window.open = () => null;
+        true
+    """)
+    label = "Question 1" if bulk else "Question"
+    block = f"{label}\n---------------------\n{question}\n\nCorrect Answer:\n{correct}\n\nMy Answer:\n{selected}"
+    if bulk:
+        block += ("\n\nQuestion 2\n---------------------\nBrowser question two?"
+                  "\n\nCorrect Answer:\nA. Correct\n\nMy Answer:\nB. Incorrect")
+        b.click('.ai-select[data-index="0"]')
+        b.click('.ai-select[data-index="1"]')
+        b.click('button[onclick="explainSelectedWithAI()"]')
+    else:
+        b.click('button[onclick="copyAIExplainPrompt(0, this)"]')
+        b.click('button[onclick="openAIExplain(0, this)"]')
+    expected = "Start\n" + block + "\nEnd"
+    assert b.evaluate("capturedPrompts") == ([expected] if bulk else [expected, expected])
+
+
 def test_selected_ai_exact_copy_event_and_denial_feedback(browser_stack):
     """Shared browser copy path, not Qt native dispatch or provider acceptance."""
     b=browser_stack.browser;base=browser_stack.base_url
@@ -18468,3 +20811,450 @@ def test_selected_ai_exact_copy_event_and_denial_feedback(browser_stack):
         assert b.evaluate('copiedPayloads')==[{'text':expected,'prevented':True}]
         assert 'Could not copy' in b.evaluate("document.getElementById('aiCopyStatus').textContent")
         assert b.evaluate('document.querySelectorAll("textarea").length')==0
+
+
+def test_exam_plan_alert_waits_for_action_enhancement(browser_stack):
+    """An unavailable-plan alert can render before action-controls.js executes."""
+    b = browser_stack.browser
+    click, wait, receive = b.click, b.wait_for, b._receive_text
+    state = {'interception': None, 'pending': False, 'observed': False}
+    blocked = []
+
+    def record():
+        raw = receive()
+        event = json.loads(raw)
+        if event.get('method') == 'network.beforeRequestSent' and event['params'].get('isBlocked'):
+            blocked.append(event['params']['request']['request'])
+        return raw
+
+    def open_unavailable_plan(selector):
+        intercept = selector == '.plan-list-card > a' and not state['observed']
+        if intercept:
+            b.command('session.subscribe', {'events': ['network.beforeRequestSent'], 'contexts': [b.context]})
+            state['interception'] = b.command('network.addIntercept', {
+                'phases': ['beforeRequestSent'], 'contexts': [b.context],
+                'urlPatterns': [{'type': 'string', 'pattern': browser_stack.base_url + '/static/action-controls.js'}],
+            })['intercept']
+            b.command('network.setCacheBehavior', {'cacheBehavior': 'bypass', 'contexts': [b.context]})
+            b._receive_text = record
+        result = click(selector)
+        if intercept:
+            state['pending'] = True
+        return result
+
+    def after_navigation(expression, timeout=6.0):
+        if state['pending'] and 'role=alert' in expression:
+            wait('document.querySelector("[role=alert]")')
+            assert blocked and b.evaluate('document.readyState') != 'complete'
+            assert not b.evaluate("document.querySelector('button[value=delete]').matches('.dlms-action-destructive')")
+            state['observed'] = True
+            # Keep the actual workflow's predicate unsatisfied until its
+            # presentation script is released, while the old alert is visible.
+            assert not b.evaluate(expression)
+            while blocked:
+                b.command('network.continueRequest', {'request': blocked.pop()})
+            b.command('network.removeIntercept', {'intercept': state['interception']})
+            state.update(interception=None, pending=False)
+        return wait(expression, timeout)
+
+    b.click, b.wait_for = open_unavailable_plan, after_navigation
+    try:
+        test_exam_plan_and_profile_action_controls(browser_stack, 'light')
+        assert state['observed']
+    finally:
+        while blocked:
+            b.command('network.continueRequest', {'request': blocked.pop()})
+        if state['interception']:
+            b.command('network.removeIntercept', {'intercept': state['interception']})
+        b.click, b.wait_for, b._receive_text = click, wait, receive
+
+
+def test_ai_save_waits_for_action_row_to_stop_moving(browser_stack):
+    """Native Save must follow layout settlement, including queued focus scroll."""
+    b = browser_stack.browser
+    click, command = b.click, b.command
+    state = {'armed': False, 'observed': False}
+
+    def moving_save(selector, **kwargs):
+        if selector == '#aiSettingsForm [type=submit]' and not state['armed']:
+            b.evaluate("""window.aiTestMotion=document.querySelector('.ai-settings-actions').animate(
+                [{transform:'translateY(0)'},{transform:'translateY(-80px)'}],
+                {duration:350,fill:'forwards'});true""")
+            state['armed'] = True
+        return click(selector, **kwargs)
+
+    def native_input_after_settlement(method, params, **kwargs):
+        if method == 'input.performActions' and state['armed'] and not state['observed']:
+            assert b.evaluate("window.aiTestMotion.playState === 'finished'"), 'Native input arrived while the action row was moving'
+            state['observed'] = True
+        return command(method, params, **kwargs)
+
+    b.click, b.command = moving_save, native_input_after_settlement
+    try:
+        test_ai_settings_coherent_save_cancel_and_focus(browser_stack, 'light')
+        assert state['observed']
+    finally:
+        b.click, b.command = click, command
+
+
+def _accessibility_quiz_page(browser_stack, legacy):
+    # Only this disposable fixture is altered; the canonical question JSON
+    # and registered quiz ID are exactly the same as in ordinary Study/Exam.
+    name = browser_stack.metadata["critical_html"]
+    path = browser_stack.data_root / "quizzes" / name
+    logo = browser_stack.data_root / "static" / "logos" / "synthetic-accessibility-logo.png"
+    logo.parent.mkdir(parents=True, exist_ok=True)
+    from PIL import Image
+    Image.new("RGB", (8, 8), "#336699").save(logo)
+    build_quiz_html(name, Path(name).with_suffix(".json").name, str(path),
+                    "DLMS", "Browser Critical Workflow", logo.name,
+                    browser_stack.metadata["critical_id"], 5, normalize_exam_minutes=lambda value: value)
+    if legacy:
+        html = path.read_text(encoding="utf-8")
+        html = html.replace('<html lang="en">', '<html>').replace('class="mode-badge" alt=""', 'class="mode-badge"')
+        html = html.replace('<main id="quizWrapper" class="blur-wrapper">', '<div id="quizWrapper" class="blur-wrapper">').replace('</main>', '</div>')
+        html = re.sub(r'<div id="pauseOverlay" class="pause-overlay"[^>]*>', '<div id="pauseOverlay" class="pause-overlay">', html)
+        html = html.replace(' id="pauseOverlayTitle"', '').replace(' id="pauseOverlayDescription"', '')
+        path.write_text(html, encoding="utf-8")
+    return path, path.read_bytes()
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "saved-legacy"])
+def test_generated_quiz_accessible_landmark_and_skip_link(browser_stack, legacy):
+    """The ordinary quiz entry exposes a main landmark and a real keyboard skip."""
+    page, original = _accessibility_quiz_page(browser_stack, legacy)
+    browser = browser_stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"])
+    browser.activate()
+    browser.wait_for("document.hasFocus()")
+    _wait_for_quiz_mode_controls(browser)
+    structure = browser.evaluate("""({language:document.documentElement.lang,
+        main:!!document.querySelector('#quizWrapper:is(main,[role=main])'),
+        skip:!!document.querySelector('.dlms-skip-link'),
+        logos:[...document.querySelectorAll('img.mode-badge')].map(img=>img.getAttribute('alt'))})""")
+    assert structure == {"language": "en", "main": True, "skip": True, "logos": ["", "", "", ""]}
+    browser.wait_for("[...document.querySelectorAll('img.mode-badge')].every(img=>img.complete && img.naturalWidth===8)")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('.dlms-skip-link')")
+    browser.press_key("\ue007")
+    assert browser.evaluate("document.activeElement.id === 'quizWrapper'")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.matches('.study-mode-btn')")
+    browser.press_key("\ue007")
+    browser.wait_for("!examMode && !!document.querySelector('#quiz:not(.hidden)')")
+    assert browser.evaluate("document.querySelector('.dlms-skip-link').inert === false")
+    assert page.read_bytes() == original
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "saved-legacy"])
+def test_generated_quiz_paused_dialog_semantics_and_keyboard_cycle(browser_stack, legacy):
+    """No Tab or Escape should move focus out or silently restart an Exam."""
+    page, original = _accessibility_quiz_page(browser_stack, legacy)
+    browser = browser_stack.browser
+    browser.context = browser.command("browsingContext.create", {"type": "tab"})["context"]
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"])
+    browser.activate()
+    browser.wait_for("document.hasFocus()")
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".exam-mode-btn")
+    browser.wait_for("examMode && examTimer !== null")
+    browser.click("#pauseBtn")
+    browser.wait_for("paused && document.hasFocus() && document.activeElement.matches('#pauseOverlay button')")
+    assert browser.evaluate("document.querySelector('.dlms-skip-link').inert && document.getElementById('quizWrapper').inert")
+    saved = browser.evaluate("timeRemaining")
+    modal = browser.evaluate("""(() => {const o=document.getElementById('pauseOverlay');
+        return {role:o.getAttribute('role'),modal:o.getAttribute('aria-modal'),
+        name:document.getElementById(o.getAttribute('aria-labelledby'))?.textContent||null,
+        description:document.getElementById(o.getAttribute('aria-describedby'))?.textContent||null}})()""")
+    browser.press_key("\ue004")
+    tab_focused = browser.evaluate("document.hasFocus() && document.activeElement.matches('#pauseOverlay button')")
+    assert modal == {"role": "dialog", "modal": "true", "name": "Exam Paused",
+                     "description": "Your time is frozen. Click Resume to continue."}, (modal, tab_focused)
+    assert tab_focused
+    browser.command("input.performActions", {"context": browser.context, "actions": [{
+        "type":"key", "id":"keyboard", "actions":[{"type":"keyDown","value":"\ue008"},
+            {"type":"keyDown","value":"\ue004"},{"type":"keyUp","value":"\ue004"},
+            {"type":"keyUp","value":"\ue008"}]}]})
+    browser.command("input.releaseActions", {"context":browser.context})
+    assert browser.evaluate("document.hasFocus() && document.activeElement.matches('#pauseOverlay button')")
+    browser.press_key("\ue00c")
+    assert browser.evaluate("paused && document.hasFocus() && document.activeElement.matches('#pauseOverlay button') && !Object.keys(userAnswers).length")
+    assert browser.evaluate("timeRemaining") == saved
+    browser.press_key("\ue007")
+    state = browser.evaluate("({paused,focus:document.activeElement.outerHTML.slice(0,250),hasFocus:document.hasFocus(),inert:document.getElementById('quizWrapper').inert})")
+    assert not state["paused"], state
+    browser.wait_for("!paused && document.activeElement.id === 'pauseBtn'")
+    assert browser.evaluate("!document.getElementById('quizWrapper').inert && !document.querySelector('.dlms-skip-link').inert && !document.getElementById('pauseOverlay').hasAttribute('aria-modal')")
+    assert page.read_bytes() == original
+
+
+def test_review_mark_unavailable_context_does_not_report_after_navigation_or_context_change(browser_stack):
+    """A delayed refusal cannot be mistaken for the learner's new selection."""
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["recovery_html"])
+    browser.wait_for("quizRecoveryReady && quiz.length === 4")
+    browser.click(".study-mode-btn")
+    browser.wait_for("!durableStudySupported && !document.getElementById('quiz').classList.contains('hidden')")
+    # Hold only the naturally null source lookup, without fabricating a valid
+    # context or modifying either the retained browser marks or server records.
+    browser.evaluate("""window.originalMarkLoad=loadReviewMarks;window.finishedMark=0;
+        window.originalMarkToggle=toggleCurrentQuestionForAnki;
+        toggleCurrentQuestionForAnki=async()=>{await window.originalMarkToggle();window.finishedMark++};
+        reviewMarkLoad=Promise.resolve(null);
+        loadReviewMarks=()=>new Promise(resolve=>window.releaseMarkLookup=async()=>{
+            window.releaseMarkLookup=null;resolve(await window.originalMarkLoad())});
+        window.markRequestTrace=[];const actualMarkFetch=fetch.bind(window);
+        window.fetch=(url,...args)=>{if(String(url).includes('/api/review-marks/')||String(url).includes('/_desktop/request/'))
+            window.markRequestTrace.push(String(url));return actualMarkFetch(url,...args)};
+        studyAnkiSelections=new Set([0]);checkpointQuizRecovery();true""")
+    for count, change in enumerate((
+        None,  # real question navigation
+        "learningSessionId=createLearningSessionId()",  # replacement Study session
+        "invalidateReviewMarkContext()",  # source proof invalidated while awaiting
+        "examMode=true",  # a later mode can't inherit the Study refusal
+    ), 1):
+        browser.click("#studyAnkiBtn")
+        browser.wait_for("typeof window.releaseMarkLookup==='function'")
+        if change is None:
+            browser.click("#nextBtn")
+            browser.wait_for("index===1")
+        else:
+            browser.evaluate(change+";true")
+        browser.evaluate("window.releaseMarkLookup();true")
+        browser.wait_for(f"window.finishedMark==={count}")
+        assert browser.evaluate("!document.getElementById('reviewMarkStatus') && reviewMarkContext===null && reviewMarkPending===null")
+        assert browser.evaluate("[...studyAnkiSelections]") == [0]
+        assert browser.evaluate("window.markRequestTrace") == []
+    assert _database_value(browser_stack.data_root / "results.db", "SELECT count(*) FROM review_marks") == 0
+
+
+def test_review_mark_toggle_still_saves_and_unmarks_registered_question(browser_stack):
+    """The real registered web workflow continues to use verified source IDs."""
+    browser = browser_stack.browser
+    browser.navigate(browser_stack.base_url + "/quizzes/" + browser_stack.metadata["critical_html"])
+    _wait_for_quiz_mode_controls(browser)
+    browser.click(".study-mode-btn")
+    browser.wait_for("!!durableStudySession && !!reviewMarkContext")
+    database = browser_stack.data_root / "results.db"
+    browser.click("#studyAnkiBtn")
+    browser.wait_for("reviewMarkContext.indexes.includes(0) && reviewMarkPending===null && !reviewMarkSaving")
+    assert browser.evaluate("document.getElementById('studyAnkiBtn').getAttribute('aria-pressed')==='true'")
+    assert _database_value(database, "SELECT count(*) FROM review_marks WHERE marked=1") == 1
+    browser.click("#studyAnkiBtn")
+    browser.wait_for("!reviewMarkContext.indexes.includes(0) && reviewMarkPending===null && !reviewMarkSaving")
+    assert browser.evaluate("document.getElementById('studyAnkiBtn').getAttribute('aria-pressed')==='false'")
+    assert _database_value(database, "SELECT count(*) FROM review_marks WHERE marked=1") == 0
+    assert _database_value(database, "SELECT count(*) FROM review_mark_actions") == 2
+    assert _database_value(database, "SELECT count(*) FROM study_responses") == 0
+
+
+@pytest.mark.parametrize("browser_server", ["empty"], indirect=True)
+def test_library_bulk_folder_toggle_preserves_search_and_scope(browser_stack):
+    """The early toolbar saves browsing clicks without mutating the library."""
+    browser = browser_stack.browser
+    root = browser_stack.data_root
+    registry_path = root / "config/quizzes.json"
+    portal_path = root / "config/portal.json"
+    registry = [
+        {"id": 1, "title": "Alpha quiz", "html": "alpha.html", "folder": "Alpha"},
+        {"id": 2, "title": "Beta quiz", "html": "beta.html", "folder": "Beta"},
+        {"id": 3, "title": "Archived quiz", "html": "archive.html", "folder": "Archive"},
+        {"id": 4, "title": "Hidden Beta", "html": "hidden.html", "folder": "Beta", "hidden": True},
+        {"id": 5, "title": "Generated review", "html": "generated.html", "folder": "Uncategorized"},
+        {"id": 6, "title": "Completed review", "html": "completed.html", "folder": "Uncategorized",
+         "generated_practice_completion": {"mode": "Study", "reference": "test-completion",
+                                           "completed_at": "2026-12-31T12:00:00Z"}},
+        {"id": 7, "title": "Hidden generated review", "html": "hidden-generated.html", "folder": "Uncategorized", "hidden": True},
+        {"id": 8, "title": "Hidden completed review", "html": "hidden-completed.html", "folder": "Uncategorized",
+         "hidden": True, "generated_practice_completion": {"mode": "Exam", "reference": "test-hidden-completion",
+                                                            "completed_at": "2026-12-31T12:00:00Z"}},
+    ]
+    url = browser_stack.base_url + "/library"
+    button = "#libraryBulkFolderToggle"
+    # An empty library and a single eligible folder need no bulk action.
+    browser.navigate(url)
+    browser.wait_for("document.readyState==='complete'")
+    assert browser.evaluate(f"!document.querySelector('{button}') || document.querySelector('{button}').disabled")
+    registry_path.write_text(json.dumps(registry[:1]), encoding="utf-8")
+    browser.navigate(url)
+    browser.wait_for("document.querySelector('.library-folder[data-folder-name=Alpha]')")
+    assert browser.evaluate(f"document.querySelector('{button}').disabled")
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    config = json.loads(portal_path.read_text(encoding="utf-8")) if portal_path.exists() else {}
+    config.update(quiz_folders=["Alpha", "Beta", "Archive", "Uncategorized"], hidden_quiz_folders=["Archive"])
+    portal_path.write_text(json.dumps(config), encoding="utf-8")
+    with sqlite3.connect(root / "results.db") as conn:
+        for quiz in registry:
+            qid = quiz["id"]
+            conn.execute(
+                "INSERT INTO quizzes(id,title,source_file,created_at,generation_kind) VALUES(?,?,?,?,?)",
+                (qid, quiz["title"], quiz["html"], datetime.now(timezone.utc).isoformat(),
+                 "smart_review" if qid >= 5 else "source"),
+            )
+            conn.execute("INSERT INTO questions(id,quiz_id,question_number,question_text) VALUES(?,?,1,?)",
+                         (qid, qid, f"Question {qid}?"))
+            conn.executemany("INSERT INTO choices(question_id,choice_order,label,text,is_correct) VALUES(?,?,?,?,?)",
+                             [(qid, 0, "A", "First", 1), (qid, 1, "B", "Second", 0)])
+    original_registry, original_portal = registry_path.read_bytes(), portal_path.read_bytes()
+    with sqlite3.connect(root / "results.db") as conn:
+        original_db = list(conn.iterdump())
+
+    generated = "__dlms_generated_practice__"
+    completed = "__dlms_completed_generated_practice__"
+    expanded = "localStorage.getItem('dlmsCompletedGeneratedPracticeExpanded')"
+    states = """Object.fromEntries([...document.querySelectorAll('.library-folder')].map(f=>
+        [f.dataset.folderName,f.classList.contains('collapsed')]))"""
+    saved = "JSON.parse(localStorage.getItem('dlmsCollapsedLibraryFolders'))"
+    browser.set_viewport(1093, 614)  # 1366x768 at approximately 125% effective CSS width.
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    # Seed an omitted hidden folder and a system group through existing state.
+    browser.evaluate("""localStorage.setItem('dlmsCollapsedLibraryFolders',
+        JSON.stringify(['Archive','__dlms_generated_practice__','Alpha']));true""")
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    assert browser.evaluate("""document.querySelector('.library-toolbar').nextElementSibling
+        .classList.contains('library-summary-grid')""") is True
+    assert browser.evaluate("document.querySelector('#librarySearch').getBoundingClientRect().bottom <= innerHeight") is True
+    assert browser.evaluate(states) == {"Alpha": True, "Beta": False, "Archive": True, generated: True, completed: True}
+    assert browser.evaluate(expanded) is None  # Existing default is still collapsed.
+    # Keyboard order puts the new action directly after New Folder. Invoke the
+    # non-pointer click separately as existing headless Firefox tests do.
+    browser.activate()
+    browser.evaluate("document.querySelector('.library-add-folder > button').focus();true")
+    browser.press_key("\ue004")
+    assert browser.evaluate("document.activeElement.id") == "libraryBulkFolderToggle"
+    browser.evaluate("document.activeElement.click();true")
+    browser.wait_for(f"document.querySelector('{button}').textContent==='Expand folders'")
+    assert browser.evaluate("document.activeElement.id") == "libraryBulkFolderToggle"
+    assert browser.evaluate(states) == {"Alpha": True, "Beta": True, "Archive": True, generated: True, completed: True}
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
+    browser.navigate(url)
+    browser.wait_for(f"document.querySelector('{button}').textContent==='Expand folders'")
+    assert browser.evaluate(states)["Beta"] is True
+
+    def search(term):
+        assert browser.evaluate("""(()=>{let e=document.getElementById('librarySearch');e.value="""
+                                + json.dumps(term) + """;e.dispatchEvent(new Event('input',{bubbles:true}));return true})()""") is True
+
+    search("Completed review")
+    assert browser.evaluate(states)[completed] is False
+    assert browser.evaluate(f"document.querySelector('{button}').disabled")
+    assert browser.evaluate(expanded) == "false"
+    search("")
+    assert browser.evaluate(states)[completed] is True
+    search("Archived quiz")
+    assert browser.evaluate(f"document.querySelector('{button}').disabled") is True
+    assert browser.evaluate(states)["Archive"] is False
+    assert browser.evaluate("document.querySelector('[data-quiz-id=\"3\"]').getClientRects().length > 0") is True
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
+    # Even an attempted call does not change stored state while filtering.
+    browser.evaluate("toggleLibraryBulkFolders();true")
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
+    search("")
+    assert browser.evaluate(states)["Archive"] is True
+    browser.click(button)
+    browser.wait_for(f"document.querySelector('{button}').textContent==='Collapse folders'")
+    assert set(browser.evaluate(saved)) == {"Archive"}
+    assert browser.evaluate(states) == {"Alpha": False, "Beta": False, "Archive": True, generated: False, completed: False}
+    assert browser.evaluate(expanded) == "true"
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    assert browser.evaluate(states)[completed] is False
+    assert browser.evaluate(states)[generated] is False
+    browser.click(".library-folder-completed-practice .library-folder-toggle-button")
+    assert browser.evaluate(states)[completed] is True and browser.evaluate(states)[generated] is False
+    browser.navigate(url)
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    assert browser.evaluate(states)[completed] is True
+    browser.click(".library-folder-completed-practice .library-folder-toggle-button")
+    assert browser.evaluate(states)[completed] is False
+    browser.click(".library-folder[data-folder-name=Alpha] .library-folder-toggle-button")
+    assert browser.evaluate(states)["Alpha"] is True  # Individual toggle still works.
+
+    # All/Hidden view acts only on folders in the current visible list.
+    browser.navigate(url + "?view=hidden")
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    browser.click(button)
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
+    browser.click(button)
+    assert set(browser.evaluate(saved)) == {"Alpha"}
+    assert browser.evaluate(expanded) == "true"
+    assert browser.evaluate(states)[completed] is False and browser.evaluate(states)[generated] is False
+    browser.navigate(url + "?view=all")
+    browser.wait_for(f"!document.querySelector('{button}').disabled")
+    browser.click(button)
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
+    assert browser.evaluate(expanded) == "false"
+    browser.navigate(url + "?smart=generated-practice")
+    browser.wait_for("document.querySelector('.library-quiz-card[data-quiz-id=\"5\"]')")
+    assert browser.evaluate(f"document.querySelector('{button}')===null") is True
+    assert set(browser.evaluate(saved)) == {"Alpha", "Beta", "Archive", generated, completed}
+    # No server data or quiz/history changes from any folder operation.
+    assert registry_path.read_bytes() == original_registry
+    assert portal_path.read_bytes() == original_portal
+    with sqlite3.connect(root / "results.db") as conn:
+        assert list(conn.iterdump()) == original_db
+
+
+def test_ai_study_package_real_folder_preview_download_and_prompt(browser_stack, browser_server):
+    """Actual browser interaction, no external AI service and no real data."""
+    b, base = browser_stack.browser, browser_stack.base_url
+    quiz_id, html = _new_regular_study_quiz(browser_stack, 4)
+    # Create a named folder and move the quiz with the actual Library routes.
+    b.navigate(base+"/library")
+    b.wait_for("window.dlmsCsrfToken")
+    assert b.evaluate("""(async()=>{
+      const form=new URLSearchParams({folder:"Synthetic subject",csrf_token:window.dlmsCsrfToken});
+      return (await fetch('/add_quiz_folder',{method:'POST',body:form})).ok;
+    })()""")
+    assert b.evaluate("""(async()=>{
+      const form=new URLSearchParams({folder:"Synthetic subject",id:"""+json.dumps(str(quiz_id))+""",csrf_token:window.dlmsCsrfToken});
+      return (await fetch('/move_quiz_folder',{method:'POST',body:form})).ok;
+    })()""")
+    b.navigate(base+"/quizzes/"+html)
+    _wait_for_quiz_mode_controls(b,4)
+    b.click(".study-mode-btn")
+    b.wait_for("!!durableStudySession && document.querySelector('#choices .choice')")
+    b.click("#choices .choice[data-index='1']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    b.click("#choices .choice[data-index='0']")
+    b.wait_for("studyLearningEventSaves.size===0")
+    with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
+        before=conn.execute("SELECT * FROM study_responses ORDER BY sequence").fetchall()
+        assert len(before)==2
+    b.navigate(base+"/learning-intelligence")
+    b.click('a[href="/ai-study-package"]')
+    b.wait_for("document.getElementById('aiStudyPackageForm') !== null")
+    b.click("#packageSubjectPickerSummary")
+    b.click("#aiStudyPackageForm input[name=folder][value='synthetic subject']")
+    b.command('browsingContext.setViewport', {'context':b.context,'viewport':{'width':390,'height':844}})
+    b.click("#aiStudyPackageForm button[type=submit]")
+    b.wait_for("document.getElementById('aiStudyPackageDownload')!==null")
+    assert b.evaluate("document.getElementById('aiStudyPackagePreview').textContent.includes('1 complete verified incorrect responses')")
+    assert b.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    assert not list(browser_server.work_root.glob("firefox-session-*/downloads/*.md"))
+    b.click("#aiStudyPackageDownload button[type=submit]")
+    deadline=time.monotonic()+20
+    while time.monotonic()<deadline:
+        files=list(browser_server.work_root.glob("firefox-session-*/downloads/DLMS-AI-Study-Package.md"))
+        if files:
+            text=files[0].read_text()
+            try:
+                document=json.loads(text.split("\n```json\n",1)[1].rsplit("\n```",1)[0])
+                break
+            except (ValueError,IndexError):pass
+        time.sleep(.1)
+    else:raise AssertionError("No complete Markdown attachment")
+    assert document["counts"]["verified_question_versions"]==1
+    group=document["verified_missed_question_versions"][0]
+    assert group["miss_count"]==1 and group["correct_response_count"]==1
+    assert group["content"]["correct_labels"]==["A"]
+    with sqlite3.connect(browser_stack.data_root/"results.db") as conn:
+        assert conn.execute("SELECT * FROM study_responses ORDER BY sequence").fetchall()==before
+    b.navigate(base+"/settings/ai")
+    b.wait_for("document.querySelector('#aiStudyPackagePrompt')!==null")
+    b.evaluate("document.getElementById('aiStudyPackagePrompt').value='Temporary template';true")
+    b.click("#resetAIStudyPackagePrompt")
+    assert b.evaluate("document.getElementById('aiStudyPackagePrompt').value.includes('Act as my certification study tutor')")

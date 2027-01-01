@@ -99,6 +99,7 @@
         </section>
         {% else %}
 
+        {% if retry %}<p class="flash warning">Your text edits are retained below. Choose the logo file again if needed.</p>{% endif %}
         <form id="create-short-quiz-form" class="build-workspace" method="POST" action="/create_short_quiz" enctype="multipart/form-data">
             <section class="dashboard-panel build-section build-short-basics">
                 <div class="build-section-heading">
@@ -108,7 +109,7 @@
                 <div class="build-two-column-fields">
                     <label class="build-field">
                         <span>Quiz Display Title</span>
-                        <input type="text" name="quiz_title" placeholder="Example: Quick Practice Quiz" required>
+                        <input type="text" name="quiz_title" value="{{ submitted.get('quiz_title', '') }}" placeholder="Example: Quick Practice Quiz" required>
                     </label>
                     <label class="build-field">
                         <span>Quiz Logo <em>Optional</em></span>
@@ -117,7 +118,7 @@
                     </label>
                     <label class="build-field">
                         <span>Exam Mode Timer <em>Optional</em></span>
-                        <input type="number" name="exam_minutes" min="1" max="1440" value="90" inputmode="numeric">
+                        <input type="number" name="exam_minutes" min="1" max="1440" value="{{ submitted.get('exam_minutes', '90') }}" inputmode="numeric">
                         <small>Minutes available in Exam Mode. Leave blank or use 90 for the standard DLMS timer.</small>
                     </label>
                 </div>
@@ -139,40 +140,39 @@
                             <label class="build-field">
                                 <span>Question Type</span>
                                 <select class="question-type" name="question_type_{{ q.number }}" onchange="changeQuestionType(this)">
-                                    <option value="choice">Multiple Choice / Multi-Select</option>
-                                    <option value="matching">Matching</option>
+                                    <option value="choice" {% if q.kind == "choice" %}selected{% endif %}>Multiple Choice / Multi-Select</option>
+                                    <option value="matching" {% if q.kind == "matching" %}selected{% endif %}>Matching</option>
                                 </select>
                             </label>
                         </div>
                         <label class="build-field">
                             <span>Question Text / Instructions</span>
-                            <textarea class="question-text" name="question_{{ q.number }}" placeholder="Enter question text here..."></textarea>
+                            <textarea class="question-text" name="question_{{ q.number }}" placeholder="Enter question text here...">{{ submitted.get("question_" ~ q.number, "") }}</textarea>
                         </label>
-                        <div class="choice-editor">
+                        <div class="choice-editor" {% if q.kind == "matching" %}hidden{% endif %}>
                             <div class="build-choice-heading"><span>Answer Choices</span><small>Select Correct for every valid answer.</small></div>
                             <ul class="choices-list build-choice-list">
                             {% for label in q.choices %}
                                 <li>
                                     <b class="choice-label">{{ label }}.</b>
-                                    <input type="text" class="choice-text" name="choice_{{ q.number }}_{{ label }}" placeholder="Option {{ label }}" aria-label="Question {{ q.number }} answer {{ label }} text">
-                                    <label class="build-correct-toggle"><input type="checkbox" class="choice-correct" name="correct_{{ q.number }}_{{ label }}" aria-label="Mark question {{ q.number }} answer {{ label }} correct"><span>Correct</span></label>
+                                    <input type="text" class="choice-text" name="choice_{{ q.number }}_{{ label }}" value="{{ submitted.get("choice_" ~ q.number ~ "_" ~ label, "") }}" placeholder="Option {{ label }}" aria-label="Question {{ q.number }} answer {{ label }} text">
+                                    <label class="build-correct-toggle"><input type="checkbox" class="choice-correct" name="correct_{{ q.number }}_{{ label }}" {% if submitted.get("correct_" ~ q.number ~ "_" ~ label) %}checked{% endif %} aria-label="Mark question {{ q.number }} answer {{ label }} correct"><span>Correct</span></label>
                                     <button type="button" class="build-choice-delete btn-delete" onclick="deleteChoice(this)" title="Delete choice" aria-label="Delete question {{ q.number }} answer {{ label }}">×</button>
                                 </li>
                             {% endfor %}
                             </ul>
                             <button class="build-add-choice" type="button" onclick="addChoice(this)"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#plus"></use></svg> Add Choice</button>
                         </div>
-                        <div class="matching-editor" hidden>
+                        <div class="matching-editor" {% if q.kind != "matching" %}hidden{% endif %}>
                             <div class="build-choice-heading"><span>Matching Pairs</span><small>Each left item must have one matching right item. Answers are shuffled during play.</small></div>
                             <div class="build-two-column-fields matching-settings-grid">
-                                <label class="build-field"><span>Pairs Per Round</span><input type="number" class="matching-round-size" min="2" max="100" placeholder="All pairs"><small>Leave blank to show every pair.</small></label>
-                                <label class="build-field"><span>Direction</span><select class="matching-direction"><option value="term_to_definition">Term → Definition</option><option value="definition_to_term">Definition → Term</option><option value="random">Random Each Attempt</option></select></label>
+                                <label class="build-field"><span>Pairs Per Round</span><input type="number" class="matching-round-size" value="{{ submitted.get("matching_round_size_" ~ q.number, "") }}" min="2" max="100" placeholder="All pairs"><small>Leave blank to show every pair.</small></label>
+                                <label class="build-field"><span>Direction</span><select class="matching-direction"><option value="term_to_definition" {% if submitted.get("matching_direction_" ~ q.number, "term_to_definition") == "term_to_definition" %}selected{% endif %}>Term → Definition</option><option value="definition_to_term" {% if submitted.get("matching_direction_" ~ q.number, "term_to_definition") == "definition_to_term" %}selected{% endif %}>Definition → Term</option><option value="random" {% if submitted.get("matching_direction_" ~ q.number, "term_to_definition") == "random" %}selected{% endif %}>Random Each Attempt</option></select></label>
                             </div>
                             <div class="matching-pairs-list">
-                                <div class="build-match-pair"><span class="match-number">1</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 1"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 1"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 1">×</button></div>
-                                <div class="build-match-pair"><span class="match-number">2</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 2"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 2"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 2">×</button></div>
-                                <div class="build-match-pair"><span class="match-number">3</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 3"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 3"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 3">×</button></div>
-                                <div class="build-match-pair"><span class="match-number">4</span><input type="text" class="match-left" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term 4"><span class="match-arrow" aria-hidden="true">↔</span><input type="text" class="match-right" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition 4"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete question {{ q.number }} matching pair 4">×</button></div>
+                                {% for pair_number in q.pairs %}
+                                <div class="build-match-pair"><span class="match-number" aria-hidden="true">{{ pair_number }}</span><label class="match-field"><span>Term</span><input type="text" class="match-left" value="{{ submitted.get("match_left_" ~ q.number ~ "_" ~ pair_number, "") }}" placeholder="Term / prompt" aria-label="Question {{ q.number }} matching term {{ pair_number }}"></label><span class="match-arrow" aria-hidden="true">↔</span><label class="match-field match-field-right"><span>Definition</span><input type="text" class="match-right" value="{{ submitted.get("match_right_" ~ q.number ~ "_" ~ pair_number, "") }}" placeholder="Definition / match" aria-label="Question {{ q.number }} matching definition {{ pair_number }}"></label><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" title="Delete pair {{ pair_number }} from question {{ q.number }}" aria-label="Delete question {{ q.number }} matching pair {{ pair_number }}">×</button></div>
+                                {% endfor %}
                             </div>
                             <button class="build-add-choice" type="button" onclick="addMatchPair(this)"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#plus"></use></svg> Add Pair</button>
                         </div>
@@ -209,9 +209,9 @@ function renumberMatchPairs(question, qNumber) {
         right.name = `match_right_${qNumber}_${pIndex + 1}`;
         left.setAttribute("aria-label", `Question ${qNumber} matching term ${pIndex + 1}`);
         right.setAttribute("aria-label", `Question ${qNumber} matching definition ${pIndex + 1}`);
-        pair.querySelector(".btn-delete")?.setAttribute(
-            "aria-label", `Delete question ${qNumber} matching pair ${pIndex + 1}`
-        );
+        const remove = pair.querySelector(".btn-delete");
+        remove.setAttribute("aria-label", `Delete question ${qNumber} matching pair ${pIndex + 1}`);
+        remove.title = `Delete pair ${pIndex + 1} from question ${qNumber}`;
     });
 }
 
@@ -226,11 +226,12 @@ function changeQuestionType(select) {
 function addMatchPair(button) {
     const question = button.closest(".question-block");
     const list = question.querySelector(".matching-pairs-list");
-    const row = document.createElement("div");
-    row.className = "build-match-pair";
-    row.innerHTML = `<span class="match-number"></span><input type="text" class="match-left" placeholder="Term / prompt"><span class="match-arrow">↔</span><input type="text" class="match-right" placeholder="Definition / match"><button type="button" class="build-choice-delete btn-delete" onclick="deleteMatchPair(this)" aria-label="Delete pair">×</button>`;
+    // Clone the labeled row so new pairs get exactly the same controls.
+    const row = list.querySelector(".build-match-pair").cloneNode(true);
+    row.querySelectorAll("input").forEach(input => { input.value = ""; });
     list.appendChild(row);
     renumberQuestions();
+    row.querySelector(".match-left").focus();
 }
 
 function deleteMatchPair(button) {
@@ -239,8 +240,11 @@ function deleteMatchPair(button) {
         alert("A matching question needs at least two pairs.");
         return;
     }
-    button.closest(".build-match-pair").remove();
+    const row = button.closest(".build-match-pair");
+    const neighbor = row.nextElementSibling || row.previousElementSibling;
+    row.remove();
     renumberQuestions();
+    neighbor?.querySelector(".match-left")?.focus();
 }
 
 function renumberQuestions() {

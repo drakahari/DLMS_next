@@ -1,6 +1,6 @@
 # DLMS User Manual
 
-The canonical user guide for **DLMS 3.3.3** covers installation, importing your
+This guide for the **DLMS 3.4.0** covers installation, importing your
 material, studying, timed assessments, learning-guided review, and keeping your
 data portable. Start with [Introduction](01-introduction.md), then
 [Installation and First Launch](02-installation-and-first-launch.md), or choose
@@ -16,6 +16,11 @@ written labels where wording differs. The screenshot manifest records both sets.
 Markdown is the editable source of truth. A PDF may later be generated as an
 optional distribution artifact; it is not required to maintain or use the
 canonical manual and must not replace these files.
+
+The [3.4.0 release notes](../releases/3.4.0.md) identify changes
+for Original and Desktop. Use the exact package instructions and checksums
+for the version you install. If your copy behaves differently, check **About DLMS**
+and use the Help bundled with that version.
 
 ## Manual chapters
 
@@ -50,7 +55,8 @@ canonical manual and must not replace these files.
 3. [Create an optional Exam Plan](exam-plans.md) when preparing for an exam.
 4. [Record earned certifications and training](certifications-and-training.md) when planning renewals.
 5. [Practice saved Study mistakes](05-quiz-library-and-organization.md#make-a-mix-from-study-mistakes) in manageable Mixed Quizzes.
-6. [Back up your workspace](17-maintenance-backup-and-data-management.md) before upgrades or destructive actions.
+6. [Prepare an AI Study Package](12-external-ai-workflows.md#prepare-an-ai-study-package) for one or several subjects.
+7. [Back up your workspace](17-maintenance-backup-and-data-management.md) before upgrades or destructive actions.
 
 ## Maintainer reference
 
@@ -134,7 +140,7 @@ instructions and supporting screenshots where useful.
     pack management, validation/install/export/delete, IT/Medical/Other views,
     Law Case Reviews, and image-pack creation.
 14. **[Anki, Decks, and Printable Cards](14-anki-decks-and-printable-cards.md)** — guided quiz/history/Law `.apkg`
-    exports, custom deck selection, and printable cards, with legacy TSV only
+    exports, custom deck selection, and printable cards, with legacy full-quiz choice TSV only
     as an optional advanced compatibility note.
 15. **[Import, Export, and Portability](15-import-export-and-portability.md)** — text exports, Portable Quiz Bundles,
     Study Pack boundaries, collision handling, media, and what personal data is
@@ -255,11 +261,11 @@ GitHub releases or retained in a versioned documentation archive.
 
 ## Release boundary
 
-This manual covers the shared learning workflows in stable **Original DLMS 3.3.3**
-and **DLMS Desktop 3.3.3**, with edition-specific steps. Many workflows and
-screenshots predate 3.3.3. See [Choose your DLMS](../choose-your-dlms.md) for
-platform downloads and opening steps, and the [3.3.3 release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.3.3)
-for changes and qualification limits. The published packages are pinned to
-their release source, not to the latest default branch. Public documentation
-updates do not rewrite Help bundled in existing binaries. Historical release
-and acceptance records keep their original version context.
+This guide covers Original DLMS and Desktop 3.4.0. Many workflow illustrations
+predate this release; current written labels take precedence. See [Choose your
+DLMS](../choose-your-dlms.md) for downloads and opening steps, and the
+[3.4.0 release notes](../releases/3.4.0.md) for changes and qualification limits.
+Published packages are pinned to their release source, not to the latest default
+branch. Public documentation updates do not rewrite Help bundled in existing
+binaries. Historical release and acceptance records keep their original version
+context.

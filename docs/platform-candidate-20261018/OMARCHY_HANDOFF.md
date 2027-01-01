@@ -9,7 +9,7 @@ This is a focused native qualification handoff, not permission to update an inst
 - Separate preparation branch: `build/linux-safety-candidate-20261018`. Its handoff additions do not change that runtime. Its exact preparation commit is the Git commit containing this handoff; record `git rev-parse HEAD` after fetching it. The build-source commit above remains fixed.
 - AppImage: `DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.AppImage`.
 - SHA-256: **af46249a70520c2f5374419ccf7760aabee230887cc4eacaee2e02e74c12b9a5**.
-- Producer artifact path: **/home/drak/Documents/dlms_desktop/.gate1/platform-freeze-20261018/artifacts/DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.AppImage**.
+- Producer artifact path: **~/Documents/dlms_desktop/.gate1/platform-freeze-20261018/artifacts/DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.AppImage**.
 - Matching tar: `DLMS-Desktop-3.3.0-safety-20261018-linux-x86_64.tar.zst`; SHA-256 **0268dd5ab14e173449e5a36dcb5bdd7e1cc809c0187abceacb67842e85792cb6**.
 
 Copy the AppImage and its SHA256SUMS from the producer through an owner-approved direct file transfer into Downloads. There is no published candidate release URL. Do not substitute Preview1 or an older similarly named file. The smallest transfer is the single exact AppImage; transfer the notice/source companions as well if passing the package to another recipient. Source, notices and provenance are described in the preparation summary. Checksums establish byte identity, not independent publisher authentication.

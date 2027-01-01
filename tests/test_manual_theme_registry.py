@@ -47,6 +47,15 @@ def test_existing_theme_output_matches_captured_baseline():
 def test_every_theme_saves_reloads_and_survives_app_restart(theme, tmp_path):
     # Establish DLMS ownership while the dedicated temporary root is empty.
     dlms._initialize_data_root_ownership(str(tmp_path), is_default=False)
+    # Restart a real initialized profile; an owned root without its database
+    # must now correctly refuse instead of silently recreating missing data.
+    database = tmp_path / "results.db"
+    with mock.patch.object(dlms, "APP_DATA_DIR", str(tmp_path)), \
+         mock.patch.object(dlms, "DB_PATH", str(database)):
+        dlms.ensure_db_initialized()
+        from contextlib import closing
+        with closing(dlms.get_db()) as conn:
+            assert conn.execute("SELECT version FROM schema_meta").fetchone()[0] == dlms.DLMS_SCHEMA_VERSION
     portal = tmp_path / 'config/portal.json'
     portal.parent.mkdir()
     unrelated = {'title': 'Keep me', 'custom_setting': {'nested': [1, 2]},
@@ -54,7 +63,9 @@ def test_every_theme_saves_reloads_and_survives_app_restart(theme, tmp_path):
                  'study_area_visibility': {'it': True, 'law': False, 'medical': True, 'other': False}}
     portal.write_text(json.dumps({**unrelated, 'theme': 'light'}))
     client = dlms.app.test_client()
-    with mock.patch.object(dlms, 'PORTAL_CONFIG', str(portal)):
+    with mock.patch.object(dlms, 'APP_DATA_DIR', str(tmp_path)), \
+         mock.patch.object(dlms, 'DB_PATH', str(database)), \
+         mock.patch.object(dlms, 'PORTAL_CONFIG', str(portal)):
         headers = csrf_headers(client)
         saved = client.post('/settings/appearance/save', data={'theme': theme}, headers=headers)
         assert saved.status_code == 302

@@ -1,6 +1,51 @@
+from dlms.runtime import (
+    DLMS_ORIGINAL_USAGE,
+    DLMS_SERVER_HOST,
+    _desktop_or_default_port,
+    _dlms_browser_host,
+    _dlms_desktop_browser_available,
+    _dlms_detect_lan_ip,
+    _dlms_is_loopback_host,
+    _dlms_parse_startup_options,
+    _dlms_url_host,
+    _dlms_validate_server_host,
+    _dlms_write_cli,
+)
+
+APP_NAME = "DLMS"
+APP_VERSION = "3.4.0"
+
+# Handle the Original command line before importing Flask or touching a
+# profile. Desktop and WSGI import this module and keep normal initialization.
+if __name__ == "__main__":
+    try:
+        startup = _dlms_parse_startup_options(allow_help=True)
+        if startup is None:
+            _dlms_write_cli(DLMS_ORIGINAL_USAGE)
+            raise SystemExit(0)
+        if startup.get("upgrade_history_offline"):
+            from dlms.persistence import history_upgrade
+            try:
+                result = history_upgrade.run_offline(history_upgrade.resolve_root(APP_NAME), app_version=APP_VERSION)
+            except Exception as exc:
+                _dlms_write_cli(f"[DLMS] History upgrade stopped: {exc}", error=True)
+                raise SystemExit(2)
+            _dlms_write_cli(f"[DLMS] History schema {result['version']}: {result['status']}.")
+            if result.get("backup"):
+                _dlms_write_cli(f"[DLMS] Verified pre-upgrade backup: {result['backup']}")
+            raise SystemExit(0)
+        DLMS_SERVER_PORT = _desktop_or_default_port()
+    except ValueError as exc:
+        _dlms_write_cli(f"[DLMS] Startup error: {exc} Run with --help for usage.", error=True)
+        raise SystemExit(2)
+else:
+    DLMS_SERVER_PORT = _desktop_or_default_port()
+
 from flask import Flask, send_from_directory, send_file, request, redirect, render_template, jsonify, Response, flash, url_for, has_request_context, g
 from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
-import os, re, json, time, sqlite3, sys, shutil, signal, threading, csv, io, random, secrets, zipfile, tempfile, html, warnings, unicodedata, ipaddress, copy
+from itsdangerous import BadData, URLSafeTimedSerializer
+from contextlib import closing
+import os, re, json, time, sqlite3, sys, shutil, signal, threading, csv, io, random, secrets, zipfile, tempfile, html, warnings, unicodedata, ipaddress, copy, stat
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,19 +64,11 @@ from dlms.prompts import (
     DEFAULT_MEDICAL_STUDY_PACK_AI_ADDENDUM,
     DEFAULT_STUDY_CONTENT_PACK_PROMPT,
 )
-from dlms.runtime import (
-    DLMS_SERVER_HOST,
-    DLMS_SERVER_PORT,
-    _dlms_browser_host,
-    _dlms_desktop_browser_available,
-    _dlms_detect_lan_ip,
-    _dlms_is_loopback_host,
-    _dlms_parse_startup_options,
-    _dlms_url_host,
-    _dlms_validate_server_host,
-)
 from dlms.browser_presence import BrowserPresenceManager
+from contextlib import contextmanager
 from dlms.persistence import profile_snapshot as _profile_snapshot
+from dlms.persistence import history_upgrade as _history_upgrade
+from dlms.services import study_edit_recovery as _study_edit_recovery
 from dlms.persistence import json_files as _json_files
 from dlms.persistence import external_ai_drafts as _external_ai_draft_repository
 from dlms.persistence import portal as _portal_repository
@@ -52,6 +89,7 @@ from dlms.services import backups as _backup_service
 from dlms.services import content_packs as _content_pack_service
 from dlms.services import content_pack_mutations as _content_pack_mutation_service
 from dlms.services import external_ai_structured as _external_ai_structured_service
+from dlms.services import question_review as _question_review_service
 from dlms.services import history as _history_service
 from dlms.services.dashboard_activity import recent_quiz_activity
 from dlms.services.quiz_sequence import quiz_sequence
@@ -59,6 +97,7 @@ from dlms.services import learning as _learning_service
 from dlms.services import learning_scope as _learning_scope_service
 from dlms.services import generated_practice_lifecycle as _generated_practice_lifecycle
 from dlms.services import quiz_publication as _quiz_publication_service
+from dlms.services import legacy_identity_repair as _legacy_identity_repair_service
 from dlms.services import quiz_composition as _quiz_composition_service
 from dlms.services import quiz_duplicates as _quiz_duplicate_service
 from dlms.services import quiz_smart_views as _quiz_smart_view_service
@@ -270,6 +309,7 @@ def _initialize_data_root_ownership(root, *, is_default=False):
             return _read_data_root_marker(root) is not None
 
 
+# Both launchers use this root resolver. A configured profile stays separate from the platform-default profile.
 def get_app_data_dir(app_name: str = "DLMS") -> str:
     override = os.getenv("QUIZAPP_DATA_DIR")
     if override:
@@ -281,12 +321,30 @@ def get_app_data_dir(app_name: str = "DLMS") -> str:
     _initialize_data_root_ownership(path, is_default=True)
     return path
 
-APP_NAME = "DLMS"
-APP_VERSION = "3.3.1"
-APP_DATA_DIR = get_app_data_dir(APP_NAME)
-# Before secret/config/bootstrap/recovery writes; released once startup settles.
-_startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
-_startup_snapshot_access.__enter__()
+# Admission precedes ownership-marker changes, secret rewrites, application
+# directory creation, restore cleanup, or ordinary database bootstrap.
+APP_DATA_DIR = str(_history_upgrade.resolve_root(APP_NAME))
+if _data_root_path_is_dangerous(APP_DATA_DIR):
+    raise _history_upgrade.UpgradeRequired("The configured DLMS data folder is unsafe; startup stopped before changing it.")
+if os.path.lexists(APP_DATA_DIR):
+    _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
+    _startup_snapshot_access.__enter__()
+    try:
+        _history_upgrade.normal_startup(APP_DATA_DIR, app_version=APP_VERSION)
+        APP_DATA_DIR = get_app_data_dir(APP_NAME)
+    except _history_upgrade.UpgradeRequired as exc:
+        _startup_snapshot_access.__exit__(None, None, None)
+        if __name__ == "__main__":
+            _dlms_write_cli(f"[DLMS] {exc}",error=True)
+            raise SystemExit(2)
+        raise
+    except BaseException:
+        _startup_snapshot_access.__exit__(None, None, None)
+        raise
+else:
+    APP_DATA_DIR = get_app_data_dir(APP_NAME)
+    _startup_snapshot_access = _profile_snapshot.access(APP_DATA_DIR, exclusive=True)
+    _startup_snapshot_access.__enter__()
 _profile_guard = _profile_snapshot.guard(lambda: APP_DATA_DIR)
 
 
@@ -381,6 +439,7 @@ def _csrf_failure(message, status=400):
     ), status
 
 
+# Compare parsed origins rather than raw header strings so the scheme, host, and port are checked consistently.
 def _canonical_request_origin(value, *, allow_path=False):
     """Return a normalized (scheme, host, port) tuple for an HTTP origin."""
     try:
@@ -485,6 +544,16 @@ def reject_declared_oversized_workflow_upload():
         "/settings/data/restore/stage", "/settings/backup/restore/stage",
     }:
         request.max_content_length = BACKUP_UPLOAD_MAX_BYTES + UPLOAD_MULTIPART_OVERHEAD_BYTES
+    if request.method == "POST" and request.path == "/external-ai/quiz-builder/restore-draft":
+        request.max_content_length = (
+            _external_ai_structured_service.EXTERNAL_AI_TRANSFER_MAX_BYTES
+            + UPLOAD_MULTIPART_OVERHEAD_BYTES
+        )
+    if request.method == "POST" and re.fullmatch(r"/external-ai/review/[a-f0-9]{32}/download-draft", request.path):
+        request.max_content_length = (
+            _question_review_service.QUESTION_REVIEW_MAX_PAYLOAD_BYTES
+            + UPLOAD_MULTIPART_OVERHEAD_BYTES
+        )
     if request.method == "POST" and request.path.startswith("/certifications/"):
         request.max_content_length = 21 * 1024 * 1024
     if request.method != "POST" or not request.content_length:
@@ -516,18 +585,39 @@ def reject_declared_oversized_workflow_upload():
 csrf.init_app(app)
 
 
+def _study_edit_recovery_response():
+    # Document navigation gets an isolated recovery notice; APIs and fetches
+    # keep their existing JSON contract. Do not invoke normal context processors
+    # (which may inspect or initialize the unresolved profile).
+    accepts_html = "text/html" in request.headers.get("Accept", "").lower()
+    document = request.headers.get("Sec-Fetch-Dest") == "document" or accepts_html
+    if document and not request.path.startswith(("/api/", "/_desktop/", "/data/")):
+        html = app.jinja_env.get_template("errors/study-edit-recovery.html").render(message=_study_edit_recovery.MESSAGE)
+        return html, 503, {"Cache-Control": "no-store"}
+    return jsonify(error=_study_edit_recovery.MESSAGE), 503
+
+
+# Most requests share the profile lock. Operations that replace the live snapshot need the exclusive permit before touching it.
 @app.before_request
 def coordinate_profile_snapshot():
     # Backup takes exclusive access only while copying its private snapshot.
     # All dynamic requests participate, including GET normalization/lazy writes.
-    if request.endpoint in {"static", "maintenance.settings_create_backup"}:
+    if request.endpoint == "static":
+        return None
+    if request.endpoint == "maintenance.settings_create_backup":
+        # The backup service separately checks under its exclusive snapshot
+        # permit; this early gate avoids processing known-unresolved requests.
+        if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+            return _study_edit_recovery_response()
         return None
     exclusive = request.endpoint in {
         "maintenance.settings_confirm_restore", "maintenance.settings_cancel_restore",
+        "maintenance.apply_legacy_question_identities",
         "maintenance.reset_quiz_library", "maintenance.reset_learning_intelligence",
         "maintenance.reset_source_content", "maintenance.reset_app_settings",
         "maintenance.reset_all_data", "maintenance.remove_all_dlms_data",
-        "maintenance.wipe_database", "study.delete_history",
+        "study.question_edit",
+        "maintenance.wipe_database", "study.delete_history", "history.clear_db_history",
     }
     if os.environ.get("DLMS_DESKTOP_PROFILE") and request.endpoint in {
         "quiz.confirm_portable_quiz_bundle", "quiz.cancel_portable_quiz_bundle",
@@ -537,6 +627,10 @@ def coordinate_profile_snapshot():
     permit = _profile_snapshot.access(APP_DATA_DIR, exclusive=exclusive)
     permit.__enter__()
     g._dlms_snapshot_permit = permit
+    # A retained inline-edit journal fences every dynamic reader/writer. The
+    # exclusive edit permit also prevents new requests from seeing promotion.
+    if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+        return _study_edit_recovery_response()
 
 
 @app.teardown_request
@@ -1348,8 +1442,42 @@ def _study_mistake_options():
                 media_source=_portable_quiz_media_source)
 
 
+_publication_recovery_attention = (None, False)
+
+
+def _record_publication_recovery_attention(report):
+    """Expose only a profile-bound flag, not private journal names or errors."""
+    global _publication_recovery_attention
+    _publication_recovery_attention = (APP_DATA_DIR, bool(report["unsafe"] or report["failed"]))
+
+
+def _settings_publication_recovery_attention():
+    # Settings reads the last reconciliation; it never starts one.
+    return _publication_recovery_attention == (APP_DATA_DIR, True)
+
+
+app.jinja_env.globals["publication_recovery_attention"] = _settings_publication_recovery_attention
+
+
+# Run journal recovery under exclusive profile access before a request can see partially published work.
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def reconcile_quiz_publications():
+    # Recover an inline edit before any other publication can inspect its files.
+    # Coexisting transaction families are unexpected; do not guess ordering.
+    pending_edit = _study_edit_recovery.pending(_quiz_publication_staging_root())
+    journal_root = Path(_quiz_publication_staging_root())
+    if pending_edit and (not _read_data_root_marker(APP_DATA_DIR)
+                         or journal_root.is_symlink()
+                         or any(journal_root.glob("publication_*.json*"))):
+        result = {"processed": 0, "preserved": 0, "rolled_back": 0, "unsafe": 1, "failed": 0}
+        _record_publication_recovery_attention(result)
+        return result
+    with registry_lock:
+        corrections = _study_edit_recovery.recover_all(
+            journal_root, **_study_edit_recovery_options())
+    if corrections["unsafe"] or corrections["failed"]:
+        _record_publication_recovery_attention(corrections)
+        return corrections
     result = _quiz_publication_service.reconcile_quiz_publications(
         app_data_dir=APP_DATA_DIR,
         read_data_root_marker=_read_data_root_marker,
@@ -1365,7 +1493,12 @@ def reconcile_quiz_publications():
         join_path=os.path.join,
         print_message=print,
     )
-    if _read_data_root_marker(APP_DATA_DIR) is None or result['unsafe'] or result['failed']:
+    if _read_data_root_marker(APP_DATA_DIR) is None:
+        return result
+    for key, count in corrections.items():
+        result[key] += count
+    _record_publication_recovery_attention(result)
+    if result['unsafe'] or result['failed']:
         return result
     from dlms.services import study_mistakes, review_marks
     with registry_lock:
@@ -1385,6 +1518,7 @@ def _normalize_quiz_question_ordinals(runtime_questions, db_questions):
     )
 
 
+# Pass normalized question identity and per-quiz generation context to the shared publication service.
 @_profile_guard
 def _publish_quiz(
     quiz_title,
@@ -1416,6 +1550,11 @@ def _publish_quiz(
         generation_kind = _question_identity_service.SOURCE_QUIZ_KIND
     if generation_kind != _question_identity_service.SOURCE_QUIZ_KIND:
         from dlms.services.quiz_readiness import question_issues
+        # Final publication fence: the legacy DB hotspot choice is history,
+        # never a new geometry-free playable question. Direct spatial sources
+        # (runtime hotspot with DB surrogate) remain valid and unchanged.
+        if any(_question_identity_service.is_hotspot_surrogate(q) for q in runtime_questions):
+            raise ValueError("Image hotspots must be reviewed in their original quiz.")
         for position, question in enumerate(db_questions if db_questions is not None else runtime_questions, 1):
             reasons = question_issues(question)
             if reasons:
@@ -1697,7 +1836,9 @@ def _inspect_content_pack_zip(zip_path):
 
 def _extract_content_pack_zip(zip_path, stage_root):
     return _content_pack_mutation_service._extract_content_pack_zip(
-        zip_path, stage_root, safe_zip_member_name=_safe_zip_member_name
+        zip_path, stage_root, safe_zip_member_name=_safe_zip_member_name,
+        max_uncompressed_bytes=CONTENT_PACK_IMPORT_MAX_UNCOMPRESSED,
+        max_single_file_bytes=CONTENT_PACK_IMPORT_MAX_SINGLE_FILE,
     )
 
 
@@ -1905,7 +2046,7 @@ def _migrate_schema_to_v3(conn):
     )
 
 
-DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: _database.study_schema.migrate, 5: _database.exam_plan_schema.migrate, 6: _database.review_mark_schema.migrate, 7: _database.certification_schema.migrate, 8: _database.certification_schema.migrate_periods, 9: _database.certification_schema.migrate_minutes, 10: _database.certification_schema.migrate_deadlines, 11: _database.choice_schema.migrate, 12: _database.study_mistake_schema.migrate}
+DLMS_SCHEMA_MIGRATIONS = {2: _migrate_schema_to_v2, 3: _migrate_schema_to_v3, 4: _database.study_schema.migrate, 5: _database.exam_plan_schema.migrate, 6: _database.review_mark_schema.migrate, 7: _database.certification_schema.migrate, 8: _database.certification_schema.migrate_periods, 9: _database.certification_schema.migrate_minutes, 10: _database.certification_schema.migrate_deadlines, 11: _database.choice_schema.migrate, 12: _database.study_mistake_schema.migrate, 13: _database.exam_workspace.migrate, 14: _database.history_schema.migrate}
 
 
 def _read_database_schema_version(conn, tables):
@@ -1962,7 +2103,9 @@ def bootstrap_database(db_path=None, *, require_owned_root=True):
 
 def ensure_db_initialized():
     """Compatibility wrapper for startup, reset, and tests that rebind DB_PATH."""
-    return bootstrap_database(DB_PATH)
+    result = bootstrap_database(DB_PATH)
+    _history_upgrade.seal(APP_DATA_DIR)
+    return result
 
 
 # =========================
@@ -2052,6 +2195,15 @@ def _backup_summary():
     )
 
 
+@contextmanager
+def _backup_snapshot_guard():
+    with _profile_snapshot.access(APP_DATA_DIR, exclusive=True):
+        if (_study_edit_recovery.pending(_quiz_publication_staging_root())
+                or _study_edit_recovery.scratch_pending(_quiz_publication_staging_root())):
+            raise _backup_service.SnapshotConsistencyError(_study_edit_recovery.MESSAGE)
+        yield
+
+
 def _create_dlms_backup(label="manual"):
     """Create a portable ZIP snapshot without mutating the live data set."""
     return _backup_service.create_dlms_backup(
@@ -2071,7 +2223,7 @@ def _create_dlms_backup(label="manual"):
         now=datetime.now,
         platform=sys.platform,
         sqlite_module=sqlite3,
-        snapshot_guard=lambda: _profile_snapshot.access(APP_DATA_DIR, exclusive=True),
+        snapshot_guard=_backup_snapshot_guard,
         validate_snapshot=_backup_service.validate_quiz_relationships,
     )
 
@@ -2122,6 +2274,12 @@ def _validate_restored_sqlite(path, relative_path="results.db"):
         from pathlib import Path
         with closing(sqlite3.connect(Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True)) as conn:
             validate_restored(conn)
+            # Validate the new historical owner references at the first
+            # read-only restore stage. Older snapshots remain eligible for
+            # their version-aware migration; never run v14 checks on v13.
+            tables = _database_table_names(conn)
+            if _read_database_schema_version(conn, tables) == 14:
+                _database.history_schema.validate(conn)
     return result
 
 
@@ -2222,7 +2380,7 @@ def _regenerate_staged_quiz_html(staged_data_root, database_path):
     )
 
 
-def _prepare_staged_restore_database(staged_data_root):
+def _prepare_staged_restore_database(staged_data_root, *, replace_exam_workspace=True):
     return _restore_service.prepare_staged_restore_database(
         staged_data_root,
         staged_database_path=_staged_restore_database_path,
@@ -2232,6 +2390,7 @@ def _prepare_staged_restore_database(staged_data_root):
         unsupported_schema_error=UnsupportedDatabaseSchemaVersionError,
         future_schema_error=RestoreFutureSchemaError,
         future_schema_public_error=RESTORE_FUTURE_SCHEMA_PUBLIC_ERROR,
+        replace_exam_workspace=replace_exam_workspace,
         print_message=print,
     )
 
@@ -2534,7 +2693,7 @@ def _rollback_restore_operation(journal_path, journal, paths):
         validate_backup=_validate_dlms_backup,
         extract_backup=_extract_validated_backup,
         validate_semantics=_validate_staged_backup_semantics,
-        prepare_database=_prepare_staged_restore_database,
+        prepare_database=lambda root: _prepare_staged_restore_database(root, replace_exam_workspace=False),
         safe_target=_restore_operation_target,
         app_data_dir=APP_DATA_DIR,
         apply_data=_apply_restored_data,
@@ -2568,6 +2727,12 @@ def _recover_one_restore_operation(journal_path, journal, paths):
 
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def reconcile_restore_operations():
+    # Normal exclusive operations cannot create both journals. Preserve both
+    # if legacy/external manipulation introduces overlapping evidence.
+    if ((_study_edit_recovery.pending(_quiz_publication_staging_root())
+            or _study_edit_recovery.scratch_pending(_quiz_publication_staging_root()))
+            and _restore_operation_state_exists()):
+        raise _study_edit_recovery.RecoveryRequired(_study_edit_recovery.MESSAGE)
     return _restore_service.reconcile_restore_operations(
         require_owned_root=_require_owned_app_data_root,
         operation_root=_restore_operation_root,
@@ -2578,6 +2743,27 @@ def reconcile_restore_operations():
         recover_one=_recover_one_restore_operation,
         print_message=print,
     )
+
+def _preview_logo_path(name):
+    """Accept only a helper-created, regular file in the preview directory."""
+    if not re.fullmatch(r"temp_[0-9]{1,20}\.(?:png|jpg|jpeg|gif|webp)", name):
+        return None
+    root = os.path.abspath(LOGO_TEMP_FOLDER)
+    path = os.path.join(root, name)
+    try:
+        # Do not follow a redirected preview directory, symbolic link, or
+        # nonregular file. The finalizer reads and removes this exact file.
+        real_parent = os.path.realpath(os.path.dirname(root))
+        if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.join(real_parent, os.path.basename(root))):
+            return None
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        if os.path.normcase(os.path.realpath(path)) != os.path.normcase(os.path.join(os.path.realpath(root), name)):
+            return None
+    except (OSError, ValueError):
+        return None
+    return path
+
 
 def finalize_logo_from_request(app, ts, *, logo_file=None, temp_logo_name=None):
     """
@@ -2598,10 +2784,10 @@ def finalize_logo_from_request(app, ts, *, logo_file=None, temp_logo_name=None):
     # Case 1: Finalize preview logo
     # =========================
     if temp_logo_name and temp_logo_name.lower() != "none":
-        src = os.path.join(LOGO_TEMP_FOLDER, temp_logo_name)
-
-        if not os.path.exists(src):
-            print("[LOGO WARNING] Temp logo missing:", src)
+        src = _preview_logo_path(temp_logo_name)
+        if src is None:
+            # An unsafe client reference must not reach the image decoder or
+            # removal operation; a missing preview behaves as before.
             return None
 
         ext = os.path.splitext(temp_logo_name)[1].lower()
@@ -2651,10 +2837,8 @@ def save_preview_logo(app, logo_file, *, temp_logo_name=None):
     if not logo_file or not logo_file.filename:
         # Re-preview only retains a helper-created name within the temp directory.
         name = (temp_logo_name or "").strip()
-        if re.fullmatch(r"temp_\d+\.(?:png|jpg|jpeg|gif|webp)", name):
-            path = os.path.join(LOGO_TEMP_FOLDER, name)
-            if os.path.isfile(path) and not os.path.islink(path):
-                return name
+        if _preview_logo_path(name) is not None:
+            return name
         return None
 
     ext = os.path.splitext(logo_file.filename)[1].lower()
@@ -2798,22 +2982,23 @@ def shutdown_app():
 def cleanup_temp_logos(max_age_minutes=30):
     now = time.time()
 
-    for fname in os.listdir(LOGO_FOLDER):
-        if not fname.startswith("temp_logo_"):
+    # Startup-only housekeeping of expired preview files. Final logos and
+    # recent previews are outside the cleanup scope.
+    try:
+        names = os.listdir(LOGO_TEMP_FOLDER)
+    except OSError:
+        return
+    for fname in names:
+        path = _preview_logo_path(fname)
+        if path is None:
             continue
-
-        path = os.path.join(LOGO_FOLDER, fname)
-
         try:
-            stat = os.stat(path)
-            age_minutes = (now - stat.st_mtime) / 60
-
-            if age_minutes > max_age_minutes:
+            age_minutes = (now - os.lstat(path).st_mtime) / 60
+            if age_minutes > max_age_minutes and _preview_logo_path(fname) == path:
                 os.remove(path)
                 print(f"[CLEANUP] Removed abandoned temp logo: {fname}")
-
-        except Exception as e:
-            print(f"[CLEANUP ERROR] {fname}: {e}")
+        except OSError as exc:
+            print(f"[CLEANUP ERROR] {fname}: {exc}")
 
 cleanup_temp_logos()
 
@@ -2881,7 +3066,9 @@ def load_portal_config():
 
 browser_presence_manager = BrowserPresenceManager(
     _schedule_automatic_browser_shutdown,
-    runtime_eligible=_dlms_is_loopback_host(DLMS_SERVER_HOST),
+    # A native Local process is owned by the Desktop shell, not browser
+    # presence. Do not offer its users a nonfunctional shutdown preference.
+    runtime_eligible=_dlms_is_loopback_host(DLMS_SERVER_HOST) and not os.environ.get("DLMS_DESKTOP_PROFILE"),
 )
 
 
@@ -2899,7 +3086,7 @@ def _update_browser_presence(token, closed=False):
 
 def _configure_browser_presence_runtime(host):
     """Allow automatic shutdown only for an unambiguous loopback bind."""
-    eligible = _dlms_is_loopback_host(host)
+    eligible = _dlms_is_loopback_host(host) and not bool(os.environ.get("DLMS_DESKTOP_PROFILE"))
     browser_presence_manager.set_runtime_eligible(eligible)
     return eligible
 
@@ -3242,6 +3429,40 @@ def add_quiz_to_registry(quiz_id, html, title, logo=None, exam_minutes=90, sourc
 # ROOT + STATIC (ORDER MATTERS)
 # =========================
 
+def _dashboard_profile_empty():
+    """Empty suggestions alone can also mean hidden, excluded or finished work."""
+    from contextlib import closing
+
+    try:
+        with registry_lock:
+            # Check the database first; established profiles need no extra registry reads.
+            with closing(get_db()) as conn:
+                has_records = conn.execute("""
+                    SELECT EXISTS(SELECT 1 FROM quizzes) OR EXISTS(SELECT 1 FROM attempts)
+                        OR EXISTS(SELECT 1 FROM learning_events) OR EXISTS(SELECT 1 FROM study_sessions)
+                        OR EXISTS(SELECT 1 FROM study_legacy_responses) OR EXISTS(SELECT 1 FROM exam_plans)
+                        OR EXISTS(SELECT 1 FROM certifications) OR EXISTS(SELECT 1 FROM certification_training)
+                """).fetchone()[0]
+            if has_records or load_registry():
+                return False
+            # Avoid creating an empty Law registry just by visiting the dashboard.
+            root = Path(APP_DATA_DIR)
+            law = root / "config/law.json"
+            if law.is_file():
+                registry = json.loads(law.read_text(encoding="utf-8"))
+                if not isinstance(registry, dict) or registry.get("cases") != []:
+                    return False
+            for directory in ("pdf_question_banks", "pdf_terminology_banks", "image_builder_drafts",
+                              "pdf_import_drafts", "external_ai_drafts"):
+                folder = root / directory
+                if folder.is_dir() and any(folder.iterdir()):
+                    return False
+            return True
+    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+        # If data cannot be checked, keep the usual dashboard and its recovery UI.
+        return False
+
+
 def _certifications_dashboard():
     from dlms.services import certifications
     try:
@@ -3276,6 +3497,7 @@ app.register_blueprint(create_core_blueprint(CoreRouteDependencies(
     browser_presence_setting_loaded=lambda config: _browser_presence_setting_loaded(config),
     browser_presence_runtime_eligible=lambda: _browser_presence_runtime_eligible(),
     certifications_dashboard=lambda: _certifications_dashboard(),
+    profile_empty=_dashboard_profile_empty,
 )))
 app.register_blueprint(create_help_blueprint())
 
@@ -3663,7 +3885,8 @@ def _commit_quiz_mutation(conn):
     return _quiz_mutation_service.commit_quiz_mutation(conn)
 
 
-def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspots=False):
+def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspots=False, staging_root=None,
+                                   validate_ordinary_rebuild=True):
     rebuild_json = rebuild_quiz_json_from_db
     if preserve_hotspots:
         from dlms.services.hotspot_artifacts import preserved_hotspot_bytes, write_preserved_hotspot_json
@@ -3674,7 +3897,18 @@ def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspo
             resolve_image=_portable_quiz_media_source,
             validate_image=_decode_raster_image,
         )
-        if raw is None:
+        if raw is not None and not validate_ordinary_rebuild:
+            # The DB's hotspot surrogate cannot encode geometry. Permit only
+            # edits that retain the verified assessment, including concepts.
+            from dlms.services.hotspot_artifacts import HotspotArtifactUnavailable
+            canonical = _quiz_json_payload_from_db(conn.cursor(), quiz_id)
+            displayed = json.loads(raw)
+            if len(canonical) != len(displayed) or any(
+                (old.get("concepts") or []) != (new.get("concepts") or [])
+                for old, new in zip(displayed, canonical)
+            ):
+                raise HotspotArtifactUnavailable("Question metadata changed")
+        if raw is None and validate_ordinary_rebuild:
             _quiz_artifact_renderer.validate_rebuild_metadata(conn.cursor(), quiz_id)
             payload = _quiz_json_payload_from_db(conn.cursor(), quiz_id)
             _quiz_artifact_renderer.validate_rebuild_images(
@@ -3692,7 +3926,7 @@ def _stage_quiz_mutation_artifacts(conn, quiz_id, quiz_entry, *, preserve_hotspo
         conn,
         quiz_id,
         quiz_entry,
-        staging_root=_quiz_publication_staging_root,
+        staging_root=staging_root or _quiz_publication_staging_root,
         quiz_artifact_names=_quiz_artifact_names,
         rebuild_quiz_json=rebuild_json,
         rebuild_quiz_html=rebuild_quiz_html_from_registry,
@@ -3759,7 +3993,7 @@ def _remove_new_quiz_logo(filename, original_registry):
 
 @_profile_guard
 def _finish_quiz_mutation(
-    conn, quiz_id, registry_updates=None, new_logo_filename=None
+    conn, quiz_id, registry_updates=None, new_logo_filename=None, *, before_promotion=None
 ):
     return _quiz_mutation_service.finish_quiz_mutation(
         conn,
@@ -3770,12 +4004,16 @@ def _finish_quiz_mutation(
         load_registry=load_registry,
         save_registry=save_registry,
         quiz_registry_entry=_quiz_registry_entry,
-        stage_artifacts=_stage_quiz_mutation_artifacts,
+        # Ordinary edits may rebuild ordinary records, but must never replace
+        # verified hotspot runtime geometry with grading-only surrogates.
+        stage_artifacts=lambda conn, qid, entry: _stage_quiz_mutation_artifacts(
+            conn, qid, entry, preserve_hotspots=True, validate_ordinary_rebuild=False),
         promote_artifacts=_promote_quiz_mutation_artifacts,
         commit_mutation=_commit_quiz_mutation,
         restore_artifacts=_restore_quiz_mutation_artifacts,
         remove_new_logo=_remove_new_quiz_logo,
         remove_tree=shutil.rmtree,
+        before_promotion=before_promotion,
     )
 
 
@@ -3964,7 +4202,7 @@ def _reset_source_content_core():
             PDF_QUESTION_BANK_FOLDER,
             PDF_TERMINOLOGY_BANK_FOLDER,
             PDF_IMPORT_DRAFT_FOLDER,
-            EXTERNAL_AI_DRAFT_FOLDER,
+            # Shared External AI and OCR Matching reviews are unfinished work, not imported sources.
             IMAGE_BUILDER_DRAFT_FOLDER,
             CONTENT_PACK_STAGING_FOLDER,
             UPLOAD_FOLDER,
@@ -3983,12 +4221,18 @@ def _reset_app_settings_core():
     )
 
 
+def _initialize_cleared_workspace():
+    ensure_db_initialized()
+    with closing(get_db()) as conn, conn:
+        _database.exam_workspace.replace(conn)
+
+
 def _full_data_reset_core():
     return _restore_service.full_data_reset_core(
         app_data_dir=APP_DATA_DIR,
         data_root_marker=DLMS_DATA_ROOT_MARKER,
         ensure_runtime_dirs=_ensure_runtime_data_dirs,
-        ensure_db_initialized=ensure_db_initialized,
+        ensure_db_initialized=_initialize_cleared_workspace,
         save_registry=save_registry,
         load_portal_config=load_portal_config,
     )
@@ -3996,6 +4240,8 @@ def _full_data_reset_core():
 
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def _run_reset_with_backup(reset_label, reset_callable):
+    if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+        raise _backup_service.SnapshotConsistencyError(_study_edit_recovery.MESSAGE)
     # Always acquire restore before registry, matching restore confirmation.
     # Keep configuration replacement outside concurrent read/modify/write saves.
     with RESTORE_OPERATION_LOCK, registry_lock:
@@ -4883,6 +5129,8 @@ def _pdf_targeted_ocr_candidates(pages, question_result):
 
 @_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
 def _complete_staged_restore(token):
+    if _study_edit_recovery.pending(_quiz_publication_staging_root()):
+        raise _backup_service.SnapshotConsistencyError(_study_edit_recovery.MESSAGE)
     # The route already owns the reentrant restore lock; direct callers use the
     # same ordering. Hold registry until promotion or rollback has completed.
     with RESTORE_OPERATION_LOCK, registry_lock:
@@ -4906,17 +5154,21 @@ def _complete_staged_restore(token):
             recover_one=_recover_one_restore_operation,
             validate_journal=_validate_restore_operation_journal,
             finish_cleanup=_finish_restore_operation_cleanup,
+            has_pending_operation=_restore_operation_state_exists,
             print_message=print,
         )
 
 
 
 def _send_settings_backup_file(path):
-    return send_from_directory(
+    response = send_from_directory(
         BACKUP_FOLDER,
         os.path.basename(path),
         as_attachment=True,
     )
+    # Backup ZIPs contain the private profile, even when downloaded from a server.
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _discard_restore_stage(stage_dir):
@@ -4925,6 +5177,8 @@ def _discard_restore_stage(stage_dir):
 
 def _settings_restore_error(exc):
     messages = {
+        "stage_unavailable": "This restore confirmation has expired, was canceled, or was already used. This request did not start another restore. Prepare a new restore from your backup ZIP.",
+        "operation_pending": "A previous restore still needs recovery or cleanup. This request did not begin applying another restore. Keep any safety backups and recovery files, check disk space and data-folder access, then restart DLMS before trying again.",
         "not_modified": "Restore stopped before changing live data. Check the selected backup, available disk space and data-folder access before retrying.",
         "rolled_back": "Restore failed. DLMS successfully restored the pre-restore snapshot. Your safety backup remains in the DLMS backups folder. Check available disk space and data-folder access before trying again.",
         "restored": "Restore encountered an error, but recovery validated and retained the restored data. Review your Library before continuing. Your safety backup remains in the DLMS backups folder.",
@@ -4935,6 +5189,14 @@ def _settings_restore_error(exc):
     if isinstance(exc, RestoreFutureSchemaError):
         return "Restore stopped before changing live data. This backup requires a newer DLMS version; use a compatible version or another backup.", 400
     if isinstance(exc, _restore_service.RestoreFailure):
+        if exc.low_space and exc.outcome == "not_modified":
+            return ("DLMS stopped before changing live data because there was not enough disk space. Free space on the data and temporary-file drives, "
+                    "then prepare a new restore from your backup ZIP. Keep any existing backups and recovery files."), exc.status
+        if exc.low_space and exc.outcome == "rolled_back":
+            return ("DLMS ran out of disk space during the restore and verified rollback to the pre-restore snapshot. "
+                    "Keep the safety backup. Free space before trying again."), exc.status
+        if exc.low_space and exc.outcome == "recovery_required":
+            return "DLMS encountered a disk-space error. " + messages["recovery_required"], exc.status
         return messages.get(exc.outcome, messages["recovery_required"]), exc.status
     public_error = "DLMS could not confirm the restore outcome. Stop making changes and retain any safety backup and recovery files. Restart DLMS to retry pending recovery; if it fails, seek help with your DLMS version and this message."
     status = (
@@ -5103,6 +5365,22 @@ def _validate_missed_details(cur, raw_details, questions, responses):
     )
 
 
+def _exam_hotspots(cur, quiz_id):
+    from dlms.services.hotspot_artifacts import exam_hotspots
+
+    try:
+        entry = _quiz_registry_entry(load_registry(), quiz_id)
+        if entry is None:
+            return {}  # DB-only legacy assessment
+        _, name = _quiz_artifact_names(entry)
+        return exam_hotspots(cur.connection, quiz_id, os.path.join(DATA_FOLDER, name),
+                             validate_shape=_validate_hotspot_shape)
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        raise LearningPayloadError(
+            "The saved hotspot assessment cannot be verified. Check the quiz before retrying."
+        ) from exc
+
+
 def _validate_attempt_payload(cur, data):
     return _attempt_service._validate_attempt_payload(
         cur,
@@ -5114,6 +5392,7 @@ def _validate_attempt_payload(cur, data):
         attempt_percent=_attempt_percent,
         attempt_timestamp=_attempt_timestamp,
         validate_missed_details=_validate_missed_details,
+        exam_hotspots=_exam_hotspots,
         learning_modes=LEARNING_MODES,
     )
 
@@ -5183,9 +5462,9 @@ def _current_learning_scope(cur, registry=None):
     return scope
 
 
-def _learning_intelligence_topics(cur, now=None):
+def _learning_intelligence_topics(cur, now=None, *, answer_events=None):
     return _learning_service._learning_intelligence_topics(
-        cur, now=now, scope=_current_learning_scope(cur)
+        cur, now=now, scope=_current_learning_scope(cur), answer_events=answer_events
     )
 
 
@@ -5193,35 +5472,38 @@ def _retention_schedule_for_topic(topic, now=None):
     return _learning_service._retention_schedule_for_topic(topic, now=now)
 
 
-def _learning_topics_with_retention(cur, now=None):
+def _learning_topics_with_retention(cur, now=None, *, answer_events=None):
     return _learning_service._learning_topics_with_retention(
         cur,
         now=now,
         learning_intelligence_topics=_learning_intelligence_topics,
         retention_schedule_for_topic=_retention_schedule_for_topic,
+        answer_events=answer_events,
     )
 
 
-def _review_schedule_payload(cur, now=None):
+def _review_schedule_payload(cur, now=None, *, answer_events=None):
     return _learning_service._review_schedule_payload(
         cur,
         now=now,
         learning_topics_with_retention=_learning_topics_with_retention,
         native_question_schedule=_native_spaced_repetition_schedule,
+        answer_events=answer_events,
     )
 
 
-def _native_spaced_repetition_schedule(cur, now=None, *, registry=None):
+def _native_spaced_repetition_schedule(cur, now=None, *, registry=None, answer_events=None):
     return _learning_service._native_spaced_repetition_schedule(
-        cur, now=now, scope=_current_learning_scope(cur, registry=registry)
+        cur, now=now, scope=_current_learning_scope(cur, registry=registry), answer_events=answer_events
     )
 
 
-def _learning_intelligence_payload(cur, now=None):
+def _learning_intelligence_payload(cur, now=None, *, answer_events=None):
     return _learning_service._learning_intelligence_payload(
         cur,
         now=now,
         learning_topics_with_retention=_learning_topics_with_retention,
+        answer_events=answer_events,
     )
 
 
@@ -5510,12 +5792,13 @@ def _review_select_candidates(candidates, topics, requested):
     )
 
 
-def _adaptive_study_candidates(cur, now=None):
+def _adaptive_study_candidates(cur, now=None, *, answer_events=None):
     return _learning_service._adaptive_study_candidates(
         cur,
         now=now,
         learning_topics_with_retention=_learning_topics_with_retention,
         scope=_current_learning_scope(cur),
+        answer_events=answer_events,
     )
 
 
@@ -5529,6 +5812,9 @@ def _daily_review_plan(cur, now=None):
     with registry_lock:
         registry = load_registry()
         scope = _current_learning_scope(cur, registry=registry)
+    # Reconcile evidence once for this read. Each view applies its own
+    # learning scope; do not keep a snapshot across requests or writes.
+    events = _learning_service._deduplicated_learning_answer_events(cur)
     plan = _learning_service._daily_review_plan(
         cur,
         registry=registry,
@@ -5538,6 +5824,7 @@ def _daily_review_plan(cur, now=None):
         learning_intelligence_payload=_learning_intelligence_payload,
         adaptive_study_candidates=_adaptive_study_candidates,
         scope=scope,
+        answer_events=events,
     )
     active = _exam_plans.state(cur)["active_plan_id"]
     if active:
@@ -5550,6 +5837,9 @@ def _daily_review_plan(cur, now=None):
             except ValueError as exc:
                 plan["exam_plan_error"] = str(exc)
     plan["regular_study"] = _study_service.regular_continuity(cur, registry, data_folder=DATA_FOLDER, quiz_folder=QUIZ_FOLDER, artifact_names=_quiz_artifact_names)
+    plan["server_saved_study"] = _study_service.server_saved_continuations(
+        cur, registry, plan["regular_study"], hidden_folders=get_hidden_quiz_folders(),
+        data_folder=DATA_FOLDER, quiz_folder=QUIZ_FOLDER, artifact_names=_quiz_artifact_names)
     return plan
 
 
@@ -5660,14 +5950,13 @@ def _missed_rows_for_attempt(cur, attempt_row):
 
 
 def _clear_persistent_history():
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("PRAGMA foreign_keys = ON")
-    cur.execute("DELETE FROM attempt_answers")
-    cur.execute("DELETE FROM missed_questions")
-    cur.execute("DELETE FROM attempts")
-    conn.commit()
-    conn.close()
+    with closing(get_db()) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM attempt_answers")
+        conn.execute("DELETE FROM missed_questions")
+        conn.execute("DELETE FROM attempts")
+        _database.exam_workspace.replace(conn)
 
 
 
@@ -5930,8 +6219,18 @@ def _load_anki_study_export_selection(quiz_id, question_numbers):
 def _load_anki_attempt_missed_rows(attempt_id):
     conn = get_db()
     cur = conn.cursor()
+    has_owner = "owner_attempt_id" in {r[1] for r in cur.execute("PRAGMA table_info(missed_questions)")}
+    owner_column = "owner_attempt_id" if has_owner else "attempt_id"
+    reference = str(attempt_id)
+    if has_owner:
+        alias = " OR CAST(attempt_id AS TEXT)=?" if "attempt_id" in {r[1] for r in cur.execute("PRAGMA table_info(attempts)")} else ""
+        matches = cur.execute("SELECT id FROM attempts WHERE CAST(id AS TEXT)=?" + alias, (reference,reference) if alias else (reference,)).fetchall()
+        if len(matches) != 1:
+            conn.close()
+            return []
+        reference = matches[0][0]
     cur.execute(
-        """
+        f"""
         SELECT
             mq.attempt_question_number,
             mq.question_text,
@@ -5940,64 +6239,12 @@ def _load_anki_attempt_missed_rows(attempt_id):
             qu.id AS quiz_id,
             qu.title AS quiz_title
         FROM missed_questions mq
-        JOIN attempts a ON a.id = mq.attempt_id
+        JOIN attempts a ON a.id = mq.{owner_column}
         JOIN quizzes qu ON qu.id = a.quiz_id
-        WHERE mq.attempt_id = ?
+        WHERE mq.{owner_column} = ?
         ORDER BY mq.attempt_question_number
         """,
-        [attempt_id],
-    )
-    rows = cur.fetchall()
-    conn.close()
-    return rows
-
-
-def _load_anki_missed_tsv_rows(attempt_id, attempt_qnums):
-    conn = get_db()
-    cur = conn.cursor()
-    q_marks = ",".join("?" for _ in attempt_qnums)
-    cur.execute(
-        f"""
-        SELECT
-            mq.attempt_question_number,
-            q.question_number AS question_number,
-            q.question_text AS question_text,
-            (
-                SELECT GROUP_CONCAT(x, CHAR(10))
-                FROM (
-                    SELECT c2.label || '. ' || c2.text AS x
-                    FROM choices c2
-                    WHERE c2.question_id = q.id
-                    ORDER BY c2.choice_order, c2.label, c2.id
-                )
-            ) AS choices_text,
-            (
-                SELECT GROUP_CONCAT(c3.label, ', ')
-                FROM choices c3
-                WHERE c3.question_id = q.id
-                  AND c3.is_correct = 1
-                ORDER BY c3.choice_order, c3.label, c3.id
-            ) AS correct_letters,
-            (
-                SELECT GROUP_CONCAT(x, CHAR(10))
-                FROM (
-                    SELECT c4.label || '. ' || c4.text AS x
-                    FROM choices c4
-                    WHERE c4.question_id = q.id
-                      AND c4.is_correct = 1
-                    ORDER BY c4.choice_order, c4.label, c4.id
-                )
-            ) AS correct_text,
-            qu.title AS quiz_title
-        FROM missed_questions mq
-        JOIN questions q ON q.id = mq.question_id
-        JOIN attempts a ON a.id = mq.attempt_id
-        JOIN quizzes qu ON qu.id = a.quiz_id
-        WHERE mq.attempt_id = ?
-          AND mq.attempt_question_number IN ({q_marks})
-        ORDER BY mq.attempt_question_number
-        """,
-        [attempt_id, *attempt_qnums],
+        [reference],
     )
     rows = cur.fetchall()
     conn.close()
@@ -6057,13 +6304,6 @@ logger = logging.getLogger(__name__)
 
 
 
-# =====================================================
-# EXPORT MISSED QUESTIONS → TSV (ANKI IMPORT)
-# =====================================================
-def _format_anki_missed_tsv(rows):
-    return _anki_service.format_anki_missed_tsv(rows, logger=logger)
-
-
 
 
 
@@ -6106,11 +6346,12 @@ def dbg(*msg):
     PARSE_LOG.append(text)
 
 
-def parse_questions(source):
+def parse_questions(source, *, issues=None):
     return _quiz_text_parser.parse_questions(
         source,
         parse_log=PARSE_LOG,
         debug_log=dbg,
+        issues=issues,
     )
 
 
@@ -6272,7 +6513,104 @@ app.register_blueprint(create_settings_blueprint(SettingsRouteDependencies(
 )))
 
 
+def _legacy_question_identity_repair_available():
+    # Desktop Local uses its protected maintenance lane and cannot edit Study
+    # questions in place. Desktop Server is handled by the ordinary server.
+    return _study_service.inline_question_edit_allowed()
+
+
+app.jinja_env.globals["legacy_question_identity_repair_available"] = _legacy_question_identity_repair_available
+
+
+def _legacy_question_identity_repair_root():
+    if not _legacy_question_identity_repair_available():
+        raise _legacy_identity_repair_service.RepairConflict(
+            "Question identity repair is available in the browser or Desktop Server mode, not Desktop Local.")
+    root = _require_owned_app_data_root("repair legacy question identities")
+    journal = Path(_quiz_publication_staging_root())
+    # Do not reconcile on preview or override held publication/restore evidence.
+    if (_restore_operation_state_exists() or _settings_publication_recovery_attention()
+            or journal.is_symlink() or (journal.exists() and any(journal.iterdir()))):
+        raise _legacy_identity_repair_service.RepairConflict(
+            "Data recovery needs attention. Resolve it before running question identity repair.")
+    database = Path(DB_PATH)
+    if (not database.is_file() or database.is_symlink()
+            or database.resolve().parent != Path(root).resolve()
+            or database.name != "results.db"):
+        raise _legacy_identity_repair_service.RepairConflict(
+            "The existing DLMS database could not be verified. No repair was started.")
+    return root, database
+
+
+def _legacy_question_identity_plan(conn, root):
+    return _legacy_identity_repair_service.plan_repair(
+        conn, registry=load_registry(), quiz_folder=QUIZ_FOLDER, data_folder=DATA_FOLDER,
+        data_root=APP_DATA_DIR, profile_key=os.path.normcase(os.path.realpath(root)), generation=_study_service.generation(conn.cursor()),
+    )
+
+
+def _legacy_question_identity_plan_token():
+    return URLSafeTimedSerializer(app.secret_key, salt="dlms-legacy-question-identities-v1")
+
+
+def _read_legacy_question_identity_plan(database, root):
+    # Read an existing DB only; never create/initialize one through this route.
+    with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        return _legacy_question_identity_plan(conn, root)
+
+
+def _preview_legacy_question_identities():
+    root, database = _legacy_question_identity_repair_root()
+    with registry_lock:
+        plan = _read_legacy_question_identity_plan(database, root)
+    return plan.counts() | {"plan_token": _legacy_question_identity_plan_token().dumps(plan.digest)}
+
+
+@_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
+def _apply_legacy_question_identities(token):
+    conflict = _legacy_identity_repair_service.RepairConflict
+    try:
+        reviewed = _legacy_question_identity_plan_token().loads(token, max_age=900)
+    except BadData as exc:
+        raise conflict("This preview is invalid or has expired. Run Preview again.") from exc
+    # Match restore's profile -> restore -> registry -> SQLite lock order. The
+    # portable backup takes its own reentrant profile lock before any DB write.
+    with RESTORE_OPERATION_LOCK:
+        root, database = _legacy_question_identity_repair_root()
+        with registry_lock:
+            planned = _read_legacy_question_identity_plan(database, root)
+        if reviewed != planned.digest:
+            raise conflict("The quiz library changed. Run Preview again; no repair was started.")
+        if not planned.rows:
+            raise conflict("There are no verified questions to repair.")
+        try:
+            backup_path, _ = _create_dlms_backup("legacy-question-identities")
+            backup = Path(backup_path)
+            if (not backup.is_file() or backup.is_symlink()
+                    or backup.resolve().parent != Path(BACKUP_FOLDER).resolve()
+                    or backup.suffix != ".zip"):
+                raise ValueError("No verified backup was retained")
+            _validate_dlms_backup(backup_path)
+        except Exception as exc:
+            raise _legacy_identity_repair_service.RepairBackupError() from exc
+        with registry_lock, closing(sqlite3.connect(database.absolute().as_uri() + "?mode=rw", uri=True)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            current = _legacy_question_identity_plan(conn, root)
+            if current.digest != reviewed or current.rows != planned.rows:
+                raise conflict("The quiz library changed. No identities were written. Run Preview again.")
+            _legacy_identity_repair_service.apply_plan(conn, current)
+    return {"repaired_questions": len(current.rows),
+            "repaired_quizzes": current.counts()["eligible_quizzes"], "backup": backup.name}
+
+
 app.register_blueprint(create_maintenance_blueprint(MaintenanceRouteDependencies(
+    preview_legacy_question_identities=_preview_legacy_question_identities,
+    apply_legacy_question_identities=_apply_legacy_question_identities,
     backup_upload_max_bytes=lambda: BACKUP_UPLOAD_MAX_BYTES,
     upload_multipart_overhead_bytes=lambda: UPLOAD_MULTIPART_OVERHEAD_BYTES,
     create_backup=lambda label: _create_dlms_backup(label),
@@ -6371,18 +6709,36 @@ app.register_blueprint(create_anki_blueprint(AnkiRouteDependencies(
     load_attempt_missed_rows=lambda attempt_id: _load_anki_attempt_missed_rows(
         attempt_id
     ),
-    load_missed_tsv_rows=lambda attempt_id, question_numbers: _load_anki_missed_tsv_rows(
-        attempt_id,
-        question_numbers,
-    ),
     attempt_history_context=lambda: _attempt_history_context(),
-    format_anki_missed_tsv=lambda rows: _format_anki_missed_tsv(rows),
     log_info=lambda *args, **kwargs: logger.info(*args, **kwargs),
 )))
 
 
 from dlms.services import study_sessions as _study_service
 from dlms.routes.study import create_study_blueprint, StudyRouteDependencies
+
+
+def _study_edit_recovery_options():
+    return dict(root=APP_DATA_DIR, marker=_read_data_root_marker(APP_DATA_DIR), key=app.secret_key,
+                get_db=get_db, data_folder=DATA_FOLDER, quiz_folder=QUIZ_FOLDER,
+                registry_path=QUIZ_REGISTRY, artifact_names=_quiz_artifact_names)
+
+
+@_profile_snapshot.guard(lambda: APP_DATA_DIR, exclusive=True)
+def _publish_inline_study_edit(conn, qid, hook, operation):
+    # The route takes exclusive profile access before its SQL write begins.
+    _require_owned_app_data_root("save this Study correction")
+    with registry_lock:
+        if (_restore_operation_state_exists() or _settings_publication_recovery_attention()
+                or any(Path(_quiz_publication_staging_root()).glob("publication_*.json*"))):
+            raise _study_edit_recovery.RecoveryRequired(_study_edit_recovery.MESSAGE)
+        return _study_edit_recovery.publish(
+            conn, qid, hook, operation, journal_root=_quiz_publication_staging_root(),
+            load_registry=load_registry, stage_artifacts=lambda conn, qid, entry, scratch: _stage_quiz_mutation_artifacts(
+                conn, qid, entry, staging_root=lambda: str(scratch)),
+            promote_artifacts=_promote_quiz_mutation_artifacts,
+            save_registry=save_registry, commit=_commit_quiz_mutation,
+            **_study_edit_recovery_options())
 
 
 def _study_artifact_options():
@@ -6404,9 +6760,10 @@ def _persist_study_response(conn, cur, data):
 
 
 app.register_blueprint(create_study_blueprint(StudyRouteDependencies(
-    get_db=lambda: get_db(), artifact_options=_study_artifact_options,
+    get_db=lambda: get_db(), artifact_options=_study_artifact_options, quiz_folder=lambda: QUIZ_FOLDER,
     run_delete=lambda: _run_reset_with_backup("study-history", lambda: _restore_service.delete_study_history_core(DB_PATH)),
     operation_error=lambda exc, operation: _destructive_operation_error(exc, operation),
+    publish_question_edit=lambda conn, qid, hook, operation: _publish_inline_study_edit(conn, qid, hook, operation),
 )))
 
 
@@ -6462,7 +6819,8 @@ app.register_blueprint(create_certification_blueprint(CertificationDependencies(
 
 from dlms.routes.review_marks import ReviewMarkDependencies, create_review_mark_blueprint
 app.register_blueprint(create_review_mark_blueprint(ReviewMarkDependencies(
-    get_db=lambda: get_db(), options=_exam_plan_options,
+    # Give only mark auto-repair the authoritative profile boundary.
+    get_db=lambda: get_db(), options=lambda cur: {**_exam_plan_options(cur), "data_root": APP_DATA_DIR},
     publish=lambda *args, **kwargs: _publish_quiz(*args, **kwargs), registry_lock=registry_lock,
     export=lambda *args: export_quiz_to_apkg(*args), send_package=lambda *args: _send_temp_anki_package(*args),
 )))
@@ -6471,6 +6829,37 @@ app.register_blueprint(create_exam_plan_blueprint(ExamPlanDependencies(
     get_db=lambda: get_db(), options=_exam_plan_options,
     publish=lambda *args, **kwargs: _publish_quiz(*args, **kwargs), registry_lock=registry_lock,
 )))
+
+
+def _ai_study_package_snapshot(folder_keys):
+    """Keep registry and database evidence consistent without writing either."""
+    from dlms.services import ai_study_package as package
+
+    with registry_lock:
+        cfg = load_portal_config()
+        registry = load_registry()
+        # Use the same portal snapshot for configured names, visibility and
+        # prompt as for this registry-locked, query-only evidence traversal.
+        folders = _portal_repository.get_quiz_folders(load_config=lambda: cfg)
+        hidden = _clean_hidden_quiz_folders(cfg.get("hidden_quiz_folders"), folders)
+        conn = get_db()
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("BEGIN")
+            cur = conn.cursor()
+            choices = package.folder_choices(cur, registry, folders, hidden)
+            chosen = package.selected_folders(choices, folder_keys)
+            report, seal = None, None
+            if chosen is not None:
+                seal = package.scope_seal(chosen)
+                report = package.Evidence(cur, chosen, {
+                    "registry": registry, "data_folder": DATA_FOLDER, "quiz_folder": QUIZ_FOLDER,
+                    "artifact_names": _quiz_artifact_names,
+                }).report()
+            prompt = cfg.get("ai_study_package_prompt_template", package.DEFAULT_PROMPT)
+            return choices, report, prompt, seal
+        finally:
+            conn.close()
 
 
 app.register_blueprint(create_learning_blueprint(LearningRouteDependencies(
@@ -6486,6 +6875,11 @@ app.register_blueprint(create_learning_blueprint(LearningRouteDependencies(
         data,
         validate_attempt_payload=_validate_attempt_payload,
         attempt_retry_matches_existing=_attempt_retry_matches_existing,
+        enforce_exam_workspace=True,
+        verify_exam_artifact=lambda quiz_id, fingerprint: _generated_practice_lifecycle._verify_artifact(
+            _quiz_registry_entry(load_registry(), quiz_id), quiz_id, fingerprint,
+            data_folder=DATA_FOLDER, quiz_artifact_names=_quiz_artifact_names,
+        ),
         record_learning_event=_record_learning_event,
         json_module=json,
         print_message=print,
@@ -6526,6 +6920,7 @@ app.register_blueprint(create_learning_blueprint(LearningRouteDependencies(
     question_diagnostics_payload=lambda cur: _question_diagnostics_payload(cur),
     learning_profile_payload=lambda cur: _learning_profile_payload(cur),
     learning_intelligence_payload=lambda cur: _learning_intelligence_payload(cur),
+    ai_study_package_snapshot=_ai_study_package_snapshot,
 )))
 
 
@@ -6723,6 +7118,9 @@ app.register_blueprint(create_external_ai_blueprint(ExternalAIRouteDependencies(
         draft_id, review_draft
     ),
     delete_draft=lambda draft_id: _delete_external_ai_draft(draft_id),
+    restore_draft=lambda stream: _external_ai_structured_service.restore_external_ai_draft(
+        EXTERNAL_AI_DRAFT_FOLDER, stream
+    ),
     publish_quiz=lambda *args, **kwargs: _publish_quiz(*args, **kwargs),
     normalize_exam_minutes=lambda value: normalize_exam_minutes(value),
     print_message=lambda message: print(message),
@@ -6997,7 +7395,7 @@ app.register_blueprint(create_quiz_blueprint(
         save_preview_logo=lambda *args, **kwargs: save_preview_logo(*args, **kwargs),
         get_confidence_setting=lambda: get_confidence_setting(),
         analyze_confidence=lambda text: analyze_confidence(text),
-        parse_questions=lambda source: parse_questions(source),
+        parse_questions=lambda source, **kwargs: parse_questions(source, **kwargs),
     ),
     QuizBundleDependencies(
         app_version=lambda: APP_VERSION,
@@ -7092,7 +7490,9 @@ def _run_quiz_publication_startup_reconciliation():
             "[QUIZ PUBLICATION RECOVERY] startup recovery could not complete; "
             f"it will retry next launch ({type(exc).__name__}: {exc})"
         )
-        return {"processed": 0, "preserved": 0, "rolled_back": 0, "unsafe": 0, "failed": 1}
+        report = {"processed": 0, "preserved": 0, "rolled_back": 0, "unsafe": 0, "failed": 1}
+        _record_publication_recovery_attention(report)
+        return report
 
 
 def _run_restore_startup_reconciliation():
@@ -7127,12 +7527,6 @@ _startup_snapshot_access.__exit__(None, None, None)
 
 
 if __name__ == "__main__":
-    try:
-        startup = _dlms_parse_startup_options()
-    except ValueError as exc:
-        print(f"[DLMS] Startup error: {exc}", file=sys.stderr)
-        raise SystemExit(2)
-
     server_host = startup["host"]
     start_browser_presence_monitor(server_host)
     _dlms_print_access_urls(server_host, DLMS_SERVER_PORT)

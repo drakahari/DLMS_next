@@ -201,6 +201,44 @@ class MedicalStudyPackConceptTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_new_medical_hotspot_can_be_marked_without_reconstructing_old_metadata(self):
+        from contextlib import closing
+        from dlms.services.generated_practice_lifecycle import quiz_artifact_fingerprint
+        import uuid
+        self._write_medical_pack(images=[{'id': 'synthetic', 'file': 'images/diagram.png', 'license': 'CC0',
+            'alt_text': 'Diagram', 'hotspots': [{'id': 'target', 'label': 'Synthetic target',
+            'explanation': 'Synthetic rationale', 'shape': {'type': 'circle', 'x': .2, 'y': .2, 'radius': .1}}]}])
+        client = dlms.app.test_client()
+        response = client.post('/medical/anatomy/generate', data={
+            'csrf_token': csrf_token(client, '/medical/anatomy'), 'pack_id': 'medical_concepts', 'dataset_id': 'anatomy'})
+        self.assertEqual(response.status_code, 302)
+        entry = next(e for e in dlms.load_registry() if response.location.endswith(e['html']))
+        qid = entry['id']
+        runtime = json.loads(Path(dlms.DATA_FOLDER, dlms._quiz_artifact_names(entry)[1]).read_text())[0]
+        with closing(dlms.get_db()) as conn:
+            row = conn.execute('SELECT * FROM questions WHERE quiz_id=?', (qid,)).fetchone()
+            self.assertEqual(row['explanation'], runtime['explanation'])
+            self.assertEqual(json.loads(row['media_json']), {key: runtime[key] for key in ('image_url', 'image_alt', 'image_edits', 'image_source')})
+        fingerprint = quiz_artifact_fingerprint(entry, qid, data_folder=dlms.DATA_FOLDER, quiz_artifact_names=dlms._quiz_artifact_names)
+        headers = csrf_headers(client)
+        payload = {'quiz_id': qid, 'fingerprint': fingerprint}
+        context = client.post('/api/review-marks/context', json=payload, headers=headers)
+        self.assertEqual(context.status_code, 200, context.json)
+        saved = client.post('/api/review-marks/save', json=payload | {
+            'action': 'mark', 'request_id': uuid.uuid4().hex, 'generation': context.json['generation'],
+            'revision': context.json['revision'], 'assessment_revision': context.json['assessment_revision'],
+            'indexes': [0], 'marked': True}, headers=headers)
+        self.assertEqual(saved.status_code, 200, saved.json)
+        # Simulate the exact historical missing-provenance shape. Do not infer
+        # missing fields or rewrite an old mark or answer to make it eligible.
+        with closing(dlms.get_db()) as conn, conn:
+            conn.execute("UPDATE questions SET media_json='{}', explanation='' WHERE quiz_id=?", (qid,))
+            old = list(conn.iterdump())
+        refused = client.post('/api/review-marks/context', json=payload, headers=headers)
+        self.assertEqual(refused.status_code, 409)
+        with closing(dlms.get_db()) as conn:
+            self.assertEqual(old, list(conn.iterdump()))
+
     def test_medical_anatomy_uses_hotspot_image_and_dataset_precedence(self):
         self._write_medical_pack(images=[
             {
@@ -274,8 +312,12 @@ class MedicalStudyPackConceptTests(unittest.TestCase):
         }, headers=csrf_headers(client))
         self.assertEqual(200, study.status_code, study.get_data(as_text=True))
 
+        # Use the real player fingerprint so these are verified Exam responses.
+        from tests.test_generated_practice_lifecycle import GeneratedPracticeLifecycleTests
+        fingerprint = GeneratedPracticeLifecycleTests.fingerprint(self, quiz_id)
         for index in range(5):
             exam = client.post("/record_attempt", json={
+                "fingerprint": fingerprint,
                 "quizId": quiz_id,
                 "quizTitle": "Medical Terms",
                 "attemptId": f"medical-exam-{index}",

@@ -8,7 +8,7 @@ is recorded below. No application, test or configuration edits are authorized.
 ## Evidence location and review method
 
 Disk-backed evidence root:
-`/home/drak/.cache/dlms-whole-app-audit-20261008`.
+`~/.cache/dlms-whole-app-audit-20261008`.
 Subdirectories: `reports`, `logs`, `screenshots`, `runtime`. Only the three new
 Markdown audit reports are intended repository changes. Synthetic quizzes,
 profiles, databases, attachment fixtures and probe scripts remain outside Git.
@@ -147,7 +147,7 @@ roles; View certificate does not use a logo or old-period document as current.
 ## Reused evidence and platform boundaries
 
 The earlier date safety review under
-`/home/drak/.cache/dlms-certification-dates-review-20261008` demonstrated
+`~/.cache/dlms-certification-dates-review-20261008` demonstrated
 compatible old source refusing schema 10 and rollback through a disposable
 pre-upgrade copy. Those critical source-level results are reused; current fresh
 non-browser tests also exercise refusal/interruption/restore contracts. No old
@@ -164,7 +164,7 @@ revision. The existing archive was independently checked read-only with:
 
 ```sh
 python tools/verify_release_package.py \
-  /home/drak/DLMS-3.3.0-ubuntu24.04-x86_64.tar.gz --source-root .
+  ~/DLMS-3.3.0-ubuntu24.04-x86_64.tar.gz --source-root .
 ```
 
 Result: **Verified release package** (structure/support-asset verification only;

@@ -1,4 +1,4 @@
-
+{# Keep the existing quiz editor form contract shared across Original and Desktop. #}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -82,7 +82,19 @@
           {% endif %}
         {% endwith %}
 
+        {% if submitted is not none %}<p role="status">Changes were not saved. Review the errors and resubmit. Choose any replacement logo again; the saved quiz is unchanged.</p>{% endif %}
         {% if readiness and not readiness.ready %}<section class="portable-bundle-error" aria-label="Content needs review"><strong>Needs review before graded Study or Exam.</strong><p>Portable export preserves this content. Edit only the details you intend to correct; saved history is retained.</p><details><summary>Question issues ({{ readiness.issues|length }})</summary><ul>{% for issue in readiness.issues %}<li>{% if issue.position %}Question {{ issue.position }}: {% endif %}{{ issue.reason }}</li>{% endfor %}</ul></details></section>{% endif %}
+        {% if play_url %}
+        <section class="dashboard-panel build-section" aria-label="Start this quiz">
+            <h2>Ready to practice?</h2>
+            <p>Start the saved version, or stay here to edit. Save any changes before starting.</p>
+            <div class="mixed-builder-bulk-actions">
+                <a class="library-primary-action" href="{{ play_url }}" data-dlms-quick-start="study">Start Study</a>
+                <a class="library-secondary-action" href="{{ play_url }}" data-dlms-quick-start="exam">Start Exam</a>
+                <a class="library-secondary-action" href="#edit-quiz-form">Edit questions</a>
+            </div>
+        </section>
+        {% endif %}
         <form id="edit-quiz-form"
               class="build-workspace"
               method="POST"
@@ -108,7 +120,7 @@
                         <span>Quiz Display Title</span>
                         <input type="text"
                                name="quiz_title"
-                               value="{{ quiz['title'] }}"
+                               value="{{ submitted.get("quiz_title", quiz['title']) if submitted is not none else quiz['title'] }}"
                                required>
                     </label>
 
@@ -124,7 +136,7 @@
                                name="exam_minutes"
                                min="1"
                                max="1440"
-                               value="{{ exam_minutes }}"
+                               value="{{ submitted.get("exam_minutes", exam_minutes) if submitted is not none else exam_minutes }}"
                                inputmode="numeric">
                         <small>Existing quizzes default to 90 minutes. Change this value to customize Exam Mode.</small>
                     </label>
@@ -148,7 +160,6 @@
                             <button type="submit"
                                     form="delete-question-{{ q.id }}"
                                     class="build-icon-danger btn-delete"
-                                    onclick="return confirm('Delete this question permanently?');"
                                     title="Delete question"
                                     aria-label="Delete question">×</button>
                         </div>
@@ -156,12 +167,12 @@
                         <label class="build-field">
                             <span>Question Text</span>
                             <textarea class="question-text"
-                                      name="question_{{ q.id }}">{{ q.text }}</textarea>
+                                      name="question_{{ q.id }}">{{ submitted.get("question_" ~ q.id, q.text) if submitted is not none else q.text }}</textarea>
                         </label>
 
                         <label class="build-field edit-quiz-concepts-field">
                             <span>Concepts / Tags <em>Optional</em></span>
-                            <input type="text" name="concepts_{{ q.id }}" value="{{ q.concepts | join(', ') }}" placeholder="Example: IAM, authentication, least privilege">
+                            <input type="text" name="concepts_{{ q.id }}" value="{{ submitted.get("concepts_" ~ q.id, q.concepts | join(', ')) if submitted is not none else q.concepts | join(', ') }}" placeholder="Example: IAM, authentication, least privilege">
                             <small>Separate concepts with commas. DLMS uses these labels as the foundation for topic-level learning analytics and targeted review.</small>
                         </label>
 
@@ -173,15 +184,15 @@
                         <div class="build-two-column-fields matching-settings-grid">
                             <label class="build-field">
                                 <span>Pairs Per Round</span>
-                                <input type="number" name="matching_round_size_{{ q.id }}" min="2" max="100" value="{{ q.round_size or '' }}" placeholder="All pairs">
+                                <input type="number" name="matching_round_size_{{ q.id }}" min="2" max="100" value="{{ submitted.get("matching_round_size_" ~ q.id, q.round_size or '') if submitted is not none else q.round_size or '' }}" placeholder="All pairs">
                                 <small>Leave blank to show every pair.</small>
                             </label>
                             <label class="build-field">
                                 <span>Direction</span>
                                 <select name="matching_direction_{{ q.id }}">
-                                    <option value="term_to_definition" {% if q.direction == 'term_to_definition' %}selected{% endif %}>Term → Definition</option>
-                                    <option value="definition_to_term" {% if q.direction == 'definition_to_term' %}selected{% endif %}>Definition → Term</option>
-                                    <option value="random" {% if q.direction == 'random' %}selected{% endif %}>Random Each Attempt</option>
+                                    <option value="term_to_definition" {% if (submitted.get('matching_direction_' ~ q.id, q.direction) if submitted is not none else q.direction) == 'term_to_definition' %}selected{% endif %}>Term → Definition</option>
+                                    <option value="definition_to_term" {% if (submitted.get('matching_direction_' ~ q.id, q.direction) if submitted is not none else q.direction) == 'definition_to_term' %}selected{% endif %}>Definition → Term</option>
+                                    <option value="random" {% if (submitted.get('matching_direction_' ~ q.id, q.direction) if submitted is not none else q.direction) == 'random' %}selected{% endif %}>Random Each Attempt</option>
                                 </select>
                             </label>
                         </div>
@@ -195,18 +206,18 @@
                         <div class="matching-pairs-list">
                         {% for pair in q.pairs %}
                             <div class="build-match-pair">
-                                <span class="match-number">{{ loop.index }}</span>
-                                <input type="text" name="match_left_{{ pair['id'] }}" value="{{ pair['left_text'] }}">
-                                <span class="match-arrow">↔</span>
-                                <input type="text" name="match_right_{{ pair['id'] }}" value="{{ pair['right_text'] }}">
-                                <button type="submit" form="delete-match-pair-{{ pair.id }}" class="build-choice-delete btn-delete" onclick="return confirm('Delete this matching pair?');" title="Delete pair" aria-label="Delete pair">×</button>
+                                <span class="match-number" aria-hidden="true">{{ loop.index }}</span>
+                                <label class="match-field"><span>Term</span><input type="text" name="match_left_{{ pair['id'] }}" value="{{ submitted.get("match_left_" ~ pair['id'], pair['left_text']) if submitted is not none else pair['left_text'] }}" aria-label="Question {{ q.number }} matching term {{ loop.index }}"></label>
+                                <span class="match-arrow" aria-hidden="true">↔</span>
+                                <label class="match-field match-field-right"><span>Definition</span><input type="text" name="match_right_{{ pair['id'] }}" value="{{ submitted.get("match_right_" ~ pair['id'], pair['right_text']) if submitted is not none else pair['right_text'] }}" aria-label="Question {{ q.number }} matching definition {{ loop.index }}"></label>
+                                <button type="submit" form="delete-match-pair-{{ pair.id }}" class="build-choice-delete btn-delete" title="Delete pair {{ loop.index }} from question {{ q.number }}" aria-label="Delete question {{ q.number }} matching pair {{ loop.index }}">×</button>
                             </div>
                         {% endfor %}
                         </div>
                         <button class="build-add-choice" type="submit" name="action" value="add_match_pair_{{ q.id }}"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#plus"></use></svg> Add Pair</button>
                         <label class="build-field edit-quiz-explanation-field">
                             <span>Study Mode Explanation <em>Optional</em></span>
-                            <textarea name="explanation_{{ q.id }}" rows="4" placeholder="Add or edit the explanation shown in Study Mode.">{{ q.explanation }}</textarea>
+                            <textarea name="explanation_{{ q.id }}" rows="4" placeholder="Add or edit the explanation shown in Study Mode.">{{ submitted.get("explanation_" ~ q.id, q.explanation) if submitted is not none else q.explanation }}</textarea>
                             <small>Preserves PDF &amp; Image Import explanations and allows you to add or correct the teaching explanation manually.</small>
                         </label>
                         {% else %}
@@ -218,24 +229,23 @@
                         <ul class="build-choice-list edit-quiz-choice-list">
                         {% for c in q.choices %}
                             <li>
-                                <label class="build-field edit-quiz-choice-label"><span>Choice label</span><input type="text" name="label_{{ c['id'] }}" value="{{ c['label'] }}" maxlength="1" pattern="[A-Z]" size="2" aria-label="Choice label for option {{ loop.index }} in question {{ q.number }}"></label>
+                                <label class="build-field edit-quiz-choice-label"><span>Choice label</span><input type="text" name="label_{{ c['id'] }}" value="{{ submitted.get("label_" ~ c['id'], c['label']) if submitted is not none else c['label'] }}" maxlength="1" pattern="[A-Z]" size="2" aria-label="Choice label for option {{ loop.index }} in question {{ q.number }}"></label>
 
                                 <input type="text"
                                        name="choice_{{ c['id'] }}"
-                                       value="{{ c['text'] }}"
+                                       value="{{ submitted.get("choice_" ~ c['id'], c['text']) if submitted is not none else c['text'] }}"
                                        aria-label="Answer text for option {{ loop.index }} in question {{ q.number }}">
 
                                 <label class="build-correct-toggle">
                                     <input type="checkbox"
                                            name="correct_{{ c['id'] }}"
-                                           {% if c["is_correct"] %}checked{% endif %}>
+                                           {% if (submitted.get("correct_" ~ c["id"]) if submitted is not none else c["is_correct"]) %}checked{% endif %}>
                                     <span>Correct</span>
                                 </label>
 
                                 <button type="submit"
                                         form="delete-choice-{{ c.id }}"
                                         class="build-choice-delete btn-delete"
-                                        onclick="return confirm('Delete this answer choice?');"
                                         title="Delete choice"
                                         aria-label="Delete choice">×</button>
                             </li>
@@ -261,7 +271,7 @@
                         <p class="edit-quiz-choice-save-note">Add Choices saves your current edits. New choices are not marked correct; Study and Exam stay unavailable while question issues remain.</p>
                         <label class="build-field edit-quiz-explanation-field">
                             <span>Study Mode Explanation <em>Optional</em></span>
-                            <textarea name="explanation_{{ q.id }}" rows="4" placeholder="Add or edit the explanation shown in Study Mode.">{{ q.explanation }}</textarea>
+                            <textarea name="explanation_{{ q.id }}" rows="4" placeholder="Add or edit the explanation shown in Study Mode.">{{ submitted.get("explanation_" ~ q.id, q.explanation) if submitted is not none else q.explanation }}</textarea>
                             <small>Preserves PDF &amp; Image Import explanations and allows you to add or correct the teaching explanation manually.</small>
                         </label>
                         {% endif %}
@@ -290,16 +300,19 @@
         <!-- Kept outside the main form so destructive actions remain isolated. -->
         {% for q in questions %}
         <form id="delete-question-{{ q.id }}"
+              data-editor-delete="Delete this question permanently?"
               method="POST"
               action="/delete_question/{{ quiz['id'] }}/{{ q.id }}"></form>
 
             {% for c in q.choices %}
             <form id="delete-choice-{{ c.id }}"
+                  data-editor-delete="Delete this answer choice?"
                   method="POST"
                   action="/delete_choice/{{ quiz['id'] }}/{{ c.id }}"></form>
             {% endfor %}
             {% for pair in q.pairs %}
             <form id="delete-match-pair-{{ pair.id }}"
+                  data-editor-delete="Delete this matching pair?"
                   method="POST"
                   action="/delete_match_pair/{{ quiz['id'] }}/{{ pair.id }}"></form>
             {% endfor %}
@@ -309,7 +322,43 @@
 
 <script src="/static/quiz-editor-position.js"></script>
 <script>
-document.getElementById("edit-quiz-form").addEventListener("submit", function(e) {
+const editorForm = document.getElementById("edit-quiz-form");
+
+// Snapshot only persisted controls after HTML parsing. The browser may normalize
+// a rendered value (for example a newline in a text input) on an untouched page.
+const editorValue = field => field.type === "checkbox" || field.type === "radio"
+    ? field.checked : field.value;
+const savedEditorFields = Array.from(editorForm.elements).filter(field => {
+    // CSRF tokens and the transient Add Choices count are not quiz edits.
+    if (field.disabled || !field.name || field.name.startsWith("choice_count_")) return false;
+    return field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement
+        || (field instanceof HTMLInputElement
+            && ["text", "number", "file", "checkbox", "radio"].includes(field.type));
+}).map(field => [field, editorValue(field)]);
+
+function editorHasUnsavedChanges() {
+    // A rejected form is not the persisted version even before the next keystroke.
+    return {{ (submitted is not none) | tojson }} || savedEditorFields.some(([field, saved]) => {
+        // A selected replacement logo is a draft change, even for a zero-byte file.
+        if (field.type === "file") return field.files.length > 0;
+        return field.validity.badInput || editorValue(field) !== saved;
+    });
+}
+
+// These forms only delete an item; unlike Add or Save they do not submit
+// the main editor fields. Stop before navigation if that would lose a draft.
+document.querySelectorAll("form[data-editor-delete]").forEach(form => {
+    form.addEventListener("submit", event => {
+        if (editorHasUnsavedChanges()) {
+            event.preventDefault();
+            alert("This item was not deleted. Save Changes or undo your unsaved edits, then try deleting again.");
+            return;
+        }
+        if (!confirm(form.dataset.editorDelete)) event.preventDefault();
+    });
+});
+
+editorForm.addEventListener("submit", function(e) {
     // Structural edits intentionally save the current form before extending it.
     // Final Save Changes and graded entry points still enforce readiness.
     const action = e.submitter?.value || "";
@@ -360,5 +409,6 @@ if (shutdownBtn) {
 </script>
 
 <script src="/static/nav-normalize.js"></script>
+<script src="/static/quiz-quick-start.js" defer></script>
 </body>
 </html>

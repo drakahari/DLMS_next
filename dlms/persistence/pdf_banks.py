@@ -24,6 +24,7 @@ def _default_atomic_write_json(path, payload, **kwargs):
     return json_files._atomic_write_json(path, payload, **kwargs)
 
 
+# Constrain bank IDs before turning them into filenames under the configured storage directory.
 def _pdf_bank_safe_id(value):
     value = re.sub(r"[^A-Za-z0-9_-]+", "", str(value or ""))
     return value[:80]
@@ -96,6 +97,50 @@ def _load_pdf_question_bank(
     return bank
 
 
+def pdf_bank_number_set(values):
+    return {int(value) for value in (values or []) if str(value).isdigit() and int(value) > 0}
+
+
+def pdf_bank_question_row_number(question):
+    """Use the bank's saved row number, never the document's printed label."""
+    value = question.get("number")
+    return int(value) if str(value).isdigit() and int(value) > 0 else None
+
+
+def pdf_question_bank_used_rows(bank):
+    """Return exact used rows and any legacy source labels we cannot assign."""
+    rows = [row for row in bank.get("questions") or [] if isinstance(row, dict)]
+    valid_ids = {pdf_bank_question_row_number(row) for row in rows} - {None}
+    if "used_question_row_numbers" in bank:
+        return (
+            pdf_bank_number_set(bank["used_question_row_numbers"]) & valid_ids,
+            pdf_bank_number_set(bank.get("ambiguous_legacy_question_numbers")),
+        )
+
+    # Old hybrid banks already tracked unresolved usage by row. Old printed
+    # number history is exact only when that label names one stored row.
+    unverified_ids = {
+        pdf_bank_question_row_number(row) for row in rows if row.get("source_number_unverified")
+    }
+    used = pdf_bank_number_set(bank.get("used_unverified_row_numbers")) & unverified_ids
+    prior_numbers = pdf_bank_number_set(bank.get("used_question_numbers"))
+    matches = {}
+    for row in rows:
+        if row.get("source_number_unverified"):
+            continue
+        label = row.get("original_number") or row.get("number")
+        if str(label).isdigit() and int(label) in prior_numbers:
+            matches.setdefault(int(label), []).append(pdf_bank_question_row_number(row))
+    ambiguous = set()
+    for label in prior_numbers:
+        matching_rows = matches.get(label, [])
+        if len(matching_rows) == 1 and matching_rows[0] is not None:
+            used.add(matching_rows[0])
+        else:
+            ambiguous.add(label)
+    return used, ambiguous
+
+
 def _list_pdf_question_banks(
     folder,
     *,
@@ -119,13 +164,15 @@ def _list_pdf_question_banks(
                 bank = json_module.load(f) or {}
             questions = bank.get("questions") or []
             active = [q for q in questions if isinstance(q, dict) and q.get("active", True)]
+            used_rows, ambiguous = pdf_question_bank_used_rows(bank)
             banks.append({
                 "id": bank.get("id") or os_module.path.splitext(name)[0],
                 "title": bank.get("title") or "PDF Question Bank",
                 "source_name": bank.get("source_name") or "",
                 "question_count": len(questions),
                 "active_count": len(active),
-                "used_count": len(set(bank.get("used_question_numbers") or [])),
+                "used_count": len(used_rows),
+                **({"ambiguous_legacy_usage": True} if ambiguous else {}),
                 "generated_count": len(bank.get("generated_quizzes") or []),
                 "created_at": bank.get("created_at") or "",
                 "updated_at": bank.get("updated_at") or "",
@@ -135,6 +182,7 @@ def _list_pdf_question_banks(
     return banks
 
 
+# Read recorded quiz IDs only from banks explicitly marked as OCR-sourced.
 def _ocr_generated_quiz_ids(
     folder,
     *,

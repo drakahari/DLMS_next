@@ -73,7 +73,9 @@ in another folder.
 
 Select a folder header or its disclosure control to collapse or expand the
 section. The down-pointing indicator means expanded; the right-pointing
-indicator means collapsed.
+indicator means collapsed. Use **Collapse folders** or **Expand folders** to
+change the eligible rendered folders together; this changes only their display,
+not their contents or visibility. Search and folder tools appear before the quiz list.
 
 ### Hide a folder or quiz
 
@@ -142,7 +144,7 @@ Questions practice**, or **Topic Retention practice**. The **Generated
 Practice** Smart View gathers these saved sessions in one place, including
 sessions that you have moved to custom folders.
 
-In the full Library, generated practice that would otherwise appear under
+In the full Library and filtered Smart Views, generated practice that would otherwise appear under
 Uncategorized is collected in an automatic **Generated Practice** group while
 it is active. In Study Mode, answering the final question leaves the review
 active until you select **Finish Review**. Once that action succeeds, it
@@ -163,8 +165,10 @@ Generated practice does not replace or modify its source quiz. DLMS keeps the
 relationship to the source questions so saved answers can contribute to the
 appropriate learning record. Generated sessions remain persistent Library items
 after completion. You can open a completed review again, hide it, or move it.
-DLMS does not automatically delete it. Its saved answers, History, Analytics,
-and review schedules remain intact. A later unfinished retake can still have a
+DLMS does not automatically delete it. Hiding retains its saved answers, History,
+Analytics and learning evidence. Deleting a generated practice removes its own
+saved reviews and learning evidence (which can affect source-question estimates),
+not the original source quiz or its separate review history. A later unfinished retake can still have a
 browser-local Resume card; that checkpoint is separate from the completed
 Library status.
 
@@ -209,6 +213,12 @@ Use **Quiz Library → Mix Questions → Study mistakes** to save a Mixed Quiz f
 questions with a qualifying incorrect Study answer. This is historical-mistake
 practice, not a list that automatically removes mastered questions. Creating a
 mix does not award learning credit or finish a source review.
+
+You can also choose **Review missed Study
+questions** in Quiz Library or Study History. Using this action on an eligible
+quiz card preselects only that source quiz. Confirm the checked source scope
+and eligible count before creating a mix. After the save is confirmed, choose
+**Start Study on saved Mixed Quiz** or return to it later from Quiz Library.
 
 #### Choose and check your sources
 
@@ -313,7 +323,7 @@ Deleting Study history removes the corresponding mistake eligibility while
 leaving already-created quiz content intact. It can make unused pass members
 unavailable without making them completed.
 
-Schema 12 cannot be reversed by replacing the application binary. Before an
+The current schema 14 upgrade cannot be reversed by replacing the application binary. Before an
 upgrade, keep a verified full backup outside the data directory. Rollback needs a
 compatible older application and a pre-upgrade backup, with the upgraded profile
 preserved separately. Restoring the older backup loses later changes, including
@@ -409,3 +419,7 @@ Generated Practice labels and their Smart View keep machine-created review
 sessions recognizable without treating them as source quizzes. Mixed Quiz
 labels identify curated combinations worth keeping. If a dynamic view is empty,
 return to the full Library rather than creating a folder to imitate it.
+
+### Preserve saved Study history when editing questions
+
+The Quiz Editor can remove an individual question without deleting its saved Study responses or historical Exam details. The old answer, position, and grade remain in History; the removed question is no longer eligible for current review or practice. Start a fresh review if a saved unfinished review contains a removed question. A playable quiz must retain at least one question. Save a different correct answer before deleting the sole correct choice. Deleting an entire quiz is a separate action.

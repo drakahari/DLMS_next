@@ -27,6 +27,27 @@ other options remain useful when you already know the kind of review you want.
 These options reuse the same local quizzes and saved learning evidence. They do
 not alter the source questions, and none of them requires an AI service.
 
+## Practice misses from the review you just finished
+
+In browser or Desktop Server mode, select **Finish Review** and wait until the
+saved completion is acknowledged. Select **Practice missed questions** to open
+a focused Study review of verified, completely answered questions you got wrong
+in that session, including questions you later corrected. Each source appears
+once. If you edited a missed original question during that review, DLMS includes
+its corrected version when the saved edit and current source can be verified.
+That is fresh practice; the original response and grade remain unchanged.
+Other changed grading content or unavailable, unverifiable, or unsupported
+sources are reported as skipped.
+No prior session, incomplete response, or assistance-only action is counted.
+If over 100 are eligible, DLMS refuses rather than silently truncating the set;
+use the broader Study mistakes composer for smaller selections. The saved
+original review, Learning Scope preferences and existing composition passes
+remain unchanged. When saved completion confirms zero complete graded misses,
+DLMS shows **No missed questions to practice** instead of an empty practice
+action. Unanswered or partial responses are not incorrect grades; unavailable
+source evidence is not treated as perfect performance. Desktop Local does not
+offer this action.
+
 ## Start with Study next
 
 Use the main Dashboard suggestion, or open **More review options** when other
@@ -51,6 +72,11 @@ consume a future day's plan allowance.
 A completed regular review remains accessible through **Open current quiz**;
 **Continue your quiz sequence** offers the next quiz in the same saved folder order.
 These links do not change recommendation selection or award learning credit.
+
+After a fully saved review of a previous
+version of the quiz, **Continue to next quiz** may offer optional navigation
+to the next eligible quiz in folder order. The changed quiz still needs a new
+review. Opening the next quiz does not complete the changed quiz or award credit.
 
 ## Use Adaptive Study for a balanced focus
 
@@ -87,6 +113,12 @@ Smart Review instead when you specifically want the current weak-concept set.
 **Smart Review** is available from Learning Intelligence. Choose 10, 20, 30,
 or 50 questions, then choose **Start Smart Review**. The resulting session can
 be smaller when fewer source questions qualify.
+
+The named quiz is offered with a **Start
+Study** action after it is saved. If there is not enough qualifying material,
+use **Practice from Quiz Library** or **Check Learning Scope**. **Study
+concept** likewise offers a named saved quiz and Start Study when generation
+succeeds.
 
 Smart Review selects existing tagged source questions only from concepts that
 currently meet DLMS’s weak-area rule. It spreads the available selection across

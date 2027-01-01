@@ -1,0 +1,30 @@
+<section class="cert-warning" id="trainingEditImpact" aria-labelledby="trainingEditImpactTitle">
+  <h3 id="trainingEditImpactTitle">Review the impact on linked renewals</h3>
+  <p>Nothing has been saved. Completion date: <strong>{{ training_edit_impact.before_date }}</strong> → <strong>{{ training_edit_impact.after_date }}</strong>.
+     Actual learning time: <strong>{{ training_edit_impact.before_duration }}</strong> → <strong>{{ training_edit_impact.after_duration }}</strong>.</p>
+  <p>Only the course will change. Each linked period is shown separately. Its associated time and saved estimated, submitted, and accepted credit will not change. These are your recorded rules, not an issuer decision.</p>
+  <ul>
+  {% for link_impact in training_edit_impact.rows %}
+    <li>
+      <strong>{{ link_impact.credential }}</strong> · {{ link_impact.issuer }} · Period {{ link_impact.period_order }}
+      ({{ link_impact.period_start or 'start not recorded' }} to {{ link_impact.expiration or 'expiration not recorded' }}).
+      <br>Recorded reporting window: {{ link_impact.after.start or 'start not recorded' }} to {{ link_impact.after.end or 'end not recorded' }}.
+      <br>{% if link_impact.after.explicit_date %}Saved reporting-date exception stays {{ link_impact.after.explicit_date }}.{% else %}Reporting date follows course completion: {{ link_impact.before.effective_date }} → {{ link_impact.after.effective_date }}.{% endif %}
+      {% if link_impact.before.excluded_by_window and not link_impact.after.excluded_by_window %}
+      <br>The allocation moves into the recorded reporting window and can be included in its date-bounded totals.
+      {% elif not link_impact.before.excluded_by_window and link_impact.after.excluded_by_window %}
+      <br>The allocation moves outside the recorded reporting window and will be left out of its date-bounded totals.
+      {% elif link_impact.before.annual_window != link_impact.after.annual_window and link_impact.before.annual_window and link_impact.after.annual_window %}
+      <br>Reporting year changes under the recorded rules: {{ link_impact.before.annual_window|join(' through ') }} → {{ link_impact.after.annual_window|join(' through ') }}.
+      {% endif %}
+      <br>Saved allocation: {{ link_impact.associated_time }} associated · {{ link_impact.proposed if link_impact.proposed is not none else 'not recorded' }} estimated · {{ link_impact.submitted }} submitted · {{ link_impact.accepted }} accepted {{ link_impact.unit }}.
+      {% if link_impact.after.outside or link_impact.after.excess_time or link_impact.after.missing_exception_reason %}
+      {{ training_link_warnings(link_impact.after) }}
+      {% else %}<br>No mismatch detected with the recorded dates and associated time.{% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  {% if reselect_training_upload %}<p>Reselect the same replacement certificate to confirm this proposal. No uploaded file has been saved.</p>{% endif %}
+  <input type="hidden" name="training_impact_token" value="{{ training_impact_token }}">
+  <label><input type="checkbox" name="confirm_training_impact" value="yes" required> I reviewed these links and want to save only the course changes.</label>
+</section>

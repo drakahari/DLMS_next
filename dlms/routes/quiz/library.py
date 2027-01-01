@@ -18,6 +18,7 @@ from flask import (
 )
 
 from dlms.services.quiz_smart_views import normalize_smart_view
+from dlms.services.question_identity import is_hotspot_surrogate
 from dlms.services.quiz_duplicate_view import duplicate_report_view
 
 from .dependencies import QuizLibraryDependencies
@@ -723,22 +724,30 @@ def quiz_library(dependencies):
     conn = dependencies.get_db()
     try:
         smart_view_data = dependencies.quiz_smart_views(conn.cursor(), registry)
+        smart_matches = smart_view_data["matches"]
+        active_smart_view = next(
+            (item for item in smart_view_data["views"] if item["key"] == smart),
+            None,
+        )
+        allowed_ids = None
+        if active_smart_view and not active_smart_view["client_derived"]:
+            allowed_ids = set(smart_matches[smart])
+
+        # Server-side Smart Views already know which cards they will render.
+        # Filter the base render list, not the summary/count scope. Folder
+        # visibility and browser-side behavior remain unchanged.
         from dlms.services.quiz_readiness import quiz_readiness
-        readiness_by_id = {q['id']: quiz_readiness(conn.cursor(), q['id']) for q in render_filtered if isinstance(q.get('id'), int)}
+        readiness_by_id = {
+            q["id"]: quiz_readiness(conn.cursor(), q["id"])
+            for q in render_filtered
+            if isinstance(q.get("id"), int)
+            and (allowed_ids is None or q["id"] in allowed_ids)
+        }
     finally:
         conn.close()
-    smart_matches = smart_view_data["matches"]
     generation_presentations = smart_view_data.get("generation", {})
     completion_presentations = smart_view_data.get("completion", {})
     source_provenance = smart_view_data.get("provenance", {})
-    active_smart_view = next(
-        (
-            item
-            for item in smart_view_data["views"]
-            if item["key"] == smart
-        ),
-        None,
-    )
     base_normal_filtered = list(normal_filtered)
     base_normal_ids = {
         int(q["id"])
@@ -751,8 +760,7 @@ def quiz_library(dependencies):
             base_normal_ids.intersection(smart_matches[item["key"]])
         )
         smart_views.append({**item, "count": count})
-    if active_smart_view and not active_smart_view["client_derived"]:
-        allowed_ids = set(smart_matches[smart])
+    if allowed_ids is not None:
         normal_filtered = [q for q in normal_filtered if q.get("id") in allowed_ids]
         render_filtered = [q for q in render_filtered if q.get("id") in allowed_ids]
     elif active_smart_view:
@@ -763,9 +771,11 @@ def quiz_library(dependencies):
     def quiz_group_name(quiz):
         folder = quiz_folder_name(quiz)
         presentation = generation_presentations.get(quiz.get("id"))
+        # A Smart View filters membership, not the presentation group.
+        # Keep the existing automatic practice sections in every view, and
+        # respect explicitly assigned custom folders without moving quizzes.
         if (
-            not active_smart_view
-            and identity.is_uncategorized(folder)
+            identity.is_uncategorized(folder)
             and presentation
             and presentation.get("category") == "practice"
         ):
@@ -865,12 +875,14 @@ def quiz_library(dependencies):
         for folder in normal_display_folder_names
         if folder not in virtual_groups
     )
-    collapsible_group_names = [
-        (virtual_generated_practice_client_key if folder == VIRTUAL_GENERATED_PRACTICE_GROUP
-         else virtual_completed_practice_client_key if folder == VIRTUAL_COMPLETED_GENERATED_PRACTICE_GROUP
-         else folder)
-        for folder in group_names
-    ]
+    # A filtered view may contain no generated cards but must not discard
+    # the browser's saved collapse state for a still-existing automatic group.
+    collapsible_group_names = list(folder_names)
+    all_registry_groups = {quiz_group_name(q) for q in registry}
+    for group, client_key in ((VIRTUAL_GENERATED_PRACTICE_GROUP, virtual_generated_practice_client_key),
+                              (VIRTUAL_COMPLETED_GENERATED_PRACTICE_GROUP, virtual_completed_practice_client_key)):
+        if group in all_registry_groups:
+            collapsible_group_names.append(client_key)
 
     visible_count = sum(
         1 for q in registry
@@ -998,7 +1010,7 @@ def create_mixed_quiz(dependencies):
         questions = []
         for ordinal, question_id in enumerate(selected_ids, start=1):
             payload = dependencies.question_payload_from_db(cur, question_id)
-            if payload is None:
+            if payload is None or is_hotspot_surrogate(payload):
                 context["error"] = "A selected question is no longer available. Review the selection and try again."
                 return render_template("quiz/mixed-builder.html", **context), 400
             payload["number"] = ordinal

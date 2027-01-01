@@ -15,13 +15,20 @@ python app.py
 ```
 
 On Windows activate with `.venv\Scripts\activate`. Compatible dependency ranges
-are in `requirements.txt`; `requirements-lock.txt` retains the verified 3.3.0 runtime
-lock reused for this maintenance baseline. Source OCR needs the local dependencies
+are in `requirements.txt`. The 3.4.0 release retains the 3.3.13 runtime
+pins in `requirements-lock.txt`. Dependency advisories must be monitored; source or packaging changes require separate qualification. Use a
+disposable profile with synthetic data. Source OCR needs the local dependencies
 in [OCR packaging](OCR_PACKAGING.md); packaged apps already carry their OCR runtime.
 
 ## Browser launch and process ownership
 
 `--browser` forces a launch attempt; `--no-browser` suppresses it.
+Run `python app.py --help` (or `DLMS --help` for packaged Original) to see
+the supported options without opening a profile. Original listens on port 9001;
+`--host` changes the bind address, not the port. An explicit `--port` or a
+malformed documented option exits with an error before startup. Other unknown
+launcher arguments retain their previous pass-through behavior: Original
+ignores them. Desktop uses its own launcher options and managed local port.
 `DLMS_NO_BROWSER=1` suppresses launch and takes precedence over `--browser`.
 Automatic launch is intended for an interactive desktop session. Headless/SSH
 launch detection does not change the default loopback bind.
@@ -43,15 +50,15 @@ or TLS and must not be exposed directly to the public Internet. See
 Use [Native Release Verification](RELEASE_VERIFICATION.md) and
 [OCR packaging](OCR_PACKAGING.md) for maintained tools and prerequisites. Historic
 3.3.0 target examples there remain historical; they are not current download claims.
-For a future authorized native build, select the actual platform and exact source:
+For an authorized build after the [release verification](RELEASE_VERIFICATION.md),
+select the actual platform and exact source.
 
 ```sh
 python -m pip install -r requirements-build.txt
-python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.3.1
+python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.4.0
 ```
 
-Build natively in isolated paths. Current 3.3.1 packages are already published;
-this documentation refresh requests no rebuild. For Mac diagnosis, the native
+Build natively in isolated paths. For Mac diagnosis, the native
 app executable is `DLMS.app/Contents/MacOS/DLMS`. The archive tool can use
 `ditto -c -k --sequesterRsrc --keepParent dist/DLMS.app output.zip` during an authorized
 build; this is not part of the normal installation. Final original Mac ZIPs also
@@ -75,4 +82,4 @@ source archives are not extra runtime prerequisites. See [Desktop licensing](des
 
 For historical 3.3.0 package/source/acceptance records, use the unchanged
 [release notes](releases/3.3.0.md) and [release checklist](releases/3.3.0-RELEASE-CHECKLIST.md).
-Do not interpret the old Omarchy target or browser AppImage examples as current 3.3.1 downloads.
+Do not interpret the old Omarchy target or browser AppImage examples as current downloads.

@@ -104,9 +104,24 @@ if sys.platform == "darwin":
     )
 else:
     platform_icon = None
+    windows_version = None
     if sys.platform == "win32":
         from PyInstaller.config import CONF
         from tools.native_icons import windows_icon
+        from PyInstaller.utils.win32 import versioninfo as vi
+        numeric = (major, minor, patch, 0)
+        windows_version = vi.VSVersionInfo(
+            ffi=vi.FixedFileInfo(filevers=numeric, prodvers=numeric, flags=2 if rc_build else 0),
+            kids=[
+                vi.StringFileInfo([vi.StringTable("040904B0", [
+                    vi.StringStruct("ProductName", "DLMS"),
+                    vi.StringStruct("FileDescription", "DLMS"),
+                    vi.StringStruct("FileVersion", ".".join(map(str, numeric))),
+                    vi.StringStruct("ProductVersion", app_release_version),
+                ])]),
+                vi.VarFileInfo([vi.VarStruct("Translation", [1033, 1200])]),
+            ],
+        )
         platform_icon = str(windows_icon(
             project_root / "desktop_assets/dlms-icon-master.png",
             Path(CONF["workpath"]) / "dlms-windows.ico",
@@ -119,6 +134,7 @@ else:
         [],
         name="DLMS",
         icon=platform_icon,
+        version=windows_version,
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,

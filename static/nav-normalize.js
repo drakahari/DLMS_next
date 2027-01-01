@@ -1,4 +1,38 @@
 (() => {
+  // Give keyboard users a route past the repeated navigation. A fragment alone
+  // scrolls in some browsers without actually moving keyboard focus.
+  // Ordinary saved quiz pages predate these semantic attributes. Upgrade
+  // only their known shell in the browser, without rewriting stored HTML.
+  const quizShell = document.querySelector('#quizWrapper.blur-wrapper');
+  if (quizShell && quizShell.querySelector('#modeSelect') && quizShell.querySelector('#quiz')) {
+    if (!document.documentElement.lang) document.documentElement.lang = 'en';
+    if (!document.querySelector('main, [role="main"]')) quizShell.setAttribute('role', 'main');
+    quizShell.querySelectorAll('.mode-logo-slot img.mode-badge:not([alt]), .active-logo-slot img.mode-badge:not([alt])')
+      .forEach(logo => logo.alt = '');
+  }
+  const main = document.querySelector('main, [role="main"]');
+  if (main && !document.querySelector('.dlms-skip-link')) {
+    if (!main.id) {
+      let id = 'dlms-main-content';
+      for (let suffix = 2; document.getElementById(id); suffix++) id = `dlms-main-content-${suffix}`;
+      main.id = id;
+    }
+    if (!main.hasAttribute('tabindex')) main.tabIndex = -1;
+    const skip = document.createElement('a');
+    skip.className = 'dlms-skip-link';
+    skip.href = `#${main.id}`;
+    skip.textContent = 'Skip to main content';
+    skip.addEventListener('click', event => {
+      event.preventDefault();
+      document.querySelector('.dashboard-sidebar.open')?.classList.remove('open');
+      main.focus({preventScroll: true});
+      main.scrollIntoView({block: 'start'});
+    });
+    // A quiz recovered directly into a paused Exam must not expose this link.
+    if (main === quizShell && document.body.classList.contains('blurred')) skip.inert = true;
+    document.body.prepend(skip);
+  }
+
   const readCookie = (name) => {
     const prefix = `${name}=`;
     const match = document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith(prefix));
@@ -32,6 +66,7 @@
   window.dlmsProtectForm = protectForm;
   document.querySelectorAll('form').forEach(protectForm);
 
+  // Keep existing request behavior while adding the CSRF token only to qualifying local requests.
   const originalFetch = window.fetch.bind(window);
   window.fetch = (input, init = {}) => {
     const csrfToken = currentCsrfToken();
@@ -62,6 +97,36 @@
   const portalConfigPromise = fetch('/config/portal.json', {cache:'no-store'})
     .then(response => response.ok ? response.json() : null)
     .catch(() => null);
+
+  // A held Local correction fences writes even before opening its quiz.
+  // The protected backend supplies the exact retained quiz link; never build
+  // a destination out of browser storage, an unverified ID, or source content.
+  portalConfigPromise.then(config => {
+    if (config?.desktop_local_managed !== true || (location.pathname !== '/' && location.pathname !== '/library')) return;
+    fetch('/_desktop/request/context', {headers:{'X-DLMS-Recovery-Client':'1'},cache:'no-store'})
+      .then(response => response.ok ? response.json() : null).then(capability => {
+        if (capability?.study_question_edit !== true || !capability.pending_study_edit?.count) return;
+        const notice=document.createElement('section');
+        notice.id='desktopPendingStudyEditNotice'; notice.className='study-learning-save-status';
+        notice.setAttribute('role','status');
+        const text=document.createElement('p');
+        text.textContent='A Local Study correction needs confirmation before other changes can be saved. Its original request is retained.';
+        notice.append(text);
+        const path=capability.pending_study_edit.url;
+        if (typeof path==='string' && /^\/quizzes\/[A-Za-z0-9_.-]+\.html$/.test(path)) {
+          const link=document.createElement('a');link.href=path;link.textContent='Open saved quiz to resolve the correction';
+          notice.append(link);
+        } else {
+          text.textContent+=' Open any current quiz to check the retained correction, or inspect profile recovery evidence if no quiz is available.';
+          if (location.pathname !== '/library') {
+            const link=document.createElement('a');link.href='/library';link.textContent='Open Quiz Library';notice.append(link);
+          }
+        }
+        (document.querySelector('main') || document.body).prepend(notice);
+      }).catch(()=>{/* Fail closed at the native request fence; do not invent a destination. */});
+  });
+
+
   const makePresenceToken = () => {
     if (window.crypto?.randomUUID) return `page_${window.crypto.randomUUID().replaceAll('-', '_')}`;
     const random = Math.random().toString(36).slice(2);
@@ -70,22 +135,42 @@
   const browserPresenceToken = makePresenceToken();
   let browserPresenceEnabled = false;
   let browserPresenceTimer = null;
-  const reportBrowserPresence = (eventName = 'present') => {
-    if (!browserPresenceEnabled) return Promise.resolve(false);
-    return fetch('/api/browser-presence', {
+  let browserPresencePageActive = true;
+  let browserPresenceEpoch = 0;
+  const reportBrowserPresence = async (eventName = 'present') => {
+    const epoch = browserPresenceEpoch;
+    const active = () => browserPresenceEnabled && browserPresencePageActive && epoch === browserPresenceEpoch;
+    if (!browserPresenceEnabled || (eventName === 'present' && !active())) return false;
+    const options = {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({token: browserPresenceToken, event: eventName}),
       keepalive: eventName === 'closed'
-    }).then(response => response.ok).catch(() => false);
+    };
+    try {
+      const response = await fetch('/api/browser-presence', options);
+      // A pagehide is best-effort only; never renew for a close or retry an
+      // earlier heartbeat after the page has closed or entered a new lifetime.
+      if (eventName !== 'present' || response.status !== 400 || !active()) return response.ok;
+      const rejection = await response.clone().json().catch(() => ({}));
+      if (rejection.code !== 'csrf_failed' || !active()) return false;
+      await window.dlmsRefreshCsrfToken();
+      if (!active()) return false;
+      // CSRFProtect rejected before the handler; send the exact heartbeat
+      // once, with the current cookie supplied by the same-origin fetch wrapper.
+      return (await fetch('/api/browser-presence', options)).ok;
+    } catch (_error) { return false; }
   };
   const startBrowserPresence = () => {
-    if (!browserPresenceEnabled) return;
+    if (!browserPresenceEnabled || !browserPresencePageActive) return;
+    browserPresenceEpoch += 1;
     if (browserPresenceTimer !== null) clearInterval(browserPresenceTimer);
     reportBrowserPresence();
     browserPresenceTimer = window.setInterval(reportBrowserPresence, 30000);
   };
   const stopBrowserPresence = () => {
+    browserPresencePageActive = false;
+    browserPresenceEpoch += 1;
     if (browserPresenceTimer !== null) clearInterval(browserPresenceTimer);
     browserPresenceTimer = null;
     reportBrowserPresence('closed');
@@ -96,9 +181,9 @@
     heartbeat: () => reportBrowserPresence()
   };
   window.addEventListener('pagehide', stopBrowserPresence);
-  window.addEventListener('pageshow', () => startBrowserPresence());
+  window.addEventListener('pageshow', () => { browserPresencePageActive = true; startBrowserPresence(); });
   portalConfigPromise.then(config => {
-    browserPresenceEnabled = config?.automatic_browser_shutdown_enabled === true;
+    browserPresenceEnabled = config?.automatic_browser_shutdown_enabled === true && config?.desktop_local_managed !== true;
     if (browserPresenceEnabled) startBrowserPresence();
   });
 
@@ -121,7 +206,10 @@
       explanation.id = explanationId;
       explanation.className = 'dashboard-shutdown-unavailable';
       explanation.setAttribute('role', 'status');
-      explanation.textContent = 'DLMS is running in LAN/server mode. Stop the DLMS process or service from the host computer.';
+      // Protected Local uses the native lifecycle, not the LAN host's process controls.
+      explanation.textContent = config.desktop_local_managed === true
+        ? 'Desktop Local manages DLMS. Close the Desktop app or switch to Server mode to stop the local backend.'
+        : 'DLMS is running in LAN/server mode. Stop the DLMS process or service from the host computer.';
       shutdownButton.after(explanation);
     }
   };
@@ -371,13 +459,46 @@
     applyStudyAreaVisibility(visibility);
     cacheStudyAreaVisibility(visibility);
   }).finally(() => { themeQuick.hidden = false; });
+  // The Paste Questions form can hold a draft that is not yet saved. Compare
+  // its current controls to their markup defaults without storing draft values.
+  const pasteDraft = document.querySelector('form.build-workspace[action="/preview_paste"]');
+  const pasteFields = 'input[type="text"], input[type="number"], input[type="checkbox"], input[type="file"], textarea';
+  // A retry page renders retained unsaved input as its markup defaults.
+  const retainedPasteDraft = pasteDraft && document.getElementById('pasteRetryHeading');
+  let lastPasteField = null;
+  pasteDraft?.addEventListener('focus', event => {
+    if (event.target.matches(pasteFields)) lastPasteField = event.target;
+  }, true);
+  const changedPasteFields = () => Array.from(pasteDraft?.querySelectorAll(pasteFields) || []).filter(field => {
+    if (field.disabled) return false;
+    if (field.type === 'file') return Boolean(field.files.length);
+    if (field.type === 'checkbox') return field.checked !== field.defaultChecked;
+    return field.validity.badInput || field.value !== field.defaultValue;
+  });
   themeSelect.addEventListener('change', async () => {
     const previous = themeSelect.dataset.previous || '';
+    if (themeSelect.value === previous) return;
+    const edits = changedPasteFields();
+    if ((retainedPasteDraft || edits.length) && !window.confirm('Changing the theme reloads this page and discards unsaved quiz edits. Change theme and discard edits?')) {
+      themeSelect.value = previous;
+      // On narrow screens the open drawer would cover the restored control.
+      if (window.matchMedia('(max-width: 820px)').matches) {
+        sidebar.classList.remove('open');
+        syncMenuState();
+      }
+      const remembered = lastPasteField?.isConnected && !lastPasteField.disabled;
+      const resume = remembered ? lastPasteField : (edits.find(field => field.name === 'quiz_text') ||
+        edits[0] || pasteDraft.querySelector('[name="quiz_text"]'));
+      resume?.focus();
+      return;
+    }
     themeSelect.disabled = true;
     try {
       const response = await fetch('/api/theme', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({theme:themeSelect.value})});
       if (!response.ok) throw new Error('Theme update failed');
-      window.location.reload();
+      // The retry page is a POST response; never resubmit it to change appearance.
+      if (retainedPasteDraft) window.location.replace('/paste');
+      else window.location.reload();
     } catch (error) {
       if (previous) themeSelect.value = previous;
       themeSelect.disabled = false;

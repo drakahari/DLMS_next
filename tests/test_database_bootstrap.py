@@ -225,13 +225,21 @@ class DatabaseBootstrapTests(unittest.TestCase):
         rebound = str(self.root / "rebound.db")
         expected = {"status": "current", "version": dlms.DLMS_SCHEMA_VERSION}
 
-        with mock.patch.object(dlms, "DB_PATH", rebound), mock.patch.object(
-            dlms, "bootstrap_database", return_value=expected
-        ) as bootstrap:
+        # This is a mocked bootstrap; bind both paths to an owned, disposable
+        # root and verify the schema seal is published only after bootstrap.
+        dlms._initialize_data_root_ownership(str(self.root), is_default=False)
+        calls = mock.Mock()
+        with mock.patch.object(dlms, "APP_DATA_DIR", str(self.root)), mock.patch.object(
+            dlms, "DB_PATH", rebound
+        ), mock.patch.object(dlms, "bootstrap_database", return_value=expected) as bootstrap, mock.patch.object(
+            dlms._history_upgrade, "seal"
+        ) as seal:
+            calls.attach_mock(bootstrap, "bootstrap")
+            calls.attach_mock(seal, "seal")
             result = dlms.ensure_db_initialized()
 
         self.assertEqual(expected, result)
-        bootstrap.assert_called_once_with(rebound)
+        self.assertEqual(calls.mock_calls, [mock.call.bootstrap(rebound), mock.call.seal(str(self.root))])
 
     def test_version_one_migration_repairs_all_legacy_shapes_and_preserves_data(self):
         self._legacy_database()

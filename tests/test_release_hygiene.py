@@ -18,20 +18,37 @@ class ReleaseDocumentationTests(unittest.TestCase):
 
         version = re.search(r'^APP_VERSION = "([^"]+)"$', app_source, re.MULTILINE)
         self.assertIsNotNone(version)
-        self.assertEqual(version.group(1), "3.3.1")
-        # Published download guidance is independent of main's app source pin.
-        self.assertIn("Original DLMS 3.3.3 stable", readme)
-        self.assertIn("DLMS Desktop 3.3.3 stable", readme)
-        for tag in (
-            "v3.3.3",
-            "desktop-v3.3.3-windows",
-            "desktop-v3.3.3-macos",
-            "desktop-v3.3.3-linux",
-        ):
+        self.assertEqual(version.group(1), "3.4.0")
+        # These exact public package identities do not depend on the source
+        # version string or on historical layout entries for earlier assets.
+        guide = (ROOT / "docs/choose-your-dlms.md").read_text(encoding="utf-8")
+        self.assertIn("**DLMS 3.4.0** · Original and Desktop.", readme)
+        self.assertIn("not the protected default branch or unreleased source changes", readme)
+        self.assertIn("promise that later source edits are included", guide)
+        self.assertIn("Original DLMS 3.4.0 stable", readme)
+        self.assertIn("DLMS Desktop 3.4.0 stable", readme)
+        assets = {
+            "v3.4.0": (
+                "DLMS-3.4.0-fedora44-x86_64.tar.gz", "DLMS-3.4.0-fedora45-x86_64.tar.gz", "DLMS-3.4.0-ubuntu24.04-x86_64.tar.gz",
+                "DLMS-3.4.0-ubuntu26.04-x86_64.tar.gz", "DLMS-3.4.0-windows11-x86_64.zip",
+                "DLMS-3.4.0-macos-arm64.zip",
+            ),
+            "desktop-v3.4.0-windows": ("DLMS-Desktop-WebView2-Windows-x86_64-windows-340-stable1-Setup.exe",),
+            "desktop-v3.4.0-macos": ("DLMS-Desktop-3.4.0-macos-arm64.dmg",),
+            "desktop-v3.4.0-linux": (
+                "DLMS-Desktop-3.4.0-linux-x86_64.AppImage",
+            ),
+        }
+        downloads = readme.split("## ⬇️ Download Original DLMS", 1)[1].split("## 🛠️ What changed in", 1)[0]
+        self.assertNotRegex(downloads, r"releases/(?:tag|download)/(?:desktop-)?v3\.3\.\d+")
+        self.assertNotIn("/releases/tag/v3.3.3", guide)
+        for tag, names in assets.items():
             with self.subTest(tag=tag):
-                self.assertIn(f"releases/tag/{tag})", readme)
-                self.assertIn(f"releases/download/{tag}/SHA256SUMS.txt)", readme)
-        self.assertNotRegex(readme, r"releases/download/[^/]*(?:rc1|preview1)/")
+                self.assertIn(f"releases/tag/{tag})", downloads)
+                self.assertIn(f"releases/tag/{tag})", guide)
+                self.assertIn(f"releases/download/{tag}/SHA256SUMS.txt)", downloads)
+                for asset in names:
+                    self.assertIn(f"releases/download/{tag}/{asset})", downloads)
         self.assertIn("06416f473814b7860063d96b7e88b6f500d7e1d7", readme)
         self.assertIn("40f7f11e5be8a15cc8d60f06c2843515f397d633", readme)
         self.assertIn("docs/user-manual/README.md", readme)
@@ -104,15 +121,17 @@ class ReleaseDocumentationTests(unittest.TestCase):
                 "SHA256SUMS.txt",
             ],
         )
-        self.assertIn("develop/3.3.0", security)
-        self.assertIn("currently 3.3.0", security)
-        self.assertIn("Development branch; reports accepted", security)
+        self.assertNotIn("develop/3.3.0", security)
+        self.assertNotIn("currently 3.3.0", security)
+        self.assertIn("Latest published release | Security reports accepted", security)
+        self.assertIn("Current development branch | Development source; reports accepted", security)
+        self.assertIn("releases/tag/v3.4.0", security)
         self.assertNotIn("Pre-release; reports accepted", security)
         self.assertTrue((ROOT / "docs/releases/3.2.2.md").is_file())
 
     def test_release_metadata_and_help_use_the_final_display_version(self):
-        version = "3.3.1"
-        self.assertIn("Reproducible DLMS 3.3.0 runtime environment.", (ROOT / "requirements-lock.txt").read_text(encoding="utf-8"))
+        version = "3.4.0"
+        self.assertIn(f"Reproducible DLMS {version} runtime environment.", (ROOT / "requirements-lock.txt").read_text(encoding="utf-8"))
         self.assertIn(f"Canonical DLMS {version} maintenance build tools.", (ROOT / "requirements-build.txt").read_text(encoding="utf-8"))
         for path in (ROOT / "static").glob("*.html"):
             contents = path.read_text(encoding="utf-8")
@@ -208,20 +227,8 @@ class ReleaseDocumentationTests(unittest.TestCase):
         ):
             with self.subTest(artifact_name=artifact_name):
                 self.assertIn(artifact_name, procedure)
-        desktop_packages = {
-            "desktop-v3.3.3-linux": (
-                "DLMS-Desktop-3.3.3-linux-x86_64.AppImage",
-                "DLMS-Desktop-3.3.3-managed-linux-x86_64.tar.zst",
-            ),
-            "desktop-v3.3.3-windows": (
-                "DLMS-Desktop-WebView2-Windows-x86_64-windows-333-stable1-Setup.exe",
-            ),
-            "desktop-v3.3.3-macos": ("DLMS-Desktop-3.3.3-macos-arm64.dmg",),
-        }
-        for tag, names in desktop_packages.items():
-            for name in names:
-                with self.subTest(name=name):
-                    self.assertIn(f"releases/download/{tag}/{name})", readme)
+        appimage_name = "DLMS-Desktop-3.4.0-linux-x86_64.AppImage"
+        self.assertIn(appimage_name, readme)
         self.assertNotIn("DLMS-3.2.2-linux-x86_64.AppImage", readme)
         self.assertNotIn("DLMS-3.3.1-linux-x86_64.AppImage", readme)
         self.assertNotIn("DLMS-3.3.0-windows-x86_64.exe", readme + procedure)
@@ -255,11 +262,10 @@ class ReleaseDocumentationTests(unittest.TestCase):
         for name in final_packages:
             with self.subTest(name=name):
                 if "omarchy" not in name:
-                    stable_name = name.replace("3.3.0", "3.3.3")
-                    self.assertIn(f"releases/download/v3.3.3/{stable_name})", readme)
+                    self.assertIn(name.replace("3.3.0", "3.4.0"), readme)
                 self.assertIn(name, procedure)
                 if "omarchy" not in name:
-                    self.assertIn(name.replace("3.3.0", "3.3.1"), package_readme)
+                    self.assertIn(name.replace("3.3.0", "3.4.0"), package_readme)
         self.assertNotIn("DLMS-3.3.1-omarchy", package_readme)
         self.assertIn("README.txt", procedure)
         self.assertIn("sample_quiz.txt", procedure)
@@ -350,8 +356,9 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertIn("console=False", spec)
         self.assertIn('codesign_identity=None', spec)
 
-        self.assertIn("releases/download/v3.3.3/DLMS-3.3.3-macos-arm64.zip)", readme)
-        self.assertIn("DLMS-3.3.1-macos-arm64.zip", getting_started)
+        self.assertIn("DLMS-3.4.0-macos-arm64.zip", readme)
+        self.assertIn("https://github.com/drakahari/DLMS_next#downloads", getting_started)
+        self.assertIn("Apple Silicon ZIP for Original DLMS", getting_started)
         self.assertNotIn("DLMS-3.2.2-macos-arm64.zip", getting_started)
         for document in (readme, getting_started):
             self.assertIn("DLMS.app", document)
@@ -376,9 +383,9 @@ class ReleaseDocumentationTests(unittest.TestCase):
         metadata = {"SPEC": str(ROOT / "DLMS.spec")}
         exec(compile(metadata_source, "DLMS.spec metadata", "exec"), metadata)
 
-        self.assertEqual(metadata["app_release_version"], "3.3.1")
-        self.assertEqual(metadata["app_bundle_version"], "3.3.1")
-        self.assertEqual(metadata["app_bundle_build_version"], "3.3.1")
+        self.assertEqual(metadata["app_release_version"], "3.4.0")
+        self.assertEqual(metadata["app_bundle_version"], "3.4.0")
+        self.assertEqual(metadata["app_bundle_build_version"], "3.4.0")
         self.assertIn("version=app_bundle_version", spec)
         self.assertIn('"CFBundleVersion": app_bundle_build_version', spec)
         self.assertIn('bundle_identifier="io.github.drakahari.DLMS"', spec)

@@ -65,17 +65,41 @@ class BrowserHarnessStructureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 browser_workflows._require_private_xvfb(env)
 
-    def test_all_seven_browser_launch_sites_use_the_guarded_command_and_child_env(self):
+    def test_all_six_browser_launch_sites_use_the_guarded_command_and_child_env(self):
         import ast
         module = ast.parse(inspect.getsource(browser_workflows))
         launches = [node for node in ast.walk(module) if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute) and node.func.attr == "Popen"
                     and node.args and isinstance(node.args[0], ast.Call)
                     and isinstance(node.args[0].func, ast.Name) and node.args[0].func.id == "_firefox_command"]
-        self.assertEqual(len(launches), 7)
+        self.assertEqual(len(launches), 6)
         for launch in launches:
             child_env = next(keyword.value for keyword in launch.keywords if keyword.arg == "env")
             self.assertEqual(ast.dump(launch.args[0].args[-1]), ast.dump(child_env))
+
+    def test_review_today_uses_two_storage_contexts_on_one_guarded_browser(self):
+        import ast
+
+        test = ast.parse(inspect.getsource(
+            browser_workflows.test_today_review_keeps_recovery_local_and_due_state_shared_between_profiles
+        )).body[0]
+        self.assertEqual([argument.arg for argument in test.args.args], ["browser_stack"])
+        calls = [node for node in ast.walk(test) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Attribute)]
+        self.assertFalse(any(node.func.attr == "Popen" for node in calls))
+        commands = {
+            node.args[0].value: node for node in calls
+            if node.func.attr == "command" and node.args and isinstance(node.args[0], ast.Constant)
+        }
+        self.assertEqual(set(commands), {
+            "browser.createUserContext", "browsingContext.create", "browser.removeUserContext",
+        })
+        for method in ("browsingContext.create", "browser.removeUserContext"):
+            options = commands[method].args[1]
+            user_context = next(value for key, value in zip(options.keys, options.values)
+                                if isinstance(key, ast.Constant) and key.value == "userContext")
+            self.assertIsInstance(user_context, ast.Name)
+            self.assertEqual(user_context.id, "second_user_context")
 
     def test_manual_and_demo_capture_launcher_is_unconditionally_headless(self):
         import ast

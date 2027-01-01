@@ -224,9 +224,9 @@ required for schema rollback; swapping binaries alone does not undo schema 10.
 Restoring an older backup loses subsequent changes. Never restore an untrusted
 or rejected backup to bypass validation.
 
-Evidence directory: /home/drak/.cache/dlms-audit-remediation-20261008.
+Evidence directory: ~/.cache/dlms-audit-remediation-20261008.
 Initial audit and its failed-run evidence remain separately preserved under
-/home/drak/.cache/dlms-whole-app-audit-20261008.
+~/.cache/dlms-whole-app-audit-20261008.
 
 Exact paths (the three original audit files are retained, not three new findings):
 

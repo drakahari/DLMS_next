@@ -35,6 +35,7 @@ def parent_fd(path: Path):
         os.close(fd)
 
 
+# Record the selected destination’s parent identity so publication can detect a later substitution.
 def select(path: Path, *, forbidden=()) -> dict:
     if os.name == "nt":
         from .windows_backup_output import select as native_select
@@ -57,6 +58,7 @@ def publish(source: Path, selection: dict, *, checkpoint=None) -> dict:
     if os.name == "nt":
         from .windows_backup_output import publish as native_publish
         return native_publish(source, selection, checkpoint=checkpoint)
+    # Copy into a private temporary sibling and publish only the fully synced file.
     destination = Path(selection["path"])
     temporary = f".dlms-backup-{selection['operation']}.part"
     linked = False
@@ -106,6 +108,7 @@ def publish(source: Path, selection: dict, *, checkpoint=None) -> dict:
                     checkpoint("before_publish")
                 if not owns_temporary():
                     raise ValueError("Publication temporary file changed; no backup was published")
+                # Linking the finished file under the final name refuses an existing destination atomically.
                 os.link(temporary, destination.name, src_dir_fd=directory, dst_dir_fd=directory,
                         follow_symlinks=False)
                 linked = True

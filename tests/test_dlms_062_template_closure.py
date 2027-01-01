@@ -31,7 +31,7 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         9: ("matching_bank_import", "quiz/matching-bank-import.html"),
         10: ("create_short_quiz_page", "quiz/short-builder.html"),
         11: ("preview_paste", "quiz/paste-preview.html"),
-        12: ("process_paste", "quiz/parse-failed.html"),
+        12: ("process_paste", "quiz/paste.html"),
         13: ("process_file", "quiz/parse-failed.html"),
         14: ("pdf_import_page", "pdf_import/index.html"),
         15: ("_render_pdf_glossary_review", "pdf_import/review-glossary.html"),
@@ -110,7 +110,7 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
         from jinja2 import meta
         partials = {path.relative_to(TEMPLATE_ROOT).as_posix(): path
                     for path in (TEMPLATE_ROOT / "settings").glob("_*.html")}
-        self.assertEqual({"settings/_storage-usage.html"}, set(partials))
+        self.assertEqual({"settings/_storage-usage.html", "settings/_publication-recovery-attention.html"}, set(partials))
         included = set()
         for page in (TEMPLATE_ROOT / "settings").glob("*.html"):
             if not page.name.startswith("_"):
@@ -172,7 +172,22 @@ class Dlms062TemplateClosureTests(unittest.TestCase):
 
         templates = sorted(TEMPLATE_ROOT.rglob("*.html"))
         # Includes the issuer-neutral certification tracking, matches, progress and relationship partials.
-        self.assertEqual(89, len(templates))
+        # Both PDF review screens share the interpretation switch.
+        # The standalone Study edit recovery notice is a complete error page.
+        # AI Study Package adds one rendered form, not a generated/static quiz page.
+        self.assertEqual(95, len(templates))
+        self.assertIn(TEMPLATE_ROOT / "learning/ai-study-package.html", templates)
+        self.assertIn(TEMPLATE_ROOT / "errors/study-edit-recovery.html", templates)
+        for fragment in ("certifications/_training_edit_impact.html",
+                         "settings/_publication-recovery-attention.html",
+                         "quiz/_generated-answer-notice.html"):
+            self.assertIn(TEMPLATE_ROOT / fragment, templates)
+        switch = "pdf_import/_review-interpretation.html"
+        self.assertIn(TEMPLATE_ROOT / switch, templates)
+        for review in ("review-glossary.html", "review-question-bank.html"):
+            with self.subTest(review=review):
+                source = (TEMPLATE_ROOT / "pdf_import" / review).read_text(encoding="utf-8")
+                self.assertIn('{% include "' + switch + '" %}', source)
         self.assertTrue((TEMPLATE_ROOT / "dashboard/index.html").is_file())
         self.assertFalse((ROOT / "static/index.html").exists())
         self.assertNotIn("static/index.html", self.app_source)

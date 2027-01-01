@@ -4,6 +4,27 @@ release=${1:?Release identity required}
 source_commit=${2:?Exact source commit required}
 source_tree=${3:-}
 support=${DLMS_DESKTOP_PREVIEW_SUPPORT:-Private Ubuntu24.04-compatible candidate; Fedora44/Omarchy qualification recorded separately; not publicly cleared}
+stable_version=
+case "$release" in
+    linux-332-stable1) stable_version=3.3.2 ;;
+    linux-333-stable1) stable_version=3.3.3 ;;
+    linux-334-stable1) stable_version=3.3.4 ;;
+    linux-335-stable1) stable_version=3.3.5 ;;
+    linux-336-stable1) stable_version=3.3.6 ;;
+    linux-338-stable1) stable_version=3.3.8 ;;
+    linux-339-stable1) stable_version=3.3.9 ;;
+    linux-3310-stable1) stable_version=3.3.10 ;;
+    linux-3311-stable1) stable_version=3.3.11 ;;
+    linux-3312-stable1) stable_version=3.3.12 ;;
+    linux-3313-stable1) stable_version=3.3.13 ;;
+    linux-340-stable1) stable_version=3.4.0 ;;
+    linux-337-stable1) stable_version=3.3.7 ;;
+esac
+if [ -n "$stable_version" ]; then
+    test -z "$source_tree"
+    test "$(python -c 'from desktop.build_info import application_version; print(application_version())')" = "$stable_version"
+    support='Linux x86_64 Desktop. See the matching release notes for qualified hosts and limitations.'
+fi
 mkdir -p /work/out/ocr-bundle/bin /work/out/ocr-bundle/tessdata/configs /work/out/ocr-bundle/licenses
 cp /opt/ocr/bin/tesseract /work/out/ocr-bundle/bin/
 cp /opt/lept/lib/libleptonica.so.6* /work/out/ocr-bundle/bin/

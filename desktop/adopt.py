@@ -24,6 +24,10 @@ class VerifiedImportFailure(RuntimeError):
     """Restore failed; application outcome was reconciled and is not adoption."""
 
 
+class VerifiedImportKept(RuntimeError):
+    """The adopted data was verified and retained after a restore error."""
+
+
 def _progress(paths, stage: str) -> None:
     """Best-effort UI hint; never an authority for transaction outcome."""
     try:
@@ -34,6 +38,7 @@ def _progress(paths, stage: str) -> None:
 
 
 def _preserve_input(paths, original: Path, token: str) -> Path:
+    # Allow command-line adoption only from the disposable test area.
     resolved = original.resolve(strict=True)
     if original.is_symlink() or not resolved.is_file() or not resolved.is_relative_to(AREA.resolve()):
         raise ValueError("Select a regular synthetic backup inside this project's disposable test area")
@@ -62,6 +67,7 @@ def run(name: str, original: Path | None = None, *, selection_token: str | None 
     if read_marker(name) is not None:
         raise TransitionUnresolved("A Desktop maintenance transition must reconcile before backup adoption")
     paths = profile_paths(name)
+    # A window-owned worker proves its caller; a standalone adoption takes the instance lock itself.
     owner_secret = os.environ.get("DLMS_DESKTOP_ADOPT_OWNER_SECRET")
     from PySide6.QtCore import QLockFile
     instance = None
@@ -111,6 +117,7 @@ def _run_owned(name: str, original: Path | None, paths: dict[str, Path], *, sele
         raise ValueError("Open this disposable Desktop profile once before adopting a backup")
     from .import_operations import unresolved_count
     from .pack_operations import unresolved_count as pending_pack_installs
+    # Do not replace a dataset while it still has accepted imports that need reconciliation.
     if unresolved_count(paths["root"], manifest["epoch"]) or pending_pack_installs(paths["root"], manifest["epoch"]):
         raise TransitionUnresolved("A portable quiz import has unresolved accepted work or staging cleanup; resume it before backup adoption")
     if read_transition(paths) is not None:
@@ -119,6 +126,7 @@ def _run_owned(name: str, original: Path | None, paths: dict[str, Path], *, sele
     abort_phase = os.environ.get("DLMS_DESKTOP_TEST_ABORT_AT") if test_mode else None
     pause_phase = os.environ.get("DLMS_DESKTOP_TEST_PAUSE_AT") if test_mode else None
     owner_nonce = os.environ.get("DLMS_DESKTOP_NONCE")
+    # Point the restore worker at this profile while preserving the owned backend origin.
     env = isolated_environment(paths)
     env.update(DLMS_DESKTOP_PROFILE_NAME=name, DLMS_DESKTOP_PORT=str(manifest["port"]),
                DLMS_DESKTOP_NONCE=owner_nonce if owner_nonce and len(owner_nonce) >= 32 else secrets.token_hex(32), PYTHONNOUSERSITE="1")
@@ -203,6 +211,8 @@ def _run_owned(name: str, original: Path | None, paths: dict[str, Path], *, sele
             # its source receipt proves the outcome; otherwise keep the marker.
             _progress(paths, "Reconciling the failed restore against its journal and safety backup…")
             outcome = finalize(paths, name, captured_app, pre_import_journal(paths))
+            if outcome == "adopted":
+                raise VerifiedImportKept("DLMS verified and retained the restored data after a restore error")
             raise VerifiedImportFailure(f"Backup was not adopted; verified {outcome}. Preserved input: {archive}")
         _progress(paths, "Verifying the dataset and isolating old browser recovery evidence…")
         outcome = finalize(paths, name, captured_app, pre_import_journal(paths))
@@ -258,6 +268,8 @@ def main(argv=None):
         return 0
     except Exception as exc:
         print(f"DLMS Desktop adoption stopped safely: {type(exc).__name__}: {exc}", file=sys.stderr)
+        if isinstance(exc, VerifiedImportKept):
+            return 4
         return 3 if isinstance(exc, VerifiedImportFailure) else 2
 
 

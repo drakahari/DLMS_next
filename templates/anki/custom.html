@@ -132,7 +132,7 @@
                              id="ankiQuizGroup{{ loop.index }}"
                              style="margin:10px 0;border-radius:11px;">
                         <summary class="anki-custom-selection-summary" style="cursor:pointer;padding:12px 14px;font-weight:700;">
-                            <span class="anki-custom-quiz-title">{{ quiz.title }}</span>
+                            <span class="anki-custom-quiz-title">{{ quiz.title }}{% if quiz.cards and quiz.cards[0].saved_copy %} · As saved{% endif %}</span>
                             <span class="anki-custom-quiz-summary-meta">
                                 <span>{{ quiz.cards|length }} question{% if quiz.cards|length != 1 %}s{% endif %}</span>
                                 <span class="anki-custom-quiz-selection-count" data-anki-group-selection-count data-anki-quiz-selection-count>{{ quiz.selected_count }} of {{ quiz.cards|length }} selected</span>
@@ -169,6 +169,9 @@
                     </div>
                 </div>
 
+                {% if skipped_misses %}
+                <p>{{ skipped_misses }} recorded miss{% if skipped_misses != 1 %}es{% endif %} left out: DLMS could not confirm a current, gradable question. Use Exam History to export original cards as taken.</p>
+                {% endif %}
                 {% if missed_cards %}
                 <details open class="anki-custom-selection-group anki-custom-bulk-group anki-custom-performance-group"
                          data-anki-selection-name="missed_cards"
@@ -196,7 +199,7 @@
                                 {{ card.front.split("\n")[0] }}
                                 <small class="anki-custom-selection-meta" style="display:block;margin-top:3px;">
                                     {{ card.miss_count }} miss{% if card.miss_count != 1 %}es{% endif %} ·
-                                    {% if card.recovery_status == "currently_weak" %}Currently Weak{% else %}Recovered Later{% endif %}
+                                    {% if card.recovery_status == "currently_weak" %}Recovery Not Verified{% else %}Recovered Later{% endif %}
                                 </small>
                             </span>
                         </label>
@@ -204,7 +207,7 @@
                     </div>
                 </details>
                 {% else %}
-                    <div class="anki-empty-message">No missed-question history is currently available.</div>
+                    <div class="anki-empty-message">{% if skipped_misses %}No current practice cards are eligible. Original records are still in Exam History.{% else %}No missed-question history is currently available.{% endif %}</div>
                 {% endif %}
             </section>
 

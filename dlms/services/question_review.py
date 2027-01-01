@@ -341,6 +341,7 @@ def validate_quiz_review_submission(draft, submitted_items, *, title, source):
                 "Every reviewed question must have an integer index."
             )
         indexes.append(item["index"])
+    # Require each original once. Omission and exclusion are different states in the review editor.
     if sorted(indexes) != list(range(len(original_questions))):
         raise QuestionReviewPayloadError(
             "Review data must contain every draft question exactly once."
@@ -547,7 +548,6 @@ def validate_quiz_review_submission(draft, submitted_items, *, title, source):
                 "number": len(publish_questions) + 1,
                 "type": "choice",
                 "question": question,
-                "answer_mode": answer_mode,
                 "choices": [
                     {
                         "label": choice["label"],

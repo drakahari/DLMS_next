@@ -236,7 +236,6 @@ def test_filter_selection_is_exposed_without_relying_on_active_color():
         history,
         external_review,
         pdf_review,
-        glossary_review,
     ):
         assert 'role="group"' in source
         assert 'aria-pressed="true"' in source
@@ -246,12 +245,32 @@ def test_filter_selection_is_exposed_without_relying_on_active_color():
         learning,
         diagnostics,
         history,
-        glossary_review,
         (ROOT / "static" / "question-review.js").read_text(encoding="utf-8"),
         (ROOT / "static" / "external-ai-matching-review.js").read_text(encoding="utf-8"),
     ):
         assert "aria-pressed" in source
         assert "String(selected)" in source
+
+    # Glossary restores the saved filter after rejected validation, so check
+    # what each button exposes in the rendered HTML, not a fixed source literal.
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    filters = ("all", "complete", "review", "incomplete")
+    draft = dict(id="synthetic-glossary", summary=dict.fromkeys(("detected", *filters[1:]), 0),
+                 terms=[], source_name="Synthetic glossary", page_count=1,
+                 quiz_title="Synthetic glossary", exam_minutes=20, detection={})
+    env = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape())
+    env.globals.update(get_flashed_messages=lambda **_kwargs: [], url_for=lambda *_args, **_kwargs: "/synthetic")
+    template = env.get_template("pdf_import/review-glossary.html")
+    for selected in (None, *filters):
+        page = template.render(draft=draft if selected is None else dict(draft, review_filter=selected))
+        group = re.search(r'<div class="pdf-import-filter-row" role="group" aria-label="Filter terms">(.*?)</div>',
+                          page, re.DOTALL)
+        assert group is not None
+        states = re.findall(r'data-filter="([^"]+)"(?: class="active")? aria-pressed="(true|false)"',
+                            group.group(1))
+        assert states == [(key, "true" if key == (selected or "all") else "false") for key in filters]
+    assert 'button.setAttribute("aria-pressed",String(active))' in glossary_review
 
 
 def test_repeated_authoring_fields_have_stable_programmatic_names():

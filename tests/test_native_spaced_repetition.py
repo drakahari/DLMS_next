@@ -14,6 +14,7 @@ ensure_test_data_isolation()
 import app as dlms
 from tests.csrf_test_utils import csrf_headers
 from tests.current_schema import seed_current_quiz
+from dlms.services.study_sessions import question_revision
 
 
 class NativeSpacedRepetitionTests(unittest.TestCase):
@@ -67,6 +68,7 @@ class NativeSpacedRepetitionTests(unittest.TestCase):
     def _record(cur, quiz_id, question_id, correct, occurred_at, index=1):
         dlms._record_learning_event(
             cur,
+            response={"question_revision": question_revision(cur, question_id)},
             event_type="exam_answer",
             quiz_id=quiz_id,
             question_id=question_id,
@@ -186,6 +188,21 @@ class NativeSpacedRepetitionTests(unittest.TestCase):
         self.assertEqual(1, payload["summary"]["due_now"])
         self.assertEqual(1, payload["summary"]["due_next_7_days"])
 
+    def test_legacy_sources_with_different_keys_keep_their_own_exam_evidence(self):
+        first, qid = self._seed("First", "first.html", "Same prompt?", ["One"])
+        _, other = self._seed("Second", "second.html", "Same prompt?", ["Two"])
+        with dlms.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("UPDATE choices SET is_correct=1-is_correct WHERE question_id=?", (other,))
+            self._record(cur, first, qid, False, self.now - timedelta(days=3))
+            # An unrelated question must neither inherit nor erase a real miss.
+            for rows, field in ((dlms._native_spaced_repetition_schedule(cur, now=self.now)["questions"], "responses"),
+                                (dlms._adaptive_study_candidates(cur, now=self.now), "evidence")):
+                self.assertEqual({row["question_id"]: row[field] for row in rows}, {qid: 1, other: 0})
+            topics = dlms._learning_intelligence_topics(cur, now=self.now)
+            self.assertEqual({t["name"]: t["evidence"] for t in topics}, {"One": 1, "Two": 0})
+        conn.close()
+
     def test_generated_copy_contributes_history_without_becoming_a_source(self):
         source_quiz, source_question = self._seed(
             "Canonical Source",
@@ -208,6 +225,13 @@ class NativeSpacedRepetitionTests(unittest.TestCase):
             False,
             self.now - timedelta(days=3),
         )
+        # A versioned Exam on an unlinked copy cannot prove its source from
+        # similar text. Legacy Study retains its documented text fallback.
+        self.assertEqual(0, dlms._native_spaced_repetition_schedule(
+            cur, now=self.now)["questions"][0]["responses"])
+        dlms._record_learning_event(cur, event_type="study_answer", quiz_id=generated_quiz,
+                                    question_id=generated_question, session_id="legacy-copy",
+                                    mode="Study", was_correct=False)
         conn.commit()
         conn.close()
 

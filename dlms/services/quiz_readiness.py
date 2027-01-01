@@ -76,3 +76,51 @@ def require_ready(cur, quiz_id, *, encoding=None, check_encoding=False):
     if check_encoding and status['actual_labels_required'] and encoding != ANSWER_ENCODING:
         raise LearningPayloadError('This quiz uses nonpositional choice labels. This older page or retained queue cannot safely encode its answers. Keep recovery data; use a current quiz page for new work. Historical answers were not changed.')
     return status
+
+
+def generated_choice_key_notice(cur, quiz_id):
+    """Identify known key/choice drift without changing either quiz's grading."""
+    from .question_identity import is_generated_question, is_generated_quiz, valid_question_uid
+
+    quiz = cur.execute("SELECT generation_kind,source_file,title FROM quizzes WHERE id=?", (quiz_id,)).fetchone()
+    if not quiz or not is_generated_quiz(generation_kind=quiz[0], source_file=quiz[1], title=quiz[2]):
+        return None
+    changed_sources = set()
+    unverified = False
+
+    def choice_key(row):
+        if not row or row["question_type"] != "choice":
+            return None
+        try:
+            media = json.loads(row["media_json"] or "{}")
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(media, dict) or set(media) - {"source_number", "composition_sources"}:
+            return None
+        choices = [dict(c) for c in cur.execute(
+            "SELECT label,text,is_correct FROM choices WHERE question_id=? ORDER BY choice_order,label,id",
+            (row["id"],))]
+        if question_issues({"question": row["question_text"], "choices": choices}):
+            return None
+        key = frozenset((c["label"], c["text"]) for c in choices if c["is_correct"])
+        return key
+
+    for copy in cur.execute("SELECT * FROM questions WHERE quiz_id=? ORDER BY id", (quiz_id,)).fetchall():
+        uid = copy["source_question_uid"]
+        if not valid_question_uid(uid) or copy["canonical_question_uid"] != uid:
+            unverified = True
+            continue
+        sources = cur.execute("""SELECT q.*,z.generation_kind,z.source_file,z.title AS quiz_title
+            FROM questions q JOIN quizzes z ON z.id=q.quiz_id WHERE q.question_uid=?""", (uid,)).fetchall()
+        if (len(sources) != 1 or sources[0]["quiz_id"] == quiz_id or is_generated_question(sources[0])
+                or sources[0]["canonical_question_uid"] != uid or sources[0]["source_question_uid"]):
+            unverified = True
+            continue
+        old, current = choice_key(copy), choice_key(sources[0])
+        if old is None or current is None:
+            unverified = True
+        elif old != current:
+            changed_sources.add(sources[0]["quiz_id"])
+    if changed_sources or unverified:
+        return {"changed_sources": changed_sources, "unverified": unverified}
+    return None

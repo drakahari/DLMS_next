@@ -135,7 +135,7 @@
 <section class="pdf-import-summary-grid">
 <article class="dashboard-stat-card"><span>Parsed</span><strong>{{ questions|length }}</strong><small>source questions</small></article>
 <article class="dashboard-stat-card"><span>Active</span><strong>{{ active|length }}</strong><small>available</small></article>
-<article class="dashboard-stat-card"><span>Used</span><strong>{{ used|length }}</strong><small>unique questions</small></article>
+<article class="dashboard-stat-card"><span>Used</span><strong>{{ used_rows|length }}</strong><small>unique questions</small></article>
 <article class="dashboard-stat-card"><span>Generated</span><strong>{{ bank.generated_quizzes|length }}</strong><small>quizzes</small></article>
 </section>
 
@@ -159,9 +159,11 @@
 <div class="pdf-bank-mode-help">
 <strong>Selection behavior</strong>
 <span><b>Random:</b> any active questions.</span>
-<span><b>Unused:</b> only questions never used by this bank before.</span>
+<span><b>Unused:</b> questions not recorded as used in this bank. Repeated printed numbers are tracked separately.</span>
+{% if ambiguous_legacy_numbers %}<span role="status">Older history records printed question number(s) {{ ambiguous_legacy_numbers|join(", ") }}, not the exact rows. Those uses cannot be assigned to a row, so a question may appear again in Random unused until it is used under the new tracking.</span>{% endif %}
 <span><b>Sequential:</b> starts at the question number you choose and takes the requested count.</span>
 <span><b>Range:</b> includes all active source questions in the selected number range.</span>
+{% if questions|selectattr("source_number_unverified", "defined")|list %}<span>Questions without a verified PDF number can still be included in random or all-question quizzes, but not in range or sequential selections.</span>{% endif %}
 </div>
 </section>
 
@@ -170,10 +172,10 @@
 <div class="pdf-bank-question-table-wrap"><table class="study-dataset-table pdf-bank-question-table"><thead><tr><th>#</th><th>Status</th><th>Question</th><th>Used</th><th>Page</th></tr></thead><tbody>
 {% for q in questions %}
 <tr class="{% if not q.active %}pdf-bank-excluded-row{% endif %}">
-<td>{{ q.original_number }}</td>
+<td>{{ "Unverified" if q.source_number_unverified else q.original_number }}</td>
 <td>{% if q.active %}<span class="pdf-status complete">ACTIVE</span>{% else %}<span class="pdf-status incomplete">EXCLUDED</span>{% endif %}</td>
 <td>{{ q.question or "(source question incomplete)" }}</td>
-<td>{% if q.original_number in used %}Yes{% else %}No{% endif %}</td>
+<td>{% if q.number|int in used_rows %}Yes{% else %}No{% endif %}</td>
 <td>{{ q.pages|join(", ") }}</td>
 </tr>
 {% endfor %}

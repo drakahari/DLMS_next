@@ -1,6 +1,7 @@
 """Downloaded-release acceptance with real archives and offline GitHub fixtures."""
 import hashlib
 import importlib
+import io
 import json
 from pathlib import Path
 import plistlib
@@ -8,6 +9,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import tarfile
 from types import SimpleNamespace
 import zipfile
 
@@ -22,7 +24,20 @@ def tool(monkeypatch):
     return importlib.import_module("accept_downloaded_release")
 
 
-def make_package(path, platform):
+def make_package(path, platform, version="3.2.1"):
+    if path.name.endswith(".tar.gz"):
+        # Only archive layout and the ELF header are exercised. No binary runs.
+        wrapper = path.name.removesuffix(".tar.gz")
+        header = bytearray(64)
+        header[:6] = b"\x7fELF\x02\x01"
+        header[18:20] = struct.pack("<H", 62)
+        with tarfile.open(path, "w:gz") as archive:
+            for name, data in ((wrapper, header), ("README.txt", b"README.txt"), ("sample_quiz.txt", b"sample_quiz.txt")):
+                entry = tarfile.TarInfo(f"{wrapper}/{name}")
+                entry.mode = 0o755 if name == wrapper else 0o644
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+        return
     with zipfile.ZipFile(path, "w") as archive:
         def add(name, payload, mode=0o644):
             info = zipfile.ZipInfo(name)
@@ -37,7 +52,7 @@ def make_package(path, platform):
                 b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C) + b"\0" * 24, 0o755)
             add("DLMS.app/Contents/Resources/icon.icns", b"icon")
             add("DLMS.app/Contents/Info.plist", plistlib.dumps({
-                "CFBundleShortVersionString": "3.2.1", "CFBundleVersion": "3.2.1",
+                "CFBundleShortVersionString": version, "CFBundleVersion": version,
                 "CFBundleExecutable": "DLMS", "CFBundleIdentifier": "io.github.drakahari.DLMS",
             }))
         else:
@@ -218,3 +233,154 @@ def test_source_failure_has_evidence(tool, scenario, monkeypatch):
     assert record["automated_acceptance"] == "FAILED"
     assert not calls
     assert "private details" not in evidence.read_text()
+
+
+def mapped_download(tool, tmp_path, monkeypatch, tag, asset, *, bad_map=False):
+    """Synthetic release bytes and independent source/build receipts. No GitHub I/O."""
+    layout = tool.LAYOUTS[tag]
+    spec = layout["assets"][asset]
+    commit = layout.get("tag_commit", "a" * 40)
+    packaging_child = tag in ("desktop-v3.3.2-windows", "desktop-v3.3.3-windows", "desktop-v3.3.4-windows")
+    base = layout.get("application_commit", "b" * 40 if packaging_child else commit)
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    plan = dict(repository="drakahari/DLMS_next", tag=tag, asset=asset, edition=layout["edition"],
+                version=layout["version"], application_commit=base, tag_commit=commit,
+                packaging_commit=commit, build_id="historical")
+    plan.update(spec)
+    app = f'APP_VERSION = "{plan["version"]}"\n'.encode()
+
+    def git(command, **kwargs):
+        if "rev-parse" in command:
+            return (base if command[-1] == commit + "^" else commit) + "\n"
+        return app if command[-1].endswith(":app.py") else Path(command[-1]).name.encode()
+
+    monkeypatch.setattr(tool.subprocess, "check_output", git)
+    monkeypatch.setattr(tool, "download", lambda repo, tag, name, dest: shutil.copyfile(remote / name, dest / name))
+    args = SimpleNamespace(repo=plan["repository"], tag=tag, asset=asset, source_root=ROOT,
+                           manifest=tmp_path / "local.json", output_dir=tmp_path / "result", smoke=False)
+    if tag == "v3.3.2-rc1":
+        args.package_readme = tmp_path / "overlay"
+        args.package_readme.write_bytes(b"README.txt")
+        plan["readme_sha256"] = tool.sha256_file(args.package_readme)
+    if layout["edition"] == "Original":
+        make_package(remote / asset, spec["target"], plan["version"])
+    else:
+        (remote / asset).write_bytes(b"synthetic Desktop bytes")
+    for name in layout["companions"] + ([spec["notices"]] if "notices" in spec else []):
+        (remote / name).write_bytes(name.encode())
+    hashes = {p.name: tool.sha256_file(p) for p in remote.iterdir()}
+    if plan["version"] in ("3.3.2", "3.3.3", "3.3.4"):
+        hashes.pop("SOURCE_MAP.json")
+        row = dict(plan, sha256=hashes)
+        if bad_map:
+            row["application_commit"] = "f" * 40
+        source_map = remote / "SOURCE_MAP.json"
+        source_map.write_text(json.dumps({"assets": {asset: row}}))
+        hashes[source_map.name] = tool.sha256_file(source_map)
+    sums = remote / "SHA256SUMS.txt"
+    sums.write_text("".join(f"{h}  {n}\n" for n, h in hashes.items()))
+    hashes[sums.name] = tool.sha256_file(sums)
+    args.manifest.write_text(json.dumps(dict(plan, sha256=hashes)))
+    return args, remote
+
+
+@pytest.mark.parametrize("tag,asset", [
+    ("v3.3.1", "DLMS-3.3.1-windows11-x86_64.zip"),
+    ("v3.3.2-rc1", "DLMS-3.3.2-RC1-windows11-x86_64.zip"),
+    ("desktop-v3.3.1-preview1-macos", "DLMS-Desktop-3.3.1-macos-arm64-preview1-candidate.dmg"),
+    ("desktop-v3.3.2-preview1-macos", "DLMS-Desktop-3.3.2.RC1-macos-arm64-preview1-candidate.dmg"),
+    ("desktop-v3.3.2-preview1-windows", "DLMS-Desktop-WebView2-Windows-x86_64-windows-332-preview1-candidate2-Setup.exe"),
+    ("desktop-v3.3.2-preview1-linux", "DLMS-Desktop-3.3.2-preview1-candidate1-linux-x86_64.AppImage"),
+    ("desktop-v3.3.2-preview1-linux", "DLMS-Desktop-3.3.2-preview1-candidate1-managed-linux-x86_64.tar.zst"),
+    ("v3.3.2", "DLMS-3.3.2-windows11-x86_64.zip"),
+    ("desktop-v3.3.2-macos", "DLMS-Desktop-3.3.2-macos-arm64.dmg"),
+    ("desktop-v3.3.2-windows", "DLMS-Desktop-WebView2-Windows-x86_64-windows-332-stable1-Setup.exe"),
+    ("desktop-v3.3.2-linux", "DLMS-Desktop-3.3.2-linux-x86_64.AppImage"),
+    ("desktop-v3.3.2-linux", "DLMS-Desktop-3.3.2-managed-linux-x86_64.tar.zst"),
+    ("v3.3.3", "DLMS-3.3.3-windows11-x86_64.zip"),
+    ("desktop-v3.3.3-macos", "DLMS-Desktop-3.3.3-macos-arm64.dmg"),
+    ("desktop-v3.3.3-windows", "DLMS-Desktop-WebView2-Windows-x86_64-windows-333-stable1-Setup.exe"),
+    ("desktop-v3.3.3-linux", "DLMS-Desktop-3.3.3-linux-x86_64.AppImage"),
+    ("desktop-v3.3.3-linux", "DLMS-Desktop-3.3.3-managed-linux-x86_64.tar.zst"),
+    ("v3.3.4", "DLMS-3.3.4-fedora44-x86_64.tar.gz"),
+    ("v3.3.4", "DLMS-3.3.4-ubuntu24.04-x86_64.tar.gz"),
+    ("v3.3.4", "DLMS-3.3.4-ubuntu26.04-x86_64.tar.gz"),
+    ("v3.3.4", "DLMS-3.3.4-windows11-x86_64.zip"),
+    ("v3.3.4", "DLMS-3.3.4-macos-arm64.zip"),
+    ("desktop-v3.3.4-macos", "DLMS-Desktop-3.3.4-macos-arm64.dmg"),
+    ("desktop-v3.3.4-windows", "DLMS-Desktop-WebView2-Windows-x86_64-windows-334-stable1-Setup.exe"),
+    ("desktop-v3.3.4-linux", "DLMS-Desktop-3.3.4-linux-x86_64.AppImage"),
+    ("desktop-v3.3.4-linux", "DLMS-Desktop-3.3.4-managed-linux-x86_64.tar.zst"),
+])
+def test_exact_download_variants(tool, tmp_path, monkeypatch, tag, asset):
+    args, _ = mapped_download(tool, tmp_path, monkeypatch, tag, asset)
+    record, _ = tool.accept(args)
+    assert record["automated_acceptance"] == "PASSED", record["errors"]
+    assert record["recipient_materials_result"] == "PASS"
+    assert record["package_verification_result"] == ("NOT_RUN" if tag.startswith("desktop") else "PASS")
+    assert record["native_smoke_result"] == "NOT_RUN"
+
+
+@pytest.mark.parametrize("fault", [
+    "tag", "version", "repository", "asset", "target", "build_id", "application_commit",
+    "tag_commit", "packaging_commit", "edition", "no_manifest", "map", "omit_notices",
+    "modify_source", "missing_notices", "modify_notices", "missing_source", "modified_asset",
+    "wrong_name", "duplicate", "rehashed",
+])
+def test_manifest_refuses_wrong_inputs(tool, tmp_path, monkeypatch, fault):
+    args, remote = mapped_download(tool, tmp_path, monkeypatch, "v3.3.2",
+                                   "DLMS-3.3.2-windows11-x86_64.zip", bad_map=fault == "map")
+    data = json.loads(args.manifest.read_text())
+    notices = remote / "DLMS-3.3.2-original-windows11-x86_64-source-notices.tar.zst"
+    source = remote / "DLMS-3.3.2-source.tar.gz"
+    if fault in data:
+        data[fault] = "f" * 40
+    elif fault == "omit_notices":
+        del data["sha256"][notices.name]
+    elif fault.startswith("missing_"):
+        (source if fault.endswith("source") else notices).unlink()
+    elif fault.startswith("modify_"):
+        (source if fault.endswith("source") else notices).write_bytes(b"tampered")
+    elif fault in ("modified_asset", "rehashed"):
+        (remote / args.asset).write_bytes(b"changed")
+        if fault == "rehashed":
+            sums = remote / "SHA256SUMS.txt"
+            sums.write_text(sums.read_text().replace(data["sha256"][args.asset], tool.sha256_file(remote / args.asset)))
+    elif fault == "wrong_name":
+        args.asset = "DLMS-3.3.2-macos-arm64.zip"
+    args.manifest.write_text(json.dumps(data))
+    if fault == "no_manifest":
+        args.manifest = None
+    if fault == "duplicate":
+        args.manifest.write_text('{"tag":"other",' + args.manifest.read_text()[1:])
+    record, _ = tool.accept(args)
+    assert record["automated_acceptance"] == "FAILED"
+    assert record["package_verification_result"] == "NOT_RUN"
+    assert record["errors"]
+    if fault == "map":
+        assert "Source map identity mismatch" in record["errors"][0]
+
+
+@pytest.mark.parametrize("fault", ["packaging_as_application", "map"])
+def test_windows_desktop_requires_application_parent_and_matching_map(tool, tmp_path, monkeypatch, fault):
+    args, _ = mapped_download(tool, tmp_path, monkeypatch, "desktop-v3.3.4-windows",
+                              "DLMS-Desktop-WebView2-Windows-x86_64-windows-334-stable1-Setup.exe",
+                              bad_map=fault == "map")
+    if fault == "packaging_as_application":
+        receipt = json.loads(args.manifest.read_text())
+        receipt["application_commit"] = receipt["packaging_commit"]
+        args.manifest.write_text(json.dumps(receipt))
+    record, _ = tool.accept(args)
+    assert record["automated_acceptance"] == "FAILED"
+    expected = "Source map identity mismatch" if fault == "map" else "Release identity mismatch: application_commit"
+    assert expected in record["errors"][0]
+
+
+@pytest.mark.parametrize("version", ["3.3.2", "3.3.3", "3.3.4"])
+def test_stable_original_platform_notices_and_filenames(tool, version):
+    assets = tool.LAYOUTS[f"v{version}"]["assets"]
+    assert set(assets) == {k for k in tool.expected_packages(version) if "omarchy" not in k}
+    for name, spec in assets.items():
+        assert spec["target"] in name
+        assert spec["notices"] == f"DLMS-{version}-original-{spec['target']}-source-notices.tar.zst"

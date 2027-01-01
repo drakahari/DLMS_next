@@ -1,0 +1,11 @@
+{# This read-only switch opens the other stored parse, not a new PDF upload. #}
+{% if draft.alternate_review %}
+<section class="dashboard-panel" aria-label="PDF interpretation">
+  <p><strong>Showing: {{ "Question bank" if draft.document_type == "question_bank" else "Glossary / terminology" }}</strong>
+  {% if draft.detection.forced %} · selected{% else %} · auto-detected{% endif %}</p>
+  <p>If this is the wrong type, switch without uploading again. Unsaved review edits are not carried over.</p>
+  <a class="build-secondary-link" href="{{ url_for('pdf_import.pdf_import_review', draft_id=draft.id, review_as=draft.alternate_review.document_type) }}">
+    Review as {{ "Question bank" if draft.alternate_review.document_type == "question_bank" else "Glossary / terminology" }}
+  </a>
+</section>
+{% endif %}

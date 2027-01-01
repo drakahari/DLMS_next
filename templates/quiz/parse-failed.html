@@ -23,10 +23,20 @@
         </script>
 
         <main class="legacy-shell-main">
-            <h1 class="hero-title legacy-shell-heading"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#warning"></use></svg> Could Not Parse Any Questions</h1>
+            <h1 class="hero-title legacy-shell-heading"><svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#warning"></use></svg> {% if accepted_count %}Quiz Import Needs Corrections{% else %}Could Not Parse Any Questions{% endif %}</h1>
 
             <div class="card legacy-shell-card parse-failed-card">
+                {% if parse_issues %}
+                <p><strong>No quiz was saved.</strong> {{ accepted_count }} recognized; {{ issue_count }} need correction. Fix the rows in your source and retry, or explicitly remove rows you do not want to import.</p>
+                <ul>
+                    {% for issue in parse_issues %}
+                    <li><strong>{% if issue.number is not none %}Question {{ issue.number }} (block {{ issue.block }}){% else %}Block {{ issue.block }}{% endif %}:</strong> {{ issue.reasons | join(' ') }}</li>
+                    {% endfor %}
+                </ul>
+                {% if issue_count > parse_issues|length %}<p>Showing the first {{ parse_issues|length }} affected blocks. See the parser log for the rest.</p>{% endif %}
+                {% else %}
                 <p>No valid questions were parsed. Please check the formatting.</p>
+                {% endif %}
                 <p>You can download the parser log for troubleshooting:</p>
 
                 <div class="legacy-shell-actions">
@@ -39,7 +49,7 @@
                     </button>
 
                     <button onclick="location.href='/paste'">
-                        <svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#library"></use></svg> Try Paste Mode Instead
+                        <svg class="dlms-icon dlms-inline-icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#library"></use></svg> {% if retry_mode == 'paste' %}Back To Paste Page{% else %}Try Paste Mode Instead{% endif %}
                     </button>
 
                     <button onclick="location.href='/'">

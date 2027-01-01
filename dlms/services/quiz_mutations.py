@@ -3,12 +3,12 @@
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-import json
 import os
 import shutil
-from dlms.rendering.quiz_artifacts import UnreconstructibleQuizContent
 import tempfile
 from types import MappingProxyType
+
+from dlms.rendering.quiz_artifacts import UnreconstructibleQuizContent, same_playable_quiz_json
 
 from .generated_practice_lifecycle import COMPLETION_KEY
 from .hotspot_artifacts import HotspotArtifactUnavailable
@@ -147,6 +147,7 @@ def _restore_quiz_folder_metadata(
         raise RuntimeError("Restored Learning Scope folder metadata did not validate")
 
 
+# Treat the folder lists and the quiz registry as one coordinated edit, even though they are stored separately.
 def _persist_quiz_folder_metadata(
     *,
     original_folders,
@@ -496,6 +497,7 @@ def rebuild_registered_quiz_artifacts(
     }
 
 
+# Prepare replacement quiz files before promoting them to the paths used by the running application.
 def stage_quiz_mutation_artifacts(
     conn,
     quiz_id,
@@ -610,6 +612,7 @@ def remove_new_quiz_logo(
         remove_file(path)
 
 
+# Coordinate quiz edits across the database, registry, and generated files so readers see consistent content.
 def finish_quiz_mutation(
     conn,
     quiz_id,
@@ -626,6 +629,7 @@ def finish_quiz_mutation(
     restore_artifacts,
     remove_new_logo,
     remove_tree=shutil.rmtree,
+    before_promotion=None,
 ):
     """Publish one existing-quiz mutation or compensate every handled failure."""
     staged = None
@@ -643,19 +647,17 @@ def finish_quiz_mutation(
                 quiz_entry.update(registry_updates)
 
             staged = stage_artifacts(conn, quiz_id, quiz_entry)
-            if COMPLETION_KEY in quiz_entry:
-                staged_json, current_json = staged["files"][0]
-                try:
-                    with open(staged_json, encoding="utf-8") as staged_file:
-                        new_questions = json.load(staged_file)
-                    with open(current_json, encoding="utf-8") as current_file:
-                        old_questions = json.load(current_file)
-                except (OSError, ValueError):
-                    # An unreadable prior artifact cannot prove the edited
-                    # question set is the one that was completed.
-                    old_questions, new_questions = None, object()
-                if new_questions != old_questions:
-                    quiz_entry.pop(COMPLETION_KEY, None)
+            staged_json, current_json = staged["files"][0]
+            # Study corrections bind their continuation proof in the same SQL commit.
+            if before_promotion is not None:
+                before_promotion(staged_json, quiz_entry)
+            if same_playable_quiz_json(current_json, staged_json):
+                # The study/resume fingerprint covers the original JSON bytes.
+                # Keep them for format-only changes, but still publish the HTML
+                # and registry so the edited title and other settings take effect.
+                staged["files"] = staged["files"][1:]
+            else:
+                quiz_entry.pop(COMPLETION_KEY, None)
             promoted = promote_artifacts(staged)
             registry_attempted = True
             save_registry(updated_registry)
@@ -800,8 +802,9 @@ def publish_quiz_edit_request(
     updates = {"exam_minutes": exam_minutes}
     if title:
         updates["title"] = title
-        if logo_filename:
-            updates["logo"] = logo_filename
+    # Logo replacement is independent of whether the title was changed.
+    if logo_filename:
+        updates["logo"] = logo_filename
     try:
         finish_mutation(
             conn,
