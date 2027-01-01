@@ -340,3 +340,116 @@ class AIStudyPackageTests(TestCase):
         self.assertEqual(report["counts"]["omissions"]["unverified_exam_misses"],1)
         self.assertNotIn("UNSCOPED ORPHAN SECRET",text)
         self.assertNotIn("legacy unreadable",text)
+
+    def test_multiple_subjects_one_union_mixed_provenance_and_excluded_third(self):
+        self.subject(self.quiz_id)
+        self.save(self.payload(1, correct=False));self.save(self.payload(2));self.finish(2)
+        second,_ = self.publish("Identical quiz title", [self.choice() | {"question":"Second subject stem"}], kind=None)
+        self.subject(second, "Other Subject")
+        self.answer(self.claim(second, "second-subject"), 1, ["C"], False)
+        third,_ = self.publish("Identical quiz title", [self.choice() | {"question":"EXCLUDED THIRD SECRET"}], kind=None)
+        self.subject(third, "Excluded Third")
+        cfg = dlms.load_portal_config()
+        cfg["quiz_folders"] += ["Excluded Third", "cissp", "Empty Subject", "Generated Practice"]
+        dlms._write_settings_portal_config(cfg)
+        self.answer(self.claim(third, "excluded-third"), 1, ["C"], False)
+        with closing(dlms.get_db()) as conn:
+            ids = [str(conn.execute("SELECT id FROM questions WHERE quiz_id=?",(qid,)).fetchone()[0])
+                   for qid in (self.quiz_id, second, third)]
+        mix = self.client.post("/quiz-composer/create",headers=self.headers,
+                               data={"title":"MIX SECRET TITLE","question_ids":ids})
+        self.assertIn(mix.status_code,(200,302),mix.data)
+        with closing(dlms.get_db()) as conn:
+            mixed=conn.execute("SELECT id FROM quizzes WHERE generation_kind='mixed_quiz'").fetchone()[0]
+        claim=self.claim(mixed,"combined-mixed")
+        for ordinal in range(1,4):
+            self.answer(claim,ordinal,["C"],False,ordinal=ordinal)
+        before=self.state()
+        one,_=self.export()
+        two,text=self.export(folder=["other subject","cissp"],exam_date="2027-03-01",minutes="30")
+        self.assertEqual(one["counts"]["complete_verified_misses"],2,one)
+        self.assertEqual(two["counts"]["original_quizzes"],2)
+        self.assertEqual(two["counts"]["verified_question_versions"],2)
+        self.assertEqual(two["counts"]["complete_verified_misses"],4)
+        self.assertEqual(two["counts"]["verified_correct_responses_for_missed_versions"],1)
+        self.assertEqual(two["optional_schedule_context"],{"exam_date":"2027-03-01","study_minutes_per_day":30})
+        self.assertNotIn("folder",two["scope"])
+        subjects={s["folder"]:s for s in two["scope"]["subject_folders"]}
+        self.assertEqual(set(subjects),{"CISSP","Other Subject"})
+        self.assertTrue(subjects["CISSP"]["hidden_folder"])
+        self.assertEqual([subjects[s]["complete_verified_misses"] for s in ("CISSP","Other Subject")],[2,2])
+        groups=two["verified_missed_question_versions"]
+        self.assertEqual(len({g["source_reference"] for g in groups}),2)
+        self.assertEqual(len({g["version_reference"] for g in groups}),2)
+        for g in groups:
+            self.assertEqual(g["subject_reference"],subjects[g["source_subject_folder"]]["subject_reference"])
+            self.assertEqual(g["miss_count"],2)
+            self.assertEqual(sum(r["origin"]=="verified generated or mixed copy" for r in g["responses"]),1)
+        self.assertNotIn("EXCLUDED THIRD SECRET",text)
+        self.assertNotIn("Excluded Third",text)
+        self.assertNotIn("MIX SECRET TITLE",text)
+        self.assertNotIn("combined-mixed",text)
+        _,reordered=self.export(folder=["cissp","other subject","cissp"],exam_date="2027-03-01",minutes="30")
+        self.assertEqual(text,reordered)
+        self.assertEqual(self.state(),before)
+        self.assertIn("distinguish subject-specific weaknesses from shared concepts",text)
+
+    def test_multiple_subjects_empty_no_miss_and_exact_membership_seal(self):
+        # Real original quiz without misses and two empty configured folders.
+        self.subject(self.quiz_id)
+        other,_=self.publish("Equal-count quiz", [self.choice()],kind=None)
+        self.subject(other,"Other Subject")
+        third,_=self.publish("Equal-count quiz", [self.choice()],kind=None)
+        self.subject(third,"Unselected")
+        cfg=dlms.load_portal_config();cfg["quiz_folders"] += ["Unselected","Empty","Generated Practice"]
+        dlms._write_settings_portal_config(cfg)
+        empty,text=self.export(folder=["empty","generated practice"])
+        self.assertEqual(empty["counts"]["original_quizzes"],0)
+        self.assertEqual(empty["counts"]["complete_verified_misses"],0)
+        self.assertEqual(len(empty["scope"]["subject_folders"]),2)
+        self.assertIn("Generated Practice",text)  # real configured name, unlike virtual grouping
+        self.assertEqual(empty["verified_missed_question_versions"],[])
+        fields={"folder":["cissp","other subject"]}
+        preview=self.preview(**fields)
+        self.assertEqual(preview.status_code,200)
+        self.assertIn(b"No verified missed question versions",preview.data)
+        # Swap two same-title, no-miss quizzes across selected/unselected
+        # folders: the visible counts and exported question text are unchanged.
+        registry=dlms.load_registry()
+        for row in registry:
+            if row["id"]==other:row["folder"]="Unselected"
+            elif row["id"]==third:row["folder"]="Other Subject"
+        dlms.save_registry(registry)
+        refused=self.download(preview,**fields)
+        self.assertEqual(refused.status_code,409)
+        self.assertNotIn("attachment",refused.headers.get("Content-Disposition",""))
+        self.assertEqual(self.download(preview,folder=["cissp"]).status_code,409)
+        self.assertEqual(self.download(preview,folder=["cissp","nonexistent"]).status_code,400)
+        self.assertEqual(self.export(**fields)[0]["counts"]["original_quizzes"],2)
+
+    def test_multiple_subjects_reject_whole_invalid_selection_and_preserve_snapshot_subject(self):
+        self.subject(self.quiz_id)
+        other,_=self.publish("Other original", [self.choice()],kind=None)
+        self.subject(other,"Other Subject")
+        self.exam(other,"other-historical",["C"],False)
+        restore.reset_learning_intelligence_core(dlms.DB_PATH)
+        before=self.state()
+        report,_=self.export(folder=["cissp","other subject"])
+        snapshots=report["historical_missed_snapshots_not_linked"]
+        self.assertEqual(len(snapshots),1)
+        self.assertEqual(snapshots[0]["source_subject_folder"],"Other Subject")
+        subject=next(s for s in report["scope"]["subject_folders"] if s["folder"]=="Other Subject")
+        self.assertEqual(subject["subject_reference"],snapshots[0]["subject_reference"])
+        self.assertEqual(subject["historical_unlinked_exam_snapshots"],1)
+        preview=self.preview(folder=["cissp","other subject"])
+        for keys in ([],[""],["cissp",""],["cissp","nonexistent"],["cissp","uncategorized"],
+                     ["cissp","__dlms_generated_practice__"],["cissp","__dlms_completed_generated_practice__"],
+                     ["cissp","CISSP"],["cissp","x"*241]):
+            with self.subTest(keys=keys):
+                invalid=self.preview(folder=keys)
+                self.assertEqual(invalid.status_code,400)
+                self.assertNotIn(b'name="fingerprint"',invalid.data)
+                invalid=self.download(preview,folder=keys)
+                self.assertEqual(invalid.status_code,400)
+                self.assertNotIn("attachment",invalid.headers.get("Content-Disposition",""))
+        self.assertEqual(self.state(),before)

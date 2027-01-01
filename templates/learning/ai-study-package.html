@@ -22,12 +22,12 @@
     </header>
     <nav class="learning-scope-return" aria-label="Return"><a class="build-secondary-link page-return-link" href="/learning-intelligence">← Learning Intelligence</a></nav>
     <section class="dashboard-panel ai-study-package-panel" aria-labelledby="packageScope">
-      <h2 id="packageScope">Choose one subject</h2>
-      <p>Choose a folder you created in Quiz Library. Its current original quizzes are included even if the folder or quiz is hidden. Generated and mixed practice evidence is included only when its original source and version can be verified. No other folder is exported.</p>
+      <h2 id="packageScope">Choose your subjects</h2>
+      <p>Select one or more subject folders you created in Quiz Library. Select just one for a focused study guide, or several for one combined package. Their current original quizzes are included even if a folder or quiz is hidden. Generated and mixed practice evidence follows its verified original source and version. No unselected folder is exported.</p>
       <div class="ai-study-package-guidance" aria-labelledby="packageInstructions">
         <h3 id="packageInstructions">How to use your package</h3>
         <ol>
-          <li>Select your subject folder, optionally enter your exam date and study time, then preview the package.</li>
+          <li>Select one or more subject folders, optionally enter a shared exam date and total daily study time, then preview the package.</li>
           <li>Download the Markdown (.md) file and review its contents before sharing.</li>
           <li>Start a new chat with an AI tutor of your choice, attach the file and ask it to follow the instructions included in the document. No separate study prompt is needed.</li>
         </ol>
@@ -38,11 +38,20 @@
       <form method="post" action="/ai-study-package" id="aiStudyPackageForm">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="preview">
+        <fieldset class="ai-study-package-subjects" aria-describedby="packageSubjectHelp">
+          <legend>Subject folders</legend>
+          <p id="packageSubjectHelp">Check at least one folder. Select additional folders if you want to study across subjects.</p>
+          <div class="ai-study-package-subject-list">
+          {% for folder in folders %}
+            <label><input type="checkbox" name="folder" value="{{ folder.key }}" {% if folder.key in selected %}checked{% endif %}><span>{{ folder.name }} · {{ folder.members|length }} original quiz{{ '' if folder.members|length == 1 else 'zes' }}{% if folder.hidden %} · Hidden{% endif %}</span></label>
+          {% endfor %}
+          </div>
+        </fieldset>
         <div class="ai-study-package-fields">
-          <label>Subject folder <select name="folder" required><option value="">Choose a subject folder</option>{% for folder in folders %}<option value="{{ folder.key }}" {% if folder.key == selected %}selected{% endif %}>{{ folder.name }} · {{ folder.members|length }} original quiz{{ '' if folder.members|length == 1 else 'zes' }}{% if folder.hidden %} · Hidden{% endif %}</option>{% endfor %}</select></label>
-          <label>Exam date (optional) <input type="date" name="exam_date" value="{{ exam_date }}"></label>
-          <label>Study minutes per day (optional) <input type="number" min="1" max="1440" name="minutes" value="{{ minutes }}"></label>
+          <label>Exam date (optional, shared) <input type="date" name="exam_date" value="{{ exam_date }}"></label>
+          <label>Total study minutes per day (optional) <input type="number" min="1" max="1440" name="minutes" value="{{ minutes }}"></label>
         </div>
+        <p>These optional schedule details apply to the entire package. If your subjects have different exam dates, leave the date blank and discuss them with your tutor.</p>
         <p><a href="/settings/ai">Customize or reset the AI Study Package tutor prompt in Settings.</a></p>
         <button type="submit" class="build-primary-button">Preview package</button>
       </form>
@@ -50,11 +59,13 @@
     </section>
     {% if report %}
     <section class="dashboard-panel ai-study-package-panel" id="aiStudyPackagePreview" aria-labelledby="packagePreview">
-      <h2 id="packagePreview">Preview: {{ report.scope.folder }}</h2>
-      <p><strong>{{ report.counts.original_quizzes }}</strong> original quizzes in this folder · <strong>{{ report.counts.verified_question_versions }}</strong> verified missed question versions · <strong>{{ report.counts.complete_verified_misses }}</strong> complete verified incorrect responses. Original question content is available for {{ report.counts.versions_with_question_content }} of those versions.</p>
+      <h2 id="packagePreview">Preview: {% if report.scope.subject_folders|length == 1 %}{{ report.scope.folder }}{% else %}{{ report.scope.subject_folders|length }} subjects{% endif %}</h2>
+      <h3>Selected subjects</h3>
+      <ul>{% for subject in report.scope.subject_folders %}<li><strong>{{ subject.folder }}</strong>{% if subject.hidden_folder %} (hidden){% endif %} · {{ subject.original_quiz_count }} original quiz{{ '' if subject.original_quiz_count == 1 else 'zes' }} · {{ subject.verified_question_versions }} verified missed question version{{ '' if subject.verified_question_versions == 1 else 's' }} · {{ subject.complete_verified_misses }} complete verified incorrect response{{ '' if subject.complete_verified_misses == 1 else 's' }} · {{ subject.historical_unlinked_exam_snapshots }} retained historical snapshot{{ '' if subject.historical_unlinked_exam_snapshots == 1 else 's' }}</li>{% endfor %}</ul>
+      <p><strong>{{ report.counts.original_quizzes }}</strong> original quizzes in the selected folders · <strong>{{ report.counts.verified_question_versions }}</strong> verified missed question versions · <strong>{{ report.counts.complete_verified_misses }}</strong> complete verified incorrect responses. Original question content is available for {{ report.counts.versions_with_question_content }} of those versions.</p>
       <p>{{ report.counts.verified_correct_responses_for_missed_versions }} verified correct responses on those same missed versions; {{ report.counts.dated_correct_after_miss_count }} are recorded after an earlier miss with reliable date order. This is evidence of subsequent answers, not mastery.</p>
       <p>{{ report.counts.historical_unlinked_exam_snapshots }} retained historical missed-answer snapshots with no verified version link; these are presented separately, not merged with current question evidence.</p>
-      {% if report.counts.verified_question_versions == 0 and report.counts.historical_unlinked_exam_snapshots == 0 %}<p role="status">No verified missed question versions or usable historical snapshots were found. This does not mean there were no misses or that you have mastered the subject.</p>{% endif %}
+      {% if report.counts.verified_question_versions == 0 and report.counts.historical_unlinked_exam_snapshots == 0 %}<p role="status">No verified missed question versions or usable historical snapshots were found. This does not mean there were no misses or that you have mastered the selected subjects.</p>{% endif %}
       <h3>Coverage and omissions</h3>
       <ul>
       {% set labels = {'partial_or_unanswered':'Partial or unanswered responses excluded', 'media_misses':'Complete recorded media/hotspot misses whose image content cannot be faithfully reproduced', 'media_incorrect_completeness_unknown':'Recorded incorrect media outcomes whose response completeness cannot be verified', 'unverified_study_misses':'Study misses without sufficient verified source/version or response proof', 'unverified_exam_misses':'Exam or saved-attempt misses without sufficient completeness or source/version proof', 'unverified_legacy_study_misses':'Legacy Study misses without a verified grading revision', 'unverified_legacy_attempt_misses':'Legacy incorrect attempt records without a verified grading revision (may overlap historical snapshots)', 'verified_version_missing_content':'Verified historical misses whose original question content is unavailable (included as facts only)'} %}
@@ -64,8 +75,9 @@
       {% if fingerprint %}
       <form method="post" action="/ai-study-package" id="aiStudyPackageDownload">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="download">
-        <input type="hidden" name="folder" value="{{ selected }}"><input type="hidden" name="exam_date" value="{{ exam_date }}"><input type="hidden" name="minutes" value="{{ minutes }}"><input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+        {% for key in selected %}<input type="hidden" name="folder" value="{{ key }}">{% endfor %}<input type="hidden" name="exam_date" value="{{ exam_date }}"><input type="hidden" name="minutes" value="{{ minutes }}"><input type="hidden" name="fingerprint" value="{{ fingerprint }}">
         <button class="build-primary-button" type="submit">Download AI Study Package (.md)</button>
+        <p id="packagePreviewChanged" role="status" hidden>Your selection or schedule changed. Preview again before downloading.</p>
         <p>One Markdown file ({{ (download_size / 1024)|round(1) }} KiB). Review before manually uploading it. Your stored results and quizzes are unchanged. In Desktop, check the download result in the status area for where the file was saved.</p>
       </form>
       {% endif %}
@@ -75,6 +87,27 @@
   </main>
 </div>
 <script src="/static/nav-normalize.js"></script>
-<script>document.getElementById('menuButton')?.addEventListener('click', function(){const sidebar=document.getElementById('dashboardSidebar');const open=sidebar?.classList.toggle('open');this.setAttribute('aria-expanded',open?'true':'false')});</script>
+<script>
+document.getElementById('menuButton')?.addEventListener('click', function(){const sidebar=document.getElementById('dashboardSidebar');const open=sidebar?.classList.toggle('open');this.setAttribute('aria-expanded',open?'true':'false')});
+// The preview and download describe the exact same explicit selection.
+// Do not offer a stale download after a form edit; the server independently
+// checks the authenticated request and fresh evidence seal.
+const packageForm = document.getElementById('aiStudyPackageForm');
+const packageDownload = document.getElementById('aiStudyPackageDownload');
+if (packageForm && packageDownload) {
+    const scope = form => {
+        const data = new FormData(form);
+        return JSON.stringify([data.getAll('folder').sort(), data.get('exam_date'), data.get('minutes')]);
+    };
+    const updatePreview = () => {
+        const changed = scope(packageForm) !== scope(packageDownload);
+        packageDownload.querySelector('button').disabled = changed;
+        document.getElementById('packagePreviewChanged').hidden = !changed;
+    };
+    packageForm.addEventListener('input', updatePreview);
+    packageForm.addEventListener('change', updatePreview);
+    updatePreview();
+}
+</script>
 </body>
 </html>

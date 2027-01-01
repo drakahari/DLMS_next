@@ -608,7 +608,7 @@ def ai_study_package(dependencies):
     """Explicit local preview, then a fresh read-only download of that snapshot."""
     from dlms.services import ai_study_package as package
 
-    key = request.form.get("folder", "") if request.method == "POST" else ""
+    keys = request.form.getlist("folder") if request.method == "POST" else []
     exam_date = request.form.get("exam_date", "")
     minutes = request.form.get("minutes", "")
     report, fingerprint, download_size, error, status = None, None, None, None, 200
@@ -619,18 +619,18 @@ def ai_study_package(dependencies):
             if action not in {"preview", "download"}:
                 raise ValueError("Choose Preview package or Download package.")
             context = package.options(exam_date, minutes)
-            if not key or len(key) > 240:
-                raise ValueError("Choose a current subject folder from the list.")
-            folders, snapshot, prompt = dependencies.ai_study_package_snapshot(key)
+            folders, snapshot, prompt, seal = dependencies.ai_study_package_snapshot(keys)
             if snapshot is None:
-                raise ValueError("Choose a current subject folder from the list.")
+                raise ValueError("Select one or more current subject folders from the list. No package was created.")
             report = snapshot
             data = package.document(report, prompt, context)
-            fingerprint = hashlib.sha256(data).hexdigest()
+            # Bind the exact selection and membership to the evidence bytes.
+            # A changed equal-count, no-miss membership still requires preview.
+            fingerprint = hashlib.sha256(seal + data).hexdigest()
             download_size = len(data)
             if action == "download":
                 if request.form.get("fingerprint") != fingerprint:
-                    error, status = "The evidence, folder or prompt changed. Review the refreshed preview and download again.", 409
+                    error, status = "The evidence, selected folders or prompt changed. Review the refreshed preview and download again.", 409
                 else:
                     response = send_file(BytesIO(data), mimetype="text/markdown", as_attachment=True,
                                          download_name="DLMS-AI-Study-Package.md", max_age=0)
@@ -639,8 +639,8 @@ def ai_study_package(dependencies):
         except ValueError as exc:
             error, status = str(exc), 400
     if not folders:
-        folders, _, _ = dependencies.ai_study_package_snapshot("")
-    response = render_template("learning/ai-study-package.html", folders=folders, selected=key,
+        folders, _, _, _ = dependencies.ai_study_package_snapshot([])
+    response = render_template("learning/ai-study-package.html", folders=folders, selected=sorted(set(keys)),
                                report=report, fingerprint=fingerprint, download_size=download_size,
                                exam_date=exam_date, minutes=minutes, error=error)
     from flask import make_response

@@ -6831,29 +6831,33 @@ app.register_blueprint(create_exam_plan_blueprint(ExamPlanDependencies(
 )))
 
 
-def _ai_study_package_snapshot(folder_key):
+def _ai_study_package_snapshot(folder_keys):
     """Keep registry and database evidence consistent without writing either."""
     from dlms.services import ai_study_package as package
 
     with registry_lock:
         cfg = load_portal_config()
         registry = load_registry()
-        folders = get_quiz_folders()
+        # Use the same portal snapshot for configured names, visibility and
+        # prompt as for this registry-locked, query-only evidence traversal.
+        folders = _portal_repository.get_quiz_folders(load_config=lambda: cfg)
+        hidden = _clean_hidden_quiz_folders(cfg.get("hidden_quiz_folders"), folders)
         conn = get_db()
         try:
             conn.execute("PRAGMA query_only = ON")
             conn.execute("BEGIN")
             cur = conn.cursor()
-            choices = package.folder_choices(cur, registry, folders, get_hidden_quiz_folders(folders))
-            chosen = next((item for item in choices if item["key"] == folder_key), None)
-            report = None
+            choices = package.folder_choices(cur, registry, folders, hidden)
+            chosen = package.selected_folders(choices, folder_keys)
+            report, seal = None, None
             if chosen is not None:
+                seal = package.scope_seal(chosen)
                 report = package.Evidence(cur, chosen, {
                     "registry": registry, "data_folder": DATA_FOLDER, "quiz_folder": QUIZ_FOLDER,
                     "artifact_names": _quiz_artifact_names,
                 }).report()
             prompt = cfg.get("ai_study_package_prompt_template", package.DEFAULT_PROMPT)
-            return choices, report, prompt
+            return choices, report, prompt, seal
         finally:
             conn.close()
 
