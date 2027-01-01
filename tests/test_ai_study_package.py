@@ -394,6 +394,247 @@ class AIStudyPackageTests(TestCase):
         self.assertEqual(self.state(),before)
         self.assertIn("distinguish subject-specific weaknesses from shared concepts",text)
 
+    def historical_manifest(self, session, *, transform=None):
+        # Simulate the old durable Study writer's absent version stamp, not a
+        # legacy answer-event projection or fabricated current answer.
+        with closing(dlms.get_db()) as conn, conn:
+            raw=conn.execute("SELECT manifest_json FROM study_sessions WHERE id=?", (session,)).fetchone()[0]
+            manifest=json.loads(raw)
+            for item in manifest:
+                item.pop("question_evidence_v1", None)
+                item.pop("source_evidence_v1", None)
+                item.pop("study_editable_source", None)
+            if transform:
+                transform(manifest)
+            conn.execute("UPDATE study_sessions SET manifest_json=? WHERE id=?", (json.dumps(manifest), session))
+
+    def test_historical_original_outcome_and_current_key_are_separate(self):
+        self.subject(self.quiz_id)
+        old=self.claim(self.quiz_id,"private-historical-session")
+        self.answer(old,1,["C"],False)
+        self.historical_manifest(old["sessionId"])
+        before=self.state()
+        report,text=self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"],1)
+        self.assertEqual(report["counts"]["complete_verified_misses"],0)
+        self.assertEqual(report["counts"]["verified_question_versions"],0)
+        self.assertNotIn("private-historical-session",text)
+        self.assertEqual(report["counts"]["historical_study_current_question_references"],1)
+        self.assertEqual(self.state(),before)
+        stale=self.preview()
+        # A different real Study session edits the current card. Reverse the
+        # option texts under the existing labels and change the keyed answer.
+        update=self.claim(self.quiz_id,"private-current-edit")
+        response=self.answer(update,1,["C"],False)
+        credentials=response | {"position":0,"carrierFingerprint":update["fingerprint"]}
+        opened=self.client.post("/api/study/question-edit",json=credentials,headers=self.headers)
+        self.assertEqual(opened.status_code,200,opened.json)
+        original=opened.json["question"]
+        reversed_text=[c["text"] for c in reversed(original["choices"])]
+        choices=[{"label":c["label"],"text":t} for c,t in zip(original["choices"],reversed_text)]
+        body=credentials | {"editId":"private-current-correction","questionUid":original["uid"],
+             "expectedRevision":original["revision"],"correction":{"question":"Current changed wording?",
+             "choices":choices,"correct":["C"],"explanation":"Current changed explanation."}}
+        saved=self.client.post("/api/study/question-edit",json=body,headers=self.headers)
+        self.assertEqual(saved.status_code,200,saved.json)
+        self.assertEqual(self.download(stale).status_code,409)
+        latest=self.claim(self.quiz_id,"private-new-version")
+        self.answer(latest,1,["A"],False)
+        self.answer(latest,2,["C"],True)
+        before=self.state()
+        report,text=self.export()
+        h=report["historical_study_misses_not_version_linked"][0]
+        self.assertEqual(h["historical_miss_count"],1)
+        self.assertEqual(h["recorded_misses"][0]["result"],"incorrect")
+        self.assertNotIn("selected",h["recorded_misses"][0])
+        self.assertNotIn("correct_labels",h["recorded_misses"][0])
+        reference=h["current_question_reference"]
+        self.assertIn("CURRENT question reference only",reference["state"])
+        self.assertEqual(reference["question"],"Current changed wording?")
+        self.assertEqual(reference["correct_labels"],["C"])
+        self.assertEqual([c["text"] for c in reference["choices"]], reversed_text)
+        self.assertTrue(h["related_verified_source_reference"])
+        counts=report["counts"]
+        self.assertEqual(counts["historical_study_misses"],1)
+        self.assertEqual(counts["complete_verified_misses"],2)
+        self.assertEqual(counts["verified_question_versions"],2)
+        self.assertEqual(counts["verified_original_misses"],2)
+        self.assertEqual(counts["verified_original_correct_responses"],1)
+        self.assertEqual(counts["verified_generated_or_mixed_misses"],0)
+        self.assertEqual(counts["historical_study_date_range_utc"],
+                         [h["recorded_misses"][0]["recorded_at_utc"]]*2)
+        self.assertEqual(self.state(),before)
+        self.assertNotIn("private-current-correction",text)
+        self.assertNotIn(original["uid"],text)
+        self.assertIn("never infer historical selections",text)
+
+    def test_historical_proof_fails_closed_and_never_reconstructs_missing_content(self):
+        self.subject(self.quiz_id)
+        claim=self.claim(self.quiz_id,"old-failure-tests")
+        self.answer(claim,1,["C"],False)
+        self.historical_manifest(claim["sessionId"])
+        sid=claim["sessionId"]
+        with closing(dlms.get_db()) as conn:
+            session=dict(conn.execute("SELECT * FROM study_sessions WHERE id=?",(sid,)).fetchone())
+            row=dict(conn.execute("SELECT * FROM study_responses WHERE session_id=?",(sid,)).fetchone())
+            qid=row["question_id"]
+        manifest=json.loads(session["manifest_json"])
+        payload=json.loads(row["payload_json"])
+        # Each mutation is its own structural disqualification.
+        mutations=[
+            ("malformed stamp", lambda m: m[0].update(question_evidence_v1=None), None),
+            ("malformed generated proof", lambda m: m[0].update(source_evidence_v1={}), None),
+            ("source id", lambda m: m[0].update(source_id=qid), None),
+            ("source revision", lambda m: m[0].update(source_revision="0"*64), None),
+            ("missing manifest key", lambda m: m[0].pop("source_id"), None),
+            ("same ordinal twice", lambda m: m.append(dict(m[0])), None),
+            ("invalid ordinal id", lambda m: m[0].update(id=True), None),
+            ("historical edit receipt", lambda m: m[0].update(study_edit={}), None),
+            ("receipt grade contradiction", None, lambda p: p.update(wasCorrect=True)),
+            ("duplicate selected letters", None, lambda p: p.update(selected=["C","C"])),
+            ("invalid label", None, lambda p: p.update(selected=["Z","?"])),
+            ("empty selection", None, lambda p: p.update(selected=[])),
+            ("receipt wrong quiz", None, lambda p: p.update(quizId=qid+999)),
+            ("receipt ordinal bool", None, lambda p: p.update(questionOrdinal=True)),
+            ("receipt wrong session", None, lambda p: p.update(sessionId="different")),
+            ("receipt wrong event", None, lambda p: p.update(eventId="different")),
+            ("receipt wrong revision", None, lambda p: p.update(assessmentRevision="0"*64)),
+            ("receipt extra key", None, lambda p: p.update(unknown="private")),
+        ]
+        for name, m, p in mutations:
+            with self.subTest(name=name):
+                a=json.loads(json.dumps(manifest)); b=dict(payload)
+                if m:m(a)
+                if p:p(b)
+                with closing(dlms.get_db()) as conn,conn:
+                    conn.execute("UPDATE study_sessions SET manifest_json=? WHERE id=?",(json.dumps(a),sid))
+                    conn.execute("UPDATE study_responses SET payload_json=? WHERE session_id=?",(json.dumps(b),sid))
+                before=self.state();report,_=self.export()
+                self.assertEqual(report["counts"]["historical_study_misses"],0)
+                self.assertEqual(report["counts"]["complete_verified_misses"],0)
+                self.assertTrue(report["counts"]["omissions"])
+                self.assertEqual(self.state(),before)
+        # Duplicate JSON property cannot turn ambiguous bytes into reliable proof.
+        with closing(dlms.get_db()) as conn,conn:
+            conn.execute("UPDATE study_sessions SET manifest_json=? WHERE id=?",(session["manifest_json"],sid))
+            conn.execute("UPDATE study_responses SET payload_json=? WHERE session_id=?",
+                         (row["payload_json"][:-1]+',"wasCorrect":false}',sid))
+        self.assertEqual(self.export()[0]["counts"]["historical_study_misses"],0)
+        with closing(dlms.get_db()) as conn,conn:
+            conn.execute("UPDATE study_responses SET payload_json=?, live_question_id=NULL WHERE session_id=?",(row["payload_json"],sid))
+        self.assertEqual(self.export()[0]["counts"]["historical_study_misses"],0)
+        with closing(dlms.get_db()) as conn,conn:
+            conn.execute("UPDATE study_responses SET live_question_id=? WHERE session_id=?",(qid,sid))
+            conn.execute("UPDATE questions SET question_text='Unverified current private text' WHERE id=?",(qid,))
+        report,text=self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"],1)
+        self.assertEqual(report["counts"]["historical_study_current_question_references"],0)
+        self.assertIsNone(report["historical_study_misses_not_version_linked"][0]["current_question_reference"])
+        self.assertNotIn("Unverified current private text",text)
+
+    def test_historical_multi_subject_direct_only_and_large_receipt_range(self):
+        self.subject(self.quiz_id)
+        other,_=self.publish("SECOND SUBJECT", [self.choice() | {"question":"SECOND QUESTION"}],kind=None)
+        self.subject(other,"Other Subject")
+        for n in range(8):
+            claim=self.claim(self.quiz_id,f"synthetic-old-session-{n}")
+            for i in range(1, (34 if n < 7 else 29)+1):
+                self.answer(claim,i,["C"],False)
+            self.historical_manifest(claim["sessionId"])
+        second=self.claim(other,"outside-historical")
+        self.answer(second,1,["C"],False)
+        self.historical_manifest(second["sessionId"])
+        before=self.state()
+        report,text=self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"],267)
+        self.assertEqual(report["counts"]["historical_study_current_question_references"],1)
+        self.assertEqual(report["counts"]["complete_verified_misses"],0)
+        self.assertNotIn("SECOND QUESTION",text)
+        self.assertNotIn("synthetic-old-session",text)
+        combined,_=self.export(folder=["cissp","other subject"])
+        self.assertEqual(combined["counts"]["historical_study_misses"],268)
+        self.assertEqual(combined["counts"]["historical_study_current_question_references"],2)
+        by_subject={f["folder"]:f for f in combined["scope"]["subject_folders"]}
+        self.assertEqual(by_subject["CISSP"]["historical_study_misses"],267)
+        self.assertEqual(by_subject["Other Subject"]["historical_study_misses"],1)
+        self.assertEqual(self.state(),before)
+
+    def test_historical_same_source_remains_separate_and_verified_origin_counts_reconcile(self):
+        self.subject(self.quiz_id)
+        old=self.claim(self.quiz_id,"historical-same-source")
+        self.answer(old,1,["C"],False)
+        self.historical_manifest(old["sessionId"])
+        self.save(self.payload(1,correct=False));self.save(self.payload(2));self.finish(2)
+        self.assertEqual(self.practice().status_code,200)
+        with closing(dlms.get_db()) as conn:
+            generated=conn.execute("SELECT id FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0]
+        practice=self.claim(generated,"historical-overlap-practice")
+        self.answer(practice,1,["C"],False);self.answer(practice,2,["A"],True)
+        self.exam(self.quiz_id,"historical-overlap-exam",["C"],False)
+        self.exam(self.quiz_id,"historical-overlap-exam-correct",["A"],True)
+        before=self.state()
+        report,text=self.export()
+        counts=report["counts"]; subject=report["scope"]["subject_folders"][0]
+        self.assertEqual(counts["historical_study_misses"],1)
+        self.assertEqual(counts["verified_question_versions"],1)
+        self.assertEqual(counts["complete_verified_misses"],3)
+        self.assertEqual(counts["verified_correct_responses_for_missed_versions"],3)
+        self.assertEqual(counts["verified_original_misses"],2)
+        self.assertEqual(counts["verified_generated_or_mixed_misses"],1)
+        self.assertEqual(counts["verified_original_correct_responses"],2)
+        self.assertEqual(counts["verified_generated_or_mixed_correct_responses"],1)
+        self.assertEqual(counts["dated_correct_after_miss_count"],counts["verified_original_dated_correct_after_miss"]+counts["verified_generated_or_mixed_dated_correct_after_miss"])
+        for key in ("historical_study_misses","historical_study_current_question_references","historical_study_date_range_utc",
+                    "verified_original_misses","verified_generated_or_mixed_misses","verified_original_correct_responses",
+                    "verified_generated_or_mixed_correct_responses","dated_correct_after_miss_count"):
+            self.assertEqual(counts[key],subject[key],key)
+        history=report["historical_study_misses_not_version_linked"][0]
+        self.assertEqual(history["related_verified_source_reference"],report["verified_missed_question_versions"][0]["source_reference"])
+        self.assertEqual(self.state(),before)
+
+    def test_partial_historical_and_detached_source_are_never_resurrected(self):
+        quiz,_=self.publish("Historical multi", [self.choice(multi=True)],kind=None);self.subject(quiz)
+        partial=self.claim(quiz,"old-partial")
+        self.answer(partial,1,["A"],None)
+        self.historical_manifest(partial["sessionId"])
+        report,_=self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"],0)
+        self.assertEqual(report["counts"]["omissions"]["partial_or_unanswered"],1)
+        self.subject(self.quiz_id)
+        historical=self.claim(self.quiz_id,"old-detached")
+        self.answer(historical,1,["C"],False)
+        self.historical_manifest(historical["sessionId"])
+        with closing(dlms.get_db()) as conn,conn:
+            question=conn.execute("SELECT * FROM questions WHERE quiz_id=?",(self.quiz_id,)).fetchone()
+            choices=conn.execute("SELECT * FROM choices WHERE question_id=?",(question["id"],)).fetchall()
+            # A current noncanonical identity cannot be attributed.
+            conn.execute("UPDATE questions SET canonical_question_uid=? WHERE id=?",("f"*32,question["id"]))
+        self.assertEqual(self.export()[0]["counts"]["historical_study_misses"],0)
+        with closing(dlms.get_db()) as conn,conn:
+            conn.execute("UPDATE questions SET canonical_question_uid=? WHERE id=?",(question["canonical_question_uid"],question["id"]))
+            conn.execute("DELETE FROM questions WHERE id=?",(question["id"],))
+            for table, rows in (("questions",[question]),("choices",choices)):
+                for row in rows:
+                    conn.execute(f"INSERT INTO {table}({','.join(row.keys())}) VALUES({','.join('?' for _ in row.keys())})",tuple(row))
+        report,_=self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"],0)
+        self.assertEqual(report["counts"]["omissions"]["unverified_study_misses"],1)
+
+    def test_historical_generated_missing_version_does_not_use_direct_fallback(self):
+        self.subject(self.quiz_id)
+        self.save(self.payload(1,correct=False));self.finish(1)
+        self.assertEqual(self.practice().status_code,200)
+        with closing(dlms.get_db()) as conn:
+            qid=conn.execute("SELECT id FROM quizzes WHERE generation_kind='smart_review'").fetchone()[0]
+        claim=self.claim(qid,"unsupported-old-generated")
+        self.answer(claim,1,["C"],False)
+        self.historical_manifest(claim["sessionId"])
+        report,text=self.export()
+        self.assertEqual(report["counts"]["historical_study_misses"],0)
+        self.assertEqual(report["counts"]["complete_verified_misses"],1)
+        self.assertEqual(report["counts"]["omissions"]["unverified_study_misses"],1)
+        self.assertNotIn("unsupported-old-generated",text)
+
     def test_multiple_subjects_empty_no_miss_and_exact_membership_seal(self):
         # Real original quiz without misses and two empty configured folders.
         self.subject(self.quiz_id)
