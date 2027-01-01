@@ -227,7 +227,7 @@ class ReleaseDocumentationTests(unittest.TestCase):
         ):
             with self.subTest(artifact_name=artifact_name):
                 self.assertIn(artifact_name, procedure)
-        appimage_name = "DLMS-Desktop-3.3.13-linux-x86_64.AppImage",
+        appimage_name = "DLMS-Desktop-3.3.13-linux-x86_64.AppImage"
         self.assertIn(appimage_name, readme)
         self.assertNotIn("DLMS-3.2.2-linux-x86_64.AppImage", readme)
         self.assertNotIn("DLMS-3.3.1-linux-x86_64.AppImage", readme)
