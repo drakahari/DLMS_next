@@ -61,6 +61,17 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertIn("schema 14 is unchanged", " ".join(notes.replace("**", "").split()))
         self.assertIn("GHSA-rr9w-vmjp-9cg9", notes)
         self.assertIn("Pillow", notes)
+        self.assertIn("**Current release:** 3.4.1 is published in all four release families.", readme)
+        self.assertNotIn("**Publication pending:**", readme + notes)
+        for ref in ("v3.4.1", "desktop-v3.4.1-linux", "desktop-v3.4.1-windows",
+                    "desktop-v3.4.1-macos", "v3.4.1-macos-original-packaging"):
+            self.assertIn(f"tree/{ref})", notes)
+        for commit in ("b1434fa345420a7b987b7ae01c93faf49fa7b646",
+                       "d623928770f99bc661ed904991bc2ba12567e66e",
+                       "f793e1f71dacfd941e33f9c3dcd6e2039721af7b",
+                       "950e82692340a8a225cf03becececf0503eba738"):
+            self.assertIn(commit, notes)
+
         self.assertIn("06416f473814b7860063d96b7e88b6f500d7e1d7", readme)
         self.assertIn("40f7f11e5be8a15cc8d60f06c2843515f397d633", readme)
         self.assertIn("docs/user-manual/README.md", readme)

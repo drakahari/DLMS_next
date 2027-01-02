@@ -5,8 +5,9 @@ server-only**. Desktop is **not a replacement requirement** for existing users.
 Both editions can run locally. **Original DLMS 3.4.1 and DLMS Desktop 3.4.1**
 have distinct native packages for Windows, macOS, and Linux. Check the
 [Releases page](https://github.com/drakahari/DLMS_next/releases) for availability.
-This documentation targets 3.4.1; download links are planned pending publication
-verification. The [3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) remains the established public release until then.
+This documentation covers the published 3.4.1 release. The
+[3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) remains
+available in release history.
 The [3.4.1 release notes](releases/3.4.1.md) describe this release, not a
 promise that later source edits are included.
 

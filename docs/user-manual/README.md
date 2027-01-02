@@ -18,8 +18,7 @@ optional distribution artifact; it is not required to maintain or use the
 canonical manual and must not replace these files.
 
 The [3.4.1 release notes](../releases/3.4.1.md) identify changes
-for Original and Desktop. Download links target the qualified release, pending
-publication verification; until then, see the [3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0). Use the exact package instructions and checksums
+for Original and Desktop. The [3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) remains available in release history. Use the exact package instructions and checksums
 for the version you install. If your copy behaves differently, check **About DLMS**
 and use the Help bundled with that version.
 

@@ -5,8 +5,7 @@ Choose your edition first: **browser-based DLMS** opens your preferred browser;
 Both can be used locally. See [Choose your DLMS](../choose-your-dlms.md) for
 published downloads and platform-specific instructions.
 
-The examples below use the qualified 3.4.1 package identities (publication
-pending verification). Use the package README
+The examples below use the published 3.4.1 package identities. Use the package README
 and checksums from the release you actually install. 3.4.1 retains schema 14;
 a valid schema 14 profile needs no new migration. For older schemas, follow the
 [offline upgrade and rollback guidance](17-maintenance-backup-and-data-management.md).

@@ -4,8 +4,11 @@
 
 Security reports are accepted for the latest published DLMS release and the
 current development branch. The [Releases page](https://github.com/drakahari/DLMS_next/releases)
-identifies the latest stable release. The qualified 3.4.1 package release is
-planned at [DLMS 3.4.1](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.1), pending publication verification. Until then, the [3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) remains the established public release.
+identifies the latest stable release. The published current application release is
+[DLMS 3.4.1](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.1), with
+separate platform-specific Desktop release families. The
+[3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) remains
+available in release history.
 Development and unreleased candidate source are not published packages; the
 protected default branch is not the authority for download availability.
 Older releases do not routinely receive separate fixes; a correction may be

@@ -5,7 +5,7 @@
 > **DLMS 3.4.1** · Original and Desktop. [Choose your package](#downloads) · [What's new](#-what-changed-in-341).
 > The [Releases page](https://github.com/drakahari/DLMS_next/releases) is the authority for available packages; see each release's checksums and notes before installing.
 > These packages come from their release tags, not the protected default branch or unreleased source changes in this checkout.
-> **Publication pending:** this documentation targets the qualified 3.4.1 release. Its download links are planned, not yet confirmed live. Until publication is verified, use the [3.4.0 published release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0).
+> **Current release:** 3.4.1 is published in all four release families. [3.4.0 and earlier releases](https://github.com/drakahari/DLMS_next/releases) remain available in release history.
 
 DLMS is a free, open-source learning workspace for students, certification candidates,
 professionals tracking continuing education, and anyone studying independently.
@@ -283,7 +283,7 @@ See [Desktop licensing](docs/desktop-license.md) and [artwork provenance](deskto
 <details>
 <summary>Source identity and technical release records</summary>
 
-The qualified 3.4.1 product source is commit `b1434fa345420a7b987b7ae01c93faf49fa7b646`; the planned [3.4.1 source tag](https://github.com/drakahari/DLMS_next/tree/v3.4.1) and actual recipient source maps establish the packaged identities. Documentation and test-only qualification changes do not rewrite those products.
+The [3.4.1 application source tag](https://github.com/drakahari/DLMS_next/tree/v3.4.1) identifies the qualified application source, commit `b1434fa345420a7b987b7ae01c93faf49fa7b646`. The [Linux Desktop packaging tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.4.1-linux), [Windows Desktop packaging tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.4.1-windows), [Mac Desktop tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.4.1-macos), and [Mac Original packaging source tag](https://github.com/drakahari/DLMS_next/tree/v3.4.1-macos-original-packaging) identify the reviewed source identities for those products. Match the source map and recipient materials in each release; packaging children are distinct from the shared application commit. Documentation and test-only qualification changes do not rewrite those products.
 
 The [shared 3.4.0 source tag](https://github.com/drakahari/DLMS_next/tree/v3.4.0)
 identifies the published application build. The [Windows Desktop tag](https://github.com/drakahari/DLMS_next/tree/desktop-v3.4.0-windows)
