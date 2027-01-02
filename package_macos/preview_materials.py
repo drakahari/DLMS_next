@@ -126,6 +126,10 @@ def prepare(stage, inputs, cache, *, candidate, source=None, patch=None):
         source=producer['source']
         if digest(native/_member(source['file']))!=source['sha256']:
             raise ValueError('Native source changed: '+producer['name'])
+        if producer['name']=='tesseract':
+            from package_macos.source_built_ocr import verify_source_built_ocr
+            verify_source_built_ocr(cache, index)
+            continue  # the current Tesseract producer is not a Homebrew formula or bottle
         if digest(native/_member(producer['formula']))!=producer['formula_sha256']:
             raise ValueError('Native producer formula changed')
         for patch in producer.get('patches',[]):
