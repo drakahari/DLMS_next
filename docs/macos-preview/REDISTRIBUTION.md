@@ -22,9 +22,13 @@ exact version, actual arm64 configure options, license and separate correspondin
 source archive in the Mac wheel-native companion; Chromium's FFmpeg subtree is
 not a substitute. Retain the matching license/source wherever offered.
 
-Homebrew Python3.14.7, Tesseract5.5.3, Leptonica1.87.0 and their native closure
-have their own exact formula-pinned archives, sanitized producer receipts,
-formula texts, licenses and build patches in the Mac native source companion.
+Homebrew Python3.14.7, Leptonica1.87.0 and their native closure have their
+own exact formula-pinned archives, sanitized producer receipts, formula texts,
+licenses and build patches in the Mac native source companion. Tesseract5.5.7
+is built separately from its verified signed-tag source, not the historical
+Homebrew5.5.3 bottle; the exact paired executable and library, source archive,
+normalized build recipe, donor configuration, licenses and frozen OCR receipt
+are bound by the current Mac native source index.
 The English traineddata input is supplied byte for byte. System macOS libraries
 are prerequisites, not bundled software. Actual libarchive producer features
 disable LZO/nettle; the Windows static-LZO/GPL mapping does not apply here.
