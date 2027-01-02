@@ -9,7 +9,7 @@ manual.
 ## Current native package targets
 
 Use [Choose your DLMS](../choose-your-dlms.md#downloads-stable-original-and-desktop)
-for stable **Original DLMS 3.4.0** and **DLMS Desktop 3.4.0** downloads and
+for stable **Original DLMS 3.4.1** and **DLMS Desktop 3.4.1** downloads and
 tested configurations. Original opens in a browser; Desktop opens a dedicated
 window. Their packages, launch procedures, and data locations are not
 interchangeable.

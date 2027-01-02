@@ -1,6 +1,6 @@
 # DLMS User Manual
 
-This guide for the **DLMS 3.4.0** covers installation, importing your
+This guide for the **DLMS 3.4.1** covers installation, importing your
 material, studying, timed assessments, learning-guided review, and keeping your
 data portable. Start with [Introduction](01-introduction.md), then
 [Installation and First Launch](02-installation-and-first-launch.md), or choose
@@ -17,8 +17,9 @@ Markdown is the editable source of truth. A PDF may later be generated as an
 optional distribution artifact; it is not required to maintain or use the
 canonical manual and must not replace these files.
 
-The [3.4.0 release notes](../releases/3.4.0.md) identify changes
-for Original and Desktop. Use the exact package instructions and checksums
+The [3.4.1 release notes](../releases/3.4.1.md) identify changes
+for Original and Desktop. Download links target the qualified release, pending
+publication verification; until then, see the [3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0). Use the exact package instructions and checksums
 for the version you install. If your copy behaves differently, check **About DLMS**
 and use the Help bundled with that version.
 
@@ -261,10 +262,10 @@ GitHub releases or retained in a versioned documentation archive.
 
 ## Release boundary
 
-This guide covers Original DLMS and Desktop 3.4.0. Many workflow illustrations
+This guide covers Original DLMS and Desktop 3.4.1. Many workflow illustrations
 predate this release; current written labels take precedence. See [Choose your
 DLMS](../choose-your-dlms.md) for downloads and opening steps, and the
-[3.4.0 release notes](../releases/3.4.0.md) for changes and qualification limits.
+[3.4.1 release notes](../releases/3.4.1.md) for changes and qualification limits.
 Published packages are pinned to their release source, not to the latest default
 branch. Public documentation updates do not rewrite Help bundled in existing
 binaries. Historical release and acceptance records keep their original version

@@ -16,7 +16,7 @@ may have its own access rules and privacy terms.
 | --- | --- | --- | --- |
 | **External AI Quiz Builder — Choice questions** | A structured quiz prompt | JSON text | A normal choice quiz after validation and Review & Repair |
 | **External AI Quiz Builder — Matching / terminology** | A structured matching prompt | JSON text | A normal matching quiz after validation and Review & Repair |
-| **AI Study Package** | One reviewed Markdown file of verified recorded misses and subsequent responses from selected subjects | No required import | A private, evidence-bounded tutor conversation |
+| **AI Study Package** | One reviewed Markdown file of verified recorded misses, subsequent responses and separately labeled qualifying historical Study misses from selected subjects | No required import | A private, evidence-bounded tutor conversation |
 | **AI Study Pack Builder** | A pack request and format contract | A downloadable Study Pack ZIP | A validated Content Pack installed for use under Study Packs |
 | **AI explanation helper** | A prompt about one or more questions | Nothing is imported automatically | An external conversation for additional explanation |
 | **Law Case Review prompt/import** | A requested case-study packet outline | Structured case-packet text | A saved import and, after preview, a Case Review |
@@ -52,8 +52,10 @@ for a tutor, not a new quiz or a grade report.
 4. Choose **Preview package**. Read the exact subjects, evidence counts,
    limitations and omissions. A change to the selection or evidence requires
    a fresh preview.
-5. Choose **Download AI Study Package (.md)**. In Desktop, follow the native
-   Save As result; choose a permitted destination outside managed app data.
+5. Choose **Download AI Study Package (.md)**. DLMS suggests a descriptive
+   subject-and-UTC-timestamp filename. In Desktop, follow the native Save As
+   result; choose a permitted destination outside managed app data. Existing
+   no-overwrite protections remain in place.
    Review the file before sharing.
 6. Start a new chat with your chosen AI, attach the file, and ask it to follow
    the included tutor instructions. No separate prompt is required.
@@ -62,9 +64,19 @@ DLMS includes supported original quizzes in the selected folders, even when
 hidden or excluded from Learning Scope. Verified generated and mixed practice
 follow their original source/version rather than their generated group. It
 retains distinct verified versions and separates recorded complete incorrect
-answers from later correct responses, historical snapshots and omissions.
-Unanswered or partial responses are not graded misses. Media-dependent content,
-unverified or unavailable evidence may be omitted or reported separately.
+answers from correct responses (including the dated-after-miss subset), with
+separate original-quiz and verified generated/mixed counts by subject and in
+the combined preview. Historical snapshots and omissions remain separate.
+
+A qualifying historical direct-original Study miss with no verified grading
+version can be reported as an older incorrect outcome for review priority.
+Any current question reference is current study material, not the old wording,
+choices, answer key, selected answer or explanation. DLMS does not regrade
+history or count these reports as verified-version accuracy. Ambiguous,
+malformed, unlinked or unsupported evidence is not reconstructed.
+
+Unanswered or partial responses are not complete graded misses. Media-dependent
+content and unavailable evidence may be omitted or reported separately.
 Accuracy in the package is about the exported missed-question evidence, not a
 whole-subject score, certification prediction, or proof of mastery.
 
