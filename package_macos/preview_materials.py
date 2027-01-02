@@ -141,6 +141,10 @@ def prepare(stage, inputs, cache, *, candidate, source=None, patch=None):
     for source in wheel_index['sources']:
         if digest(wheel_native/_member(source['file']))!=source['sha256']:
             raise ValueError('Wheel-native corresponding source changed')
+    # Verify current installed native inputs rather than reusing a stale source index.
+    from sysconfig import get_path
+    from package_macos.native_materials import verify_ffmpeg_index
+    verify_ffmpeg_index(wheel_index, get_path('purelib'))
     notices=stage/'notices';notices.mkdir()
     sources=[]
     for name,sha in SHARED.items():

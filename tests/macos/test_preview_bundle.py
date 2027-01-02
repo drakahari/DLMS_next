@@ -312,7 +312,8 @@ class PackagingIdentityTests(unittest.TestCase):
                              source_commit=identity['application_base'] + '+snapshot:' + 'b'*64,
                              target='Apple Silicon test target', support='Synthetic preview')
             with patch.object(materials, 'SHARED', {'upstream-source.tar': materials.digest(shared / 'upstream-source.tar')}), \
-                    patch.object(materials, 'NOTICES_SHA', materials.digest(archive)):
+                    patch.object(materials, 'NOTICES_SHA', materials.digest(archive)), \
+                    patch('package_macos.native_materials.verify_ffmpeg_index'):
                 notices, _ = materials.prepare(stage, {'wheels': {}, 'wheelhouse': str(root)}, cache,
                                                 source=identity, patch=overlay, candidate=candidate)
                 materials.verify(notices)
