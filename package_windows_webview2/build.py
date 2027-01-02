@@ -170,7 +170,8 @@ def main():
               "support":("INSTRUMENTED TEST ONLY. Never install or count as normal physical acceptance."
                          if args.instrumented else "Private unsigned candidate. Physical acceptance and public distribution unqualified.")}
     if args.preview_materials and not args.instrumented:
-        if dirty or args.release != 'windows-332-stable1' or source_backend_version() != '3.3.2':
+        from .versioning import STABLE_BACKEND_BY_RELEASE
+        if dirty or STABLE_BACKEND_BY_RELEASE.get(args.release) != source_backend_version():
             raise ValueError('Stable Windows payload requires clean matching source and release ID')
         inputs = json.loads((args.preview_materials / 'EXACT_INPUTS.json').read_text())
         if inputs['application_base'] != commit or inputs['wheels'] != json.loads((ROOT / 'package_windows/wheels-lock.json').read_text()):
@@ -219,10 +220,23 @@ def main():
     for item in json.loads((WORK/"ocr-inventory.json").read_text()):
         if sha(ocr/item["path"])!=item["sha256"]:
             raise ValueError("Prepared OCR bytes changed")
+    from .preview_materials import OCR_SOURCE_LOCK
+    source_ocr = OCR_SOURCE_LOCK.is_file()
+    if source_ocr:
+        from package_windows.prepare_ocr_source import load_lock, verify_bundle, verify_pe_closure
+        ocr_lock = load_lock()
+        verify_bundle(ocr, "raw", lock=ocr_lock)
+        verify_pe_closure(ocr, ocr_lock)
     prepared=run/'prepared-ocr'
     shutil.copytree(ocr,prepared)
     from package_windows.ocr_manifest import adapt
-    provenance=json.dumps(adapt(prepared/'bin/tesseract.exe'),indent=2)+'\n'
+    adaptation = adapt(prepared/'bin/tesseract.exe')
+    if source_ocr:
+        if adaptation != ocr_lock["manifest_adaptation"]:
+            raise ValueError("Source-built OCR manifest adaptation differs")
+        verify_bundle(prepared, "prepared", lock=ocr_lock)
+        verify_pe_closure(prepared, ocr_lock)
+    provenance=json.dumps(adaptation,indent=2)+'\n'
     (run/'ocr-manifest-provenance.json').write_text(provenance)
     (prepared/'licenses/DLMS-WINDOWS-MANIFEST-MODIFICATION.txt').write_text(
         'DLMS Desktop modified the bundled Tesseract application manifest to opt this process into UTF-8.\n'
@@ -235,8 +249,10 @@ def main():
         version_text=(ROOT/'package_windows_webview2/version.txt').read_text().replace(
             'DLMS Desktop private project','DLMS project').replace('WebView2 Windows Candidate','Windows').replace(
             '0.1.0 Windows candidate',source_backend_version()).replace('flags=0x2','flags=0x0')
-        version_tuple=','.join(source_backend_version().split('.')[:3])+',0'
-        version_text=version_text.replace('(0,1,0,0)','('+version_tuple+')').replace("'0.1.0.0'",repr(source_backend_version()+'.0'))
+        from .versioning import windows_numeric_version
+        numeric_version=windows_numeric_version(source_backend_version())
+        version_tuple=numeric_version.replace('.', ',')
+        version_text=version_text.replace('(0,1,0,0)','('+version_tuple+')').replace("'0.1.0.0'",repr(numeric_version))
         (run/'version-preview.txt').write_text(version_text)
         env.update(DLMS_WINDOWS_PUBLIC_PREVIEW='1',DLMS_WINDOWS_VERSION_RESOURCE=str(run/'version-preview.txt'))
         env.update(DLMS_WINDOWS_PINNED_NATIVE=str(run/'pinned-native'),

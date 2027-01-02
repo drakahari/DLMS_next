@@ -15,24 +15,25 @@ upstream modules named in notices are executable inputs. Current official Qt/PyS
 wheel SBOMs and Chromium patch-level metadata must match the retained Windows
 libraries, not the old Qt donor, Ubuntu binary inventories or AppImage runtime.
 
-Windows Tesseract5.5.3 is an independently usable command-line program invoked
-through files/TSV, not an OCR library loaded into DLMS. Its conda-forge closure
-includes Leptonica1.87.0 and the GPL-bearing libarchive build with static LZO2.10.
-Convey this linked OCR combination under the GPLv3-compatible route, preserving
-the Apache/BSD/LGPL/GPL component texts, producer recipes, patches and complete
-indexed source inputs. This does not relicense the MIT application. The UTF-8
-Tesseract manifest modification and original executable digest are disclosed in
-the bundled OCR notices; no privilege/security manifest setting is removed.
+Windows Tesseract 5.5.7 is a source-built local command invoked via image files
+and TSV. The internal helper disables archive/curl support, unused by DLMS;
+its exact retained PE dependency closure, prior producer inputs and English
+trained data are indexed in the current source lock. The older source archive
+is an unchanged superset supplied only as corresponding material for retained
+OCR producers and independent Desktop root DLLs, not the retired engine or
+removed archive/curl closure. The signed-tag-derived Tesseract source archive
+is supplied separately; its publisher archive identity is indexed separately.
+The UTF-8 manifest adaptation preserves existing privilege/security settings
+and records the original executable digest.
 
 The source kit uses the actual Windows producer archives/build strings. Its
 OpenSSL3.6.5, ICU78.3, libxml2-16 2.15.4 and other Windows native versions differ
 from Linux. No Ubuntu copyright/source mapping is substituted. The exact
-English trained-data producer input is supplied. Recipe-local source files and
-static LZO source are included even when no separate LZO DLL is shipped.
+English trained-data producer input is supplied. Recipe-local files are retained in the prior source superset; its unused contents are not runtime correspondence.
 
 CPython 3.14.7 uses its PSF/third-party notices. Matching Windows PCbuild source
 and official OpenSSL3.5.7, libffi3.4.4 and SQLite3.50.4.0 external tags are supplied;
-these are distinct from the OCR libraries. Wheel-specific Pillow12.3.0 and
+these are distinct from the OCR libraries. Wheel-specific Pillow 13.0.0 and
 pypdfium2 5.14.0/PDFium notices are collected from the actual Windows wheels,
 including comprehensive native BUILD_LICENSES. Sources/notices are technical
 correspondence, not a claim of reproducible vendor wheels or an invented upstream

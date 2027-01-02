@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,24 +43,71 @@ def archive_tree(target, root, *, exclude=()):
                 archive.write(path, path.relative_to(root).as_posix())
 
 
+def verify_supplement(path, wheels, version):
+    """Reject a stale source kit even when its filenames look current."""
+    expected = ('7032b9e2eed8e1b4ed44fb821882037e107b0a6c58912da911a5499c9700a0e8'
+                if version in ('3.3.4', '3.3.5', '3.3.6', '3.3.7', '3.3.8', '3.3.9', '3.3.10', '3.3.11', '3.3.12', '3.3.13', '3.4.0', '3.4.1') else
+                'bf0d38173e13f74d0b011964f7ddebb22a7756f7bf924ffd3815e874a505e46d')
+    if digest(path) != expected:
+        raise ValueError('Expected matching supplementary Windows Python sources')
+    # A later lock edit must also update the source-to-wheel mapping.
+    with zipfile.ZipFile(path) as archive:
+        entries = json.loads(archive.read('SOURCE_INDEX.json'))
+        for entry in entries:
+            if entry['wheel'] not in wheels:
+                raise ValueError('Windows source index differs from wheel lock: ' + entry['package'])
+            with archive.open(entry['source_file']) as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != entry['source_sha256']:
+                    raise ValueError('Windows source entry differs: ' + entry['source_file'])
+
+
 def main():
     parser = argparse.ArgumentParser()
-    for name in ('linux-materials', 'native-sources', 'python-extras', 'installer-sources', 'updated-python', 'wheelhouse', 'output', 'delivery'):
+    for name in ('linux-materials', 'python-extras', 'installer-sources', 'updated-python', 'wheelhouse', 'output', 'delivery'):
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument("--native-sources", type=Path)
+    parser.add_argument("--ocr-source-archive", type=Path)
+    parser.add_argument("--ocr-prior-source-companion", type=Path)
+    parser.add_argument("--qt-sources", type=Path, help="Exact separate Qt/PySide/WebEngine source archives for split Windows wheels")
     args = parser.parse_args()
     from .build import source_backend_version
     version = source_backend_version()
-    if version not in ('3.3.2', '3.3.3', '3.3.4', '3.3.5', '3.3.6', '3.3.7', '3.3.8', '3.3.9', '3.3.10', '3.3.11', '3.3.12', '3.3.13', '3.4.0'):
+    if version not in ('3.3.2', '3.3.3', '3.3.4', '3.3.5', '3.3.6', '3.3.7', '3.3.8', '3.3.9', '3.3.10', '3.3.11', '3.3.12', '3.3.13', '3.4.0', '3.4.1'):
         raise ValueError('No Windows recipient-material recipe for this release')
+    from .preview_materials import split_qt_inputs, OCR_SOURCE_LOCK
+    wheel_rows = json.loads((ROOT / "package_windows/wheels-lock.json").read_text())
+    split = split_qt_inputs(wheel_rows)
+    if bool(split) != bool(args.qt_sources):
+        raise ValueError("Supply --qt-sources exactly when the Windows wheel lock uses refreshed split Qt")
+    source_ocr = OCR_SOURCE_LOCK.is_file()
+    if source_ocr:
+        if not args.ocr_source_archive or not args.ocr_prior_source_companion or args.native_sources:
+            raise ValueError("Current Windows OCR requires exact source and prior retained producer companion")
+    elif not args.native_sources or args.ocr_source_archive or args.ocr_prior_source_companion:
+        raise ValueError("Historical Windows source requires historical native sources")
     args.output.mkdir(parents=True, exist_ok=False)
     args.delivery.mkdir(parents=True, exist_ok=False)
     kit = args.output
     sources = []
 
-    def record(path, role):
-        sources.append({'file': path.name, 'bytes': path.stat().st_size, 'sha256': digest(path), 'role': role})
+    def record(path, role, **extra):
+        sources.append({'file': path.name, 'bytes': path.stat().st_size, 'sha256': digest(path), 'role': role, **extra})
+
+    qt_record = None
+    if split:
+        from package_fedora.qt_refresh_materials import collect, checked_file
+        qt_record = collect(args.qt_sources, args.wheelhouse, "windows", kit / "qt-refresh")
+        for row in split[0]:
+            source = checked_file(args.qt_sources, row)
+            target = args.delivery / row["file"]
+            shutil.copyfile(source, target)
+            checked_file(args.delivery, row)  # Verify the actual delivered source bytes again.
+            record(target, "Exact refreshed Windows Qt/PySide/WebEngine official source archive",
+                   source_url=row["url"], official_hash_url=row["official_hash_url"])
 
     for name, expected in LINUX_ARCHIVES.items():
+        if split and name.endswith("source-qt-pyside.tar"):
+            continue  # Old Qt 6.11.2 is not corresponding source for refreshed wheels.
         source = args.linux_materials / name
         if digest(source) != expected:
             raise ValueError('Published Linux source companion changed')
@@ -67,18 +115,64 @@ def main():
         shutil.copyfile(source, target)
         record(target, 'Unmodified published Linux shared source companion; Windows differences indexed separately')
 
-    native_index = json.loads((args.native_sources / 'SOURCE_INDEX_FINAL.json').read_text())
-    for row in native_index:
-        for source in row['sources']:
-            if 'file' in source:
-                relative = Path(source['file'].replace('\\', '/'))
-                if relative.is_absolute() or '..' in relative.parts or relative.drive:
-                    raise ValueError('Escaping source index')
-                if digest(args.native_sources / relative) != source['sha256']:
-                    raise ValueError('Exact Windows native source changed')
-    archive = args.delivery / f'DLMS-Desktop-{version}-windows-source-native.zip'
-    archive_tree(archive, args.native_sources, exclude=('ACQUISITION.json', 'SOURCE_INDEX.json'))
-    record(archive, 'Windows conda producer sources, recipes, patches and notices, including static LZO')
+    if source_ocr:
+        from package_windows.prepare_ocr_source import load_lock, checked, verify_source_companion, safe_parts
+        from .preview_materials import source_ocr_records, current_root_rows
+        lock = load_lock()
+        source_build, native_sources = source_ocr_records(lock, version)
+        native_index = lock["retained_source_rows"]
+        root_native = current_root_rows(lock)
+        checked(args.ocr_source_archive, lock["source"])
+        verify_source_companion(args.ocr_prior_source_companion, lock)
+        with zipfile.ZipFile(args.ocr_prior_source_companion) as native:
+            rows = {r["package"]: r for r in json.loads(native.read("SOURCE_INDEX_FINAL.json"))}
+            for row in root_native:
+                if rows.get(row["package"]) != row:
+                    raise ValueError("Independent Windows root supplier mapping differs")
+                for member in row["sources"]:
+                    if "file" in member:
+                        name = member["file"].replace("\\", "/")
+                        safe_parts(name)
+                        with native.open(name) as stream:
+                            if hashlib.file_digest(stream, "sha256").hexdigest() != member["sha256"]:
+                                raise ValueError("Independent Windows root source differs")
+            for package in sorted({r["package"] for r in native_index + root_native}):
+                prefix = package + "/licenses/"
+                members = [n for n in native.namelist() if n.startswith(prefix) and not n.endswith("/")]
+                if not members:
+                    raise ValueError("Missing retained Windows producer license: " + package)
+                for name in members:
+                    parts = safe_parts(name)
+                    target = kit / "native" / package / Path(*parts[2:])
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("xb") as out:
+                        out.write(native.read(name))
+        with tarfile.open(args.ocr_source_archive, "r:gz") as tar:
+            for name in ("LICENSE", "AUTHORS"):
+                members = [m for m in tar.getmembers() if m.isfile() and m.name.split("/")[-1] == name and len(m.name.split("/")) == 2]
+                if len(members) != 1:
+                    raise ValueError("Missing or ambiguous upstream Tesseract notice: " + name)
+                target = kit / "native" / "tesseract-5.5.7-source-built" / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(tar.extractfile(members[0]).read())
+        for original, row in zip((args.ocr_source_archive, args.ocr_prior_source_companion), native_sources):
+            target = args.delivery / row["file"]
+            shutil.copyfile(original, target)
+            checked(target, row)
+            sources.append(row)
+    else:
+        native_index = json.loads((args.native_sources / 'SOURCE_INDEX_FINAL.json').read_text())
+        for row in native_index:
+            for source in row['sources']:
+                if 'file' in source:
+                    relative = Path(source['file'].replace('\\', '/'))
+                    if relative.is_absolute() or '..' in relative.parts or relative.drive:
+                        raise ValueError('Escaping source index')
+                    if digest(args.native_sources / relative) != source['sha256']:
+                        raise ValueError('Exact Windows native source changed')
+        archive = args.delivery / f'DLMS-Desktop-{version}-windows-source-native.zip'
+        archive_tree(archive, args.native_sources, exclude=('ACQUISITION.json', 'SOURCE_INDEX.json'))
+        record(archive, 'Windows conda producer sources, recipes, patches and notices, including static LZO')
     extras_index = json.loads((args.python_extras / 'SOURCE_INDEX.json').read_text())
     for row in extras_index:
         matches = [p for p in args.python_extras.iterdir() if p.is_file() and p.name.startswith(row['name']) and p.suffix != '.json']
@@ -100,13 +194,13 @@ def main():
     shutil.copyfile(installer_source,installer_target)
     record(installer_target,'Official Inno7.1.0 installer engine source; separate from application runtime')
 
-    if digest(args.updated_python) != 'bf0d38173e13f74d0b011964f7ddebb22a7756f7bf924ffd3815e874a505e46d':
-        raise ValueError('Expected matching supplementary Windows Python sources')
+    # Bind the delivered source archive to the current wheels before recording it.
+    # The previous supplement still contains pypdf 6.21.4 and must not travel with 7.4.2.
     supplement = args.delivery / f'DLMS-Desktop-{version}-windows-updated-python-sources.zip'
     shutil.copyfile(args.updated_python, supplement)
+    verify_supplement(supplement, wheel_rows, version)
     record(supplement, 'Updated Python sources and SOURCE_INDEX.json for the six revised Windows pins')
 
-    wheel_rows = json.loads((ROOT / 'package_windows/wheels-lock.json').read_text())
     for row in wheel_rows:
         if digest(args.wheelhouse / row['file']) != row['sha256']:
             raise ValueError('Pinned Windows wheel differs: ' + row['file'])
@@ -122,14 +216,16 @@ def main():
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source, target)
     linux_texts = args.linux_materials / 'notices/distribution-kit/upstream-texts'
-    for name in ('Qt-6.11.2', 'PySide-Shiboken-6.11.2', 'Chromium-source-metadata'):
-        shutil.copytree(linux_texts / name, kit / 'upstream-texts' / name)
+    if not split:
+        for name in ('Qt-6.11.2', 'PySide-Shiboken-6.11.2', 'Chromium-source-metadata'):
+            shutil.copytree(linux_texts / name, kit / 'upstream-texts' / name)
     # Keep only relevant license texts; no Ubuntu/AppImage binary mappings are reused.
     shutil.copytree(args.linux_materials / 'notices/distribution-kit/common-licenses', kit / 'common-licenses')
-    for row in native_index:
-        source = args.native_sources / row['package'] / 'licenses'
-        if source.is_dir():
-            shutil.copytree(source, kit / 'native' / row['package'])
+    if not source_ocr:
+        for row in native_index:
+            source = args.native_sources / row['package'] / 'licenses'
+            if source.is_dir():
+                shutil.copytree(source, kit / 'native' / row['package'])
     for name in ('LICENSE', 'desktop_assets/ICON_PROVENANCE.md'):
         shutil.copyfile(ROOT / name, kit / Path(name).name)
     vendor=kit/'vendor';vendor.mkdir()
@@ -154,6 +250,11 @@ def main():
              'shared_sources': sources,
              'excluded_linux_only_materials': ['Ubuntu native mapping', 'AppImage runtime', 'ELF ABI floor'],
              'microsoft_runtime': 'WebView2 Evergreen and .NET Framework are system prerequisites, not bundled; SDK loader/DLLs retain Microsoft SDK license'}
+    if source_ocr:
+        exact["ocr_source_build"] = source_build
+        exact["root_native"] = root_native
+    if qt_record is not None:
+        exact['qt_refresh'] = qt_record
     (kit / 'EXACT_INPUTS.json').write_text(json.dumps(exact, indent=2) + '\n')
     for name in ('REDISTRIBUTION.md', 'BUILD_AND_REPLACEMENT.md'):
         shutil.copyfile(ROOT / (f'docs/releases/{version}-stable.md' if name == 'BUILD_AND_REPLACEMENT.md' else 'docs/windows-preview/REDISTRIBUTION.md'), kit / name)
