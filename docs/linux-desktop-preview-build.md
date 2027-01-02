@@ -60,7 +60,7 @@ that is provenance, not a promise that this private image is downloadable.
 The legacy `Containerfile.qt-runtime-layer` references a local historical image;
 use the self-contained `Containerfile.ubuntu24` for a fresh environment instead.
 
-`package_linux/native-inputs.json` pins Python 3.14.7, Tesseract 5.5.3 and
+`package_linux/native-inputs.json` pins Python 3.14.7, Tesseract 5.5.7 and
 Leptonica 1.87.0 archives and SHA-256 values. Copy those three files and
 `package_fedora/requirements-build-lock.txt` into a new container build context:
 
@@ -71,7 +71,7 @@ buildroot=$(mktemp -d "${TMPDIR:-/tmp}/dlms-preview-build.XXXXXXXX")
 mkdir "$buildroot/context"
 cp package_linux/Containerfile.ubuntu24 "$buildroot/context/Containerfile"
 cp package_fedora/requirements-build-lock.txt "$buildroot/context/"
-cp inputs/Python-3.14.7.tar.xz inputs/tesseract-5.5.3.tar.gz \
+cp inputs/Python-3.14.7.tar.xz inputs/tesseract-5.5.7.tar.gz \
    inputs/leptonica-1.87.0.tar.gz "$buildroot/context/"
 podman build -t localhost/dlms-preview-build -f "$buildroot/context/Containerfile" \
   "$buildroot/context"
@@ -83,6 +83,32 @@ mirrors and build compilers can produce different bytes. For exact source/versio
 replacement use the supplied `.dsc`, original archives, Ubuntu patches and
 `debian/rules`; run `dpkg-source -x package.dsc` and satisfy its declared build
 dependencies. The preview does not claim bit-reproducible apt, wheels or vendor Qt.
+
+### Exact native security inputs for a pinned producer
+
+The verified 5.5.7 upstream tag is recorded in
+`package_linux/native-security-inputs.json`; the ordinary source archive pinned
+above has the same file contents and executable bits as the signed Git source
+used to build the OCR donor. Reuse the qualified Ubuntu 24.04 tool layer with
+Leptonica 1.87.0, no host CPU tuning, no training tools, and no network or host
+installation for the component build. Keep the trusted English traineddata and
+TSV configuration byte-identical. The Ubuntu 24.04 donor is used for both
+Ubuntu Originals and the Linux Desktop AppImage only after target ABI and OCR
+checks.
+
+For Ubuntu 24.04 and 26.04 use the target-specific signed archive `libtiff6`
+binary listed with its matching original source, Debian patch archive and
+`.dsc` in that manifest. Verify the signed archive indexes and exact SHA-256
+values before using them. In a disposable pinned build environment, extract
+the package and bind the exact library over the existing target library
+during freezing; never install the package into the host. Check the actual
+emitted TIFF, Tesseract, Leptonica and language-model hashes, SONAME/NEEDED,
+runtime symbol floors and benign OCR in each target. The independent hashed
+Pillow wheel TIFF library is not replaced by this system-library update.
+Keep these new source/notice materials distinct from historical donors; retain
+earlier supplier links only for unchanged matched components. Do not claim
+bit-for-bit re-creation of the original tool-layer build.
+
 
 Active pins include PySide/Qt 6.11.2, pypdf 6.20.1, pypdfium2 5.14.0 (PDFium
 156.0.8076.0), Werkzeug 3.1.9, Waitress 3.0.2, pip 26.2 and PyInstaller 6.22.2.
