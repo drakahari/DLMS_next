@@ -107,6 +107,10 @@ def orchestrate(args, *, root=ROOT):
     if output.exists():
         raise ReleaseError(f"Refusing to replace existing release output: {output}")
     bundle = args.ocr_bundle.resolve()
+    source_built_windows = (native_target == "windows-x86_64"
+                            and (root / "package_windows/ocr-source-lock.json").is_file())
+    if source_built_windows and args.prepare_ocr:
+        raise ReleaseError("Prepare the reviewed Windows OCR source build separately before freezing")
     environment = os.environ.copy()
     environment["DLMS_TESSERACT_BUNDLE_ROOT"] = str(bundle)
     run_stage("dependency preflight", [sys.executable, "-B", root / "tools/check_release_dependencies.py"],
@@ -123,6 +127,11 @@ def orchestrate(args, *, root=ROOT):
         bundle_command.append("--validate-only")
     run_stage("OCR bundle preparation" if args.prepare_ocr else "OCR bundle validation",
               bundle_command, root=root, environment=environment)
+    if source_built_windows:
+        run_stage("Windows source-built OCR inventory",
+                  [sys.executable, "-B", "-m", "package_windows.prepare_ocr_source",
+                   "verify", "--bundle", bundle, "--form", "prepared"],
+                  root=root, environment=environment)
     output.parent.mkdir(parents=True, exist_ok=True)
     # Same filesystem as final output permits atomic promotion of the entire
     # accepted package/checksum/report directory. Failure publishes nothing.
