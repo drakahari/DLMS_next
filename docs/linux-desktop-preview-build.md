@@ -105,6 +105,18 @@ during freezing; never install the package into the host. Check the actual
 emitted TIFF, Tesseract, Leptonica and language-model hashes, SONAME/NEEDED,
 runtime symbol floors and benign OCR in each target. The independent hashed
 Pillow wheel TIFF library is not replaced by this system-library update.
+
+The separate Fedora-compatible 5.5.7 helper is statically built from the same
+signed source with archive and curl disabled. Fedora's prior OCR engine lacked
+archive support, and DLMS never uses remote images or user-selected model
+files. The supported fixed local PNG/JPEG/WebP, rendered PDF, matching row
+retry, trusted English/TSV, timeout and cancellation paths are independently
+tested inside both exact pinned Fedora userspaces. Keep native Fedora
+Leptonica/TIFF and other distributor runtime libraries; do not substitute
+Ubuntu libraries or remove unrelated DLMS curl consumers. Verify no old
+libtesseract is retained in the final frozen OCR closure. This is an internal
+local OCR helper, not a general-purpose network-enabled command-line tool.
+
 Keep these new source/notice materials distinct from historical donors; retain
 earlier supplier links only for unchanged matched components. Do not claim
 bit-for-bit re-creation of the original tool-layer build.

@@ -53,7 +53,53 @@
         "bytes": 11358,
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       }
-    ]
+    ],
+    "fedora_local_only_donor": {
+      "executable": {
+        "filename": "tesseract",
+        "bytes": 4951288,
+        "sha256": "dbc72e9fd0635a2e5f465878ec15635c17bf3f55f37d820a03264963ef4d7dd1"
+      },
+      "build_configuration": [
+        "-DBUILD_SHARED_LIBS=OFF",
+        "-DBUILD_TRAINING_TOOLS=OFF",
+        "-DBUILD_TESTS=OFF",
+        "-DENABLE_NATIVE=OFF",
+        "-DDISABLE_ARCHIVE=ON",
+        "-DDISABLE_CURL=ON"
+      ],
+      "scope": "Internal DLMS local OCR helper only; all supported local PNG/JPEG/WebP, PDF-rendered image, matching row retry and timeout/cancel paths retain local eng/TSV. Do not substitute Ubuntu Leptonica or remove unrelated app curl consumers.",
+      "native_targets": {
+        "44": {
+          "native_leptonica_sha256": "27f70f645a88e57cc5be893913933c8bd3a92de934093f5d8d5f82ccf5fb6c63",
+          "native_tiff_sha256": "df574e48510f4f1442d584029da3cb62337b9a190ef5772ce8a4441daf0f111d",
+          "component_helper_receipt": {
+            "filename": "helper-result.json",
+            "bytes": 255,
+            "sha256": "3147d82b42d872ec40bd43aada24919c830d071a626daf8c22d873aaa8453233"
+          },
+          "actual_dependency_resolution": {
+            "filename": "ldd.txt",
+            "bytes": 1094,
+            "sha256": "d0f6336c134ea7569afdac0a59830394e284f94aacfe8df489e4d71acef703f5"
+          }
+        },
+        "45": {
+          "native_leptonica_sha256": "7cb2c9679340b8a1ad90340c0384a8cf951c61e56f4c48a550a299a46c218a09",
+          "native_tiff_sha256": "82880a014a9d8876ca4b3a71caf994ca17dc838a468f4180144845f42082b287",
+          "component_helper_receipt": {
+            "filename": "helper-result.json",
+            "bytes": 255,
+            "sha256": "3147d82b42d872ec40bd43aada24919c830d071a626daf8c22d873aaa8453233"
+          },
+          "actual_dependency_resolution": {
+            "filename": "ldd.txt",
+            "bytes": 1094,
+            "sha256": "44c3cdc7f7d316ee6c3aef0ff639616966cab36ea87ebc322e00142b2da66f5d"
+          }
+        }
+      }
+    }
   },
   "ubuntu_tiff": {
     "24.04": {
