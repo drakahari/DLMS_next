@@ -38,3 +38,45 @@ No legal clearance, public-download readiness or new platform qualification is
 claimed. Preserve private source/asset evidence until qualified review resolves
 specific uncertainties. Publication requires approval of the exact snapshot;
 making a public branch or PR already exposes its contents.
+
+## Fresh dependency security and recipient identity gate
+
+Repeat this gate for **every candidate release** before public distribution,
+even when application changes are small and the native supplier bytes are
+unchanged. A previous release's advisory review does not remain current.
+Complete it locally and retain a dated private receipt. Do not add hosted CI
+jobs, network-triggered workflows or automatic publication for this check.
+
+1. Bind the exact source commit/tree, all runtime/build lock SHA-256 values,
+   each proposed archive/inner executable and the installed/frozen component
+   inventory. Query current vulnerability data for exact Python and vendored
+   JavaScript versions (e.g. pinned `pip-audit`, or a documented equivalent OSV
+   query). Record query date, result, coverage limits and primary advisories.
+   If a tool is unavailable, state that explicitly rather than report a pass.
+2. Check the *actual* frozen native component versions and supplier bytes:
+   Qt/PySide/Shiboken, Qt WebEngine/PDF and its Chromium security backport,
+   WebView2 runtime prerequisite, Tesseract/Leptonica and traineddata, PDFium,
+   Pillow and its native image components, Python/OpenSSL and relevant linked
+   libraries. On Qt products call `qWebEngineVersion()`,
+   `qWebEngineChromiumVersion()` and `qWebEngineChromiumSecurityPatchVersion()`
+   in the actual retained runtime. A package label, Chromium user-agent or
+   artifact checksum alone does not establish that security patch level.
+   For distribution-backported native libraries use the exact distro package
+   release and official advisory, not merely an upstream version string.
+3. Separate an affected package/version from demonstrated application
+   reachability. Record mitigations, patched alternatives and residual risk.
+   A verified applicable finding requires a targeted update and requalification
+   or an explicit owner decision on a documented exception; a risk exception
+   must not be relabeled as no findings. Missing evidence remains unresolved.
+4. Reconcile every final recipient asset independently: exact application
+   commit/tree/version and any approved packaging-child distinction must agree
+   in build-info, both embedded and companion `EXACT_INPUTS.json`, source maps,
+   source/notice manifests, source archives, checksum index and real extracted
+   payload. Use a read-only independent identity/checksum checker, not only a
+   producer report; reject stale first-party metadata or unexplained differences.
+   Retained donor archives are valid only for exact unchanged mapped components;
+   changed native components require matching source/notice and replacement
+   materials. Retain the local checker result and final artifact digests.
+5. Run the affected native functional and replacement/rollback qualification
+   against the exact frozen outputs. Keep unpublished staging and prior stable
+   products distinct; approval of private testing is not approval to publish.
