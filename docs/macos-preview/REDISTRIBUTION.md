@@ -15,7 +15,7 @@ modules. Seven unused GPL/commercial Qt families are excluded using Mac
 framework/dylib/binding/QML names, with retained load-command dependency checks.
 Quick/QML/WebEngine support remains. The exact official Qt/PySide 6.12.1 and separate QtWebEngine 6.140.0
 source companions, Qt license texts, wheel SBOMs and Chromium third-party notices
-must accompany the refreshed payload. The Desktop wheel requires macOS 14 or newer.
+must accompany the refreshed payload. The Desktop wheel requires at least macOS 14.4 in the engine/helper binaries (the wheel tag says macOS 14.0; the existing qualified bundle floor remains 26.6.2).
 Source/notice supersets do not imply that every named upstream module is shipped.
 If the refreshed wheel retains standalone shared FFmpeg libraries, verify the
 exact version, actual arm64 configure options, license and separate corresponding

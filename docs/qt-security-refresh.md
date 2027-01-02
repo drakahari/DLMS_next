@@ -24,7 +24,7 @@ restrictions remain unchanged. Windows retains its established protected native
 Evergreen WebView2 renderer; the bundled Qt libraries must still be inventoried.
 The Linux wheel ABI floor is manylinux_2_34, with the existing Ubuntu 24.04
 producer retaining its glibc2.39 qualification; Apple Silicon Desktop now
-requires macOS 14 or newer (the Original executable is a separate product).
+requires at least macOS 14.4 in the engine/helper binaries (the wheel tag says macOS 14.0; the existing qualified bundle floor remains 26.6.2) (the Original executable is a separate product).
 
 For distribution, preserve the LGPL/other applicable notices, library replacement
 rights, exact Qt 6.12.1/PySide 6.12.1 and **separate** QtWebEngine 6.140.0

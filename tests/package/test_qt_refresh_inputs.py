@@ -55,3 +55,20 @@ def test_notice_collector_verifies_inputs_and_preserves_texts(tmp_path, monkeypa
     assert not (tmp_path/'rejected').exists()
     with pytest.raises(ValueError,match='Unsafe'):
         materials.notice_path('../outside')
+
+
+def test_graphs2d_is_the_existing_unused_family_not_a_wildcard():
+    from package_fedora.minimal_bundle import exclusion, prune
+    from package_macos.preview_bundle import exclusion as mac_exclusion
+    from package_windows_webview2.preview_bundle import exclusion as win_exclusion
+    library = ('PySide6/Qt/lib/libQt6Graphs2DImpl.so.6','lib','BINARY')
+    plugin = ('PySide6/Qt/qml/QtGraphs2D/impl/libqtgraphs2dimplplugin.so','plugin','BINARY')
+    kept, _, removed=prune([library,plugin],[],lambda source: ['libQt6Graphs2DImpl.so.6'] if source=='plugin' else [])
+    assert not kept and len(removed)==2
+    for check in (exclusion,mac_exclusion,win_exclusion):
+        assert check('PySide6/Qt/qml/QtGraphs2D/impl/qmldir')
+        assert not check('PySide6/Qt/qml/QtGraphs2DExtra/qmldir')
+        assert not check('PySide6/Qt/qml/QtQuick/Controls/qmldir')
+    protected=('PySide6/Qt/lib/libQt6WebEngineCore.so.6','required','BINARY')
+    with pytest.raises(ValueError,match='Unexpected retained dependency'):
+        prune([library,protected],[],lambda source: ['libQt6Graphs2DImpl.so.6'] if source=='required' else [])
