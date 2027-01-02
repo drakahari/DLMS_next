@@ -69,19 +69,16 @@ def app_inventory(app):
 def prepare_materials(stage, inputs, cache, source, patch, candidate):
     from tools.prepare_ocr_bundle import BundleSources, prepare_bundle
     from package_macos.preview_materials import prepare, verify
-    executable = Path('/opt/homebrew/bin/tesseract').resolve(strict=True)
-    tessdata = Path('/opt/homebrew/share/tessdata').resolve(strict=True)
-    prefix = Path('/opt/homebrew/Cellar/leptonica')
-    libraries = sorted(prefix.glob('*/lib/libleptonica.*.dylib'))
-    if len(libraries) != 1:
-        raise ValueError('Select an unambiguous installed Leptonica source before packaging')
-    header = (libraries[0].parents[1] / 'include/leptonica/allheaders.h').read_text()
-    license_file = stage / 'leptonica-LICENSE.txt'
-    license_file.write_text(header[:header.index('*/') + 2] + '\n')
-    tesseract_license = executable.parents[1] / 'LICENSE'
-    ocr = prepare_bundle(BundleSources('macos', executable, tessdata,
-                         tesseract_license, tesseract_license, license_file),
+    from package_macos.source_built_ocr import verify_source_built_ocr
+    root = verify_source_built_ocr(cache)
+    ocr = prepare_bundle(BundleSources('macos', root / 'bin/tesseract', root / 'tessdata',
+                         root / 'licenses/tesseract-LICENSE.txt', root / 'licenses/tessdata-LICENSE.txt',
+                         root / 'licenses/leptonica-LICENSE.txt'),
                          stage / 'ocr', repository_root=ROOT)
+    # Bind the exact prepared pair and other OCR files after the existing copy.
+    for input_path in root.rglob('*'):
+        if input_path.is_file() and digest(input_path) != digest(ocr / input_path.relative_to(root)):
+            raise ValueError('Copied Mac OCR source-built input differs from the verified cache')
     notices, native = prepare(stage, inputs, cache, source=source, patch=patch, candidate=candidate)
     # Check the packaged language model against the source companion inventory.
     model=native['english_model']

@@ -18,25 +18,25 @@ class ReleaseDocumentationTests(unittest.TestCase):
 
         version = re.search(r'^APP_VERSION = "([^"]+)"$', app_source, re.MULTILINE)
         self.assertIsNotNone(version)
-        self.assertEqual(version.group(1), "3.4.0")
+        self.assertEqual(version.group(1), "3.4.1")
         # These exact public package identities do not depend on the source
         # version string or on historical layout entries for earlier assets.
         guide = (ROOT / "docs/choose-your-dlms.md").read_text(encoding="utf-8")
-        self.assertIn("**DLMS 3.4.0** · Original and Desktop.", readme)
+        self.assertIn("**DLMS 3.4.1** · Original and Desktop.", readme)
         self.assertIn("not the protected default branch or unreleased source changes", readme)
         self.assertIn("promise that later source edits are included", guide)
-        self.assertIn("Original DLMS 3.4.0 stable", readme)
-        self.assertIn("DLMS Desktop 3.4.0 stable", readme)
+        self.assertIn("Original DLMS 3.4.1 stable", readme)
+        self.assertIn("DLMS Desktop 3.4.1 stable", readme)
         assets = {
-            "v3.4.0": (
-                "DLMS-3.4.0-fedora44-x86_64.tar.gz", "DLMS-3.4.0-fedora45-x86_64.tar.gz", "DLMS-3.4.0-ubuntu24.04-x86_64.tar.gz",
-                "DLMS-3.4.0-ubuntu26.04-x86_64.tar.gz", "DLMS-3.4.0-windows11-x86_64.zip",
-                "DLMS-3.4.0-macos-arm64.zip",
+            "v3.4.1": (
+                "DLMS-3.4.1-fedora44-x86_64.tar.gz", "DLMS-3.4.1-fedora45-x86_64.tar.gz", "DLMS-3.4.1-ubuntu24.04-x86_64.tar.gz",
+                "DLMS-3.4.1-ubuntu26.04-x86_64.tar.gz", "DLMS-3.4.1-windows11-x86_64.zip",
+                "DLMS-3.4.1-macos-arm64.zip",
             ),
-            "desktop-v3.4.0-windows": ("DLMS-Desktop-WebView2-Windows-x86_64-windows-340-stable1-Setup.exe",),
-            "desktop-v3.4.0-macos": ("DLMS-Desktop-3.4.0-macos-arm64.dmg",),
-            "desktop-v3.4.0-linux": (
-                "DLMS-Desktop-3.4.0-linux-x86_64.AppImage",
+            "desktop-v3.4.1-windows": ("DLMS-Desktop-WebView2-Windows-x86_64-windows-341-stable1-Setup.exe",),
+            "desktop-v3.4.1-macos": ("DLMS-Desktop-3.4.1-macos-arm64.dmg",),
+            "desktop-v3.4.1-linux": (
+                "DLMS-Desktop-3.4.1-linux-x86_64.AppImage",
             ),
         }
         downloads = readme.split("## ⬇️ Download Original DLMS", 1)[1].split("## 🛠️ What changed in", 1)[0]
@@ -49,6 +49,29 @@ class ReleaseDocumentationTests(unittest.TestCase):
                 self.assertIn(f"releases/download/{tag}/SHA256SUMS.txt)", downloads)
                 for asset in names:
                     self.assertIn(f"releases/download/{tag}/{asset})", downloads)
+        # The current public-facing links change, but the prior release and
+        # historic navigation remain available rather than silently relabeled.
+        self.assertIn("docs/releases/3.4.0.md", readme)
+        self.assertIn("docs/releases/3.4.1.md", readme)
+        for old_tag in ("v3.4.0", "desktop-v3.4.0-linux", "desktop-v3.4.0-windows", "desktop-v3.4.0-macos"):
+            self.assertIn(f"releases/tag/{old_tag})", readme)
+        for old_anchor in ("-download-original-dlms-340", "-download-dlms-desktop-340"):
+            self.assertIn(f'id="{old_anchor}"', readme)
+        notes = (ROOT / "docs/releases/3.4.1.md").read_text(encoding="utf-8")
+        self.assertIn("schema 14 is unchanged", " ".join(notes.replace("**", "").split()))
+        self.assertIn("GHSA-rr9w-vmjp-9cg9", notes)
+        self.assertIn("Pillow", notes)
+        self.assertIn("**Current release:** 3.4.1 is published in all four release families.", readme)
+        self.assertNotIn("**Publication pending:**", readme + notes)
+        for ref in ("v3.4.1", "desktop-v3.4.1-linux", "desktop-v3.4.1-windows",
+                    "desktop-v3.4.1-macos", "v3.4.1-macos-original-packaging"):
+            self.assertIn(f"tree/{ref})", notes)
+        for commit in ("b1434fa345420a7b987b7ae01c93faf49fa7b646",
+                       "d623928770f99bc661ed904991bc2ba12567e66e",
+                       "f793e1f71dacfd941e33f9c3dcd6e2039721af7b",
+                       "950e82692340a8a225cf03becececf0503eba738"):
+            self.assertIn(commit, notes)
+
         self.assertIn("06416f473814b7860063d96b7e88b6f500d7e1d7", readme)
         self.assertIn("40f7f11e5be8a15cc8d60f06c2843515f397d633", readme)
         self.assertIn("docs/user-manual/README.md", readme)
@@ -125,12 +148,12 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertNotIn("currently 3.3.0", security)
         self.assertIn("Latest published release | Security reports accepted", security)
         self.assertIn("Current development branch | Development source; reports accepted", security)
-        self.assertIn("releases/tag/v3.4.0", security)
+        self.assertIn("releases/tag/v3.4.1", security)
         self.assertNotIn("Pre-release; reports accepted", security)
         self.assertTrue((ROOT / "docs/releases/3.2.2.md").is_file())
 
     def test_release_metadata_and_help_use_the_final_display_version(self):
-        version = "3.4.0"
+        version = "3.4.1"
         self.assertIn(f"Reproducible DLMS {version} runtime environment.", (ROOT / "requirements-lock.txt").read_text(encoding="utf-8"))
         self.assertIn(f"Canonical DLMS {version} maintenance build tools.", (ROOT / "requirements-build.txt").read_text(encoding="utf-8"))
         for path in (ROOT / "static").glob("*.html"):
@@ -227,7 +250,7 @@ class ReleaseDocumentationTests(unittest.TestCase):
         ):
             with self.subTest(artifact_name=artifact_name):
                 self.assertIn(artifact_name, procedure)
-        appimage_name = "DLMS-Desktop-3.4.0-linux-x86_64.AppImage"
+        appimage_name = "DLMS-Desktop-3.4.1-linux-x86_64.AppImage"
         self.assertIn(appimage_name, readme)
         self.assertNotIn("DLMS-3.2.2-linux-x86_64.AppImage", readme)
         self.assertNotIn("DLMS-3.3.1-linux-x86_64.AppImage", readme)
@@ -262,10 +285,10 @@ class ReleaseDocumentationTests(unittest.TestCase):
         for name in final_packages:
             with self.subTest(name=name):
                 if "omarchy" not in name:
-                    self.assertIn(name.replace("3.3.0", "3.4.0"), readme)
+                    self.assertIn(name.replace("3.3.0", "3.4.1"), readme)
                 self.assertIn(name, procedure)
                 if "omarchy" not in name:
-                    self.assertIn(name.replace("3.3.0", "3.4.0"), package_readme)
+                    self.assertIn(name.replace("3.3.0", "3.4.1"), package_readme)
         self.assertNotIn("DLMS-3.3.1-omarchy", package_readme)
         self.assertIn("README.txt", procedure)
         self.assertIn("sample_quiz.txt", procedure)
@@ -356,7 +379,7 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertIn("console=False", spec)
         self.assertIn('codesign_identity=None', spec)
 
-        self.assertIn("DLMS-3.4.0-macos-arm64.zip", readme)
+        self.assertIn("DLMS-3.4.1-macos-arm64.zip", readme)
         self.assertIn("https://github.com/drakahari/DLMS_next#downloads", getting_started)
         self.assertIn("Apple Silicon ZIP for Original DLMS", getting_started)
         self.assertNotIn("DLMS-3.2.2-macos-arm64.zip", getting_started)
@@ -383,9 +406,9 @@ class ReleaseDocumentationTests(unittest.TestCase):
         metadata = {"SPEC": str(ROOT / "DLMS.spec")}
         exec(compile(metadata_source, "DLMS.spec metadata", "exec"), metadata)
 
-        self.assertEqual(metadata["app_release_version"], "3.4.0")
-        self.assertEqual(metadata["app_bundle_version"], "3.4.0")
-        self.assertEqual(metadata["app_bundle_build_version"], "3.4.0")
+        self.assertEqual(metadata["app_release_version"], "3.4.1")
+        self.assertEqual(metadata["app_bundle_version"], "3.4.1")
+        self.assertEqual(metadata["app_bundle_build_version"], "3.4.1")
         self.assertIn("version=app_bundle_version", spec)
         self.assertIn('"CFBundleVersion": app_bundle_build_version', spec)
         self.assertIn('bundle_identifier="io.github.drakahari.DLMS"', spec)

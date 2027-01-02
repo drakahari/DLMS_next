@@ -5,15 +5,15 @@ and ICON_PROVENANCE.md. Third-party software keeps its own terms. This is a
 technical redistribution record, not legal certification. The exact Windows
 input mapping is EXACT_INPUTS.json; SOURCE_MATERIALS.json binds companion files.
 
-Qt/PySide/Shiboken 6.11.2 use the available LGPL route for retained runtime modules.
+Qt/PySide/Shiboken 6.12.1 and split Qt WebEngine/PDF 6.140.0 use the available LGPL route for retained runtime modules.
 The seven unused GPL/commercial Qt families from the Linux review are excluded
 with Windows DLL/QML names and retained PE-import checks. Qt Widgets/native
-controls and fallback WebEngine support remain bundled; WebView2 renders the
-Windows UI. Keep all Qt/PySide/Chromium licenses and corresponding source,
+controls and Qt WebEngine libraries remain bundled, but protected Evergreen
+WebView2 renders the Windows UI; there is no renderer fallback. Keep all Qt/PySide/Chromium licenses and corresponding source,
 including optional upstream notices as a source superset. Do not infer that all
-upstream modules named in notices are executable inputs. Official Qt/PySide
-sources and Chromium patch-level metadata are reused from the verified Linux
-preview, not Ubuntu binary inventories or its AppImage runtime.
+upstream modules named in notices are executable inputs. Current official Qt/PySide 6.12.1 and separate QtWebEngine 6.140.0 sources,
+wheel SBOMs and Chromium patch-level metadata must match the retained Windows
+libraries, not the old Qt donor, Ubuntu binary inventories or AppImage runtime.
 
 Windows Tesseract5.5.3 is an independently usable command-line program invoked
 through files/TSV, not an OCR library loaded into DLMS. Its conda-forge closure

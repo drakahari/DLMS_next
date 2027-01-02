@@ -20,7 +20,10 @@ not course grades, diagnoses, or permanent judgments about what you know.
 
 Use **Prepare AI Study Package** to turn verified recorded missed responses from
 one or more selected original subject folders into one local Markdown file.
-A later correct response is useful evidence, not proof of mastery. Folder
+Verified original and generated/mixed practice outcomes are counted separately;
+qualifying historical Study misses remain separate review priorities, not
+verified grading versions or proof of mastery. A later correct response is
+useful evidence, not proof of mastery. Folder
 visibility and Learning Scope do not change this explicit export selection.
 For the compact dropdown, preview, tutor prompt and privacy steps see
 [Prepare an AI Study Package](12-external-ai-workflows.md#prepare-an-ai-study-package).

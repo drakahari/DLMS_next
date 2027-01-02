@@ -15,8 +15,11 @@ python app.py
 ```
 
 On Windows activate with `.venv\Scripts\activate`. Compatible dependency ranges
-are in `requirements.txt`. The 3.4.0 release retains the 3.3.13 runtime
-pins in `requirements-lock.txt`. Dependency advisories must be monitored; source or packaging changes require separate qualification. Use a
+are in `requirements.txt`. The 3.4.1 application retains the runtime pins in `requirements-lock.txt`; Desktop
+and target-specific native components use reviewed packaging inputs. The
+[3.4.1 dependency review](releases/3.4.1.md#targeted-security-component-maintenance)
+records the refreshed components and remaining Pillow advisory exception.
+Dependency advisories must be monitored; source or packaging changes require separate qualification. Use a
 disposable profile with synthetic data. Source OCR needs the local dependencies
 in [OCR packaging](OCR_PACKAGING.md); packaged apps already carry their OCR runtime.
 
@@ -55,7 +58,7 @@ select the actual platform and exact source.
 
 ```sh
 python -m pip install -r requirements-build.txt
-python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.4.0
+python tools/build_native_release.py --target fedora44-x86_64 --expected-commit FULL_40_CHARACTER_RELEASE_COMMIT --expected-version 3.4.1
 ```
 
 Build natively in isolated paths. For Mac diagnosis, the native

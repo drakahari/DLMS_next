@@ -5,19 +5,19 @@ Choose your edition first: **browser-based DLMS** opens your preferred browser;
 Both can be used locally. See [Choose your DLMS](../choose-your-dlms.md) for
 published downloads and platform-specific instructions.
 
-The examples below use 3.4.0 package identities. Use the package README
-and checksums from the release you actually install. 3.4.0 retains schema 14;
+The examples below use the published 3.4.1 package identities. Use the package README
+and checksums from the release you actually install. 3.4.1 retains schema 14;
 a valid schema 14 profile needs no new migration. For older schemas, follow the
 [offline upgrade and rollback guidance](17-maintenance-backup-and-data-management.md).
 
-For **Desktop 3.4.0**, follow the edition guide’s
+For **Desktop 3.4.1**, follow the edition guide’s
 [Windows installer](../choose-your-dlms.md#install-and-open-desktop-on-windows),
 [Linux AppImage](../choose-your-dlms.md#open-desktop-on-linux), or
 [Apple Silicon DMG](../choose-your-dlms.md#install-and-open-desktop-on-mac)
 instructions. The normal first launch manages the Local profile; do not substitute
 an Original executable in a Desktop launcher.
 
-The commands below are for **Original DLMS 3.4.0**. Its native package contains
+The commands below are for **Original DLMS 3.4.1**. Its native package contains
 the local app and OCR runtime; you do not need Python, a separate database
 server, or a system Tesseract installation. For contributor setup, see
 [Running from source](#running-from-source). The source checkout is separate
@@ -26,16 +26,16 @@ from a published package.
 ## Choose the correct package
 
 DLMS native packages are target-specific. Download the package whose name
-matches your system from the [Original 3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0).
+matches your system from the [Original 3.4.1 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.1).
 
 | Platform | Package |
 | --- | --- |
-| Fedora 44, x86-64 | `DLMS-3.4.0-fedora44-x86_64.tar.gz` |
-| Fedora 45, x86-64 | `DLMS-3.4.0-fedora45-x86_64.tar.gz` |
-| Ubuntu 24.04, x86-64 | `DLMS-3.4.0-ubuntu24.04-x86_64.tar.gz` |
-| Ubuntu 26.04, x86-64 | `DLMS-3.4.0-ubuntu26.04-x86_64.tar.gz` |
-| Windows 11, x86-64 | `DLMS-3.4.0-windows11-x86_64.zip` |
-| macOS Apple Silicon, arm64 | `DLMS-3.4.0-macos-arm64.zip` |
+| Fedora 44, x86-64 | `DLMS-3.4.1-fedora44-x86_64.tar.gz` |
+| Fedora 45, x86-64 | `DLMS-3.4.1-fedora45-x86_64.tar.gz` |
+| Ubuntu 24.04, x86-64 | `DLMS-3.4.1-ubuntu24.04-x86_64.tar.gz` |
+| Ubuntu 26.04, x86-64 | `DLMS-3.4.1-ubuntu26.04-x86_64.tar.gz` |
+| Windows 11, x86-64 | `DLMS-3.4.1-windows11-x86_64.zip` |
+| macOS Apple Silicon, arm64 | `DLMS-3.4.1-macos-arm64.zip` |
 
 The Linux packages are built and tested separately for their named
 distributions; one Linux archive is not a universal build. The documented
@@ -53,7 +53,7 @@ or transferring the package between computers.
 3. Run the executable for that package. For example:
 
    ```text
-   ./DLMS-3.4.0-fedora44-x86_64
+   ./DLMS-3.4.1-fedora44-x86_64
    ```
 
 The archive preserves the executable permission. If another transfer method
@@ -64,7 +64,7 @@ try again. Do not substitute a package built for a different Linux target.
 
 1. Extract the ZIP archive; do not run the application from inside the ZIP.
 2. Open the extracted, versioned package folder.
-3. Double-click `DLMS-3.4.0-windows11-x86_64.exe`.
+3. Double-click `DLMS-3.4.1-windows11-x86_64.exe`.
 
 The current Windows package is unsigned. Microsoft Defender SmartScreen may
 therefore warn on first launch. First confirm that the archive came from the
@@ -76,7 +76,7 @@ use **More info** and **Run anyway** if Windows offers those choices.
 The macOS ZIP contains `DLMS.app`, `README.txt`, and `sample_quiz.txt` directly
 at the archive root. There is no extra versioned wrapper around the app.
 
-1. Extract `DLMS-3.4.0-macos-arm64.zip`.
+1. Extract `DLMS-3.4.1-macos-arm64.zip`.
 2. Drag `DLMS.app` into `/Applications`.
 3. Open `DLMS.app` in Finder or Applications.
 

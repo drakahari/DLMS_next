@@ -13,7 +13,7 @@ from dlms.runtime import (
 )
 
 APP_NAME = "DLMS"
-APP_VERSION = "3.4.0"
+APP_VERSION = "3.4.1"
 
 # Handle the Original command line before importing Flask or touching a
 # profile. Desktop and WSGI import this module and keep normal initialization.
@@ -2564,11 +2564,12 @@ def _restore_operation_checkpoint(_stage, _journal):
     return _restore_service.restore_operation_checkpoint(_stage, _journal)
 
 
-def _write_restore_operation_journal(path, journal):
+def _write_restore_operation_journal(path, journal, *, initial=False):
     return _restore_service.write_restore_operation_journal(
         path,
         journal,
         fsync_directory=_fsync_quiz_publication_directory,
+        initial=initial,
     )
 
 
@@ -6151,6 +6152,7 @@ def make_safe_anki_deck_name(name, fallback="DLMS Anki Deck"):
 def _load_anki_study_export_selection(quiz_id, question_numbers):
     conn = get_db()
     cur = conn.cursor()
+    cur.execute("BEGIN")  # Use one saved-question snapshot across all selected cards.
 
     quiz_row = cur.execute(
         """
@@ -6167,7 +6169,7 @@ def _load_anki_study_export_selection(quiz_id, question_numbers):
 
     questions = cur.execute(
         """
-        SELECT id, question_number, question_text
+        SELECT id, question_number, question_text, question_type, matching_direction
         FROM questions
         WHERE quiz_id = ?
         ORDER BY question_number, id
@@ -6182,6 +6184,10 @@ def _load_anki_study_export_selection(quiz_id, question_numbers):
             continue
 
         question = questions[question_index]
+        if question["question_type"] == "matching":
+            front, back = _anki_service.matching_anki_text(cur, question)
+            deck_rows.append({"front": front, "back": back})
+            continue
         choices = cur.execute(
             """
             SELECT label, text, is_correct
@@ -6833,6 +6839,7 @@ app.register_blueprint(create_exam_plan_blueprint(ExamPlanDependencies(
 
 def _ai_study_package_snapshot(folder_keys):
     """Keep registry and database evidence consistent without writing either."""
+    import hashlib
     from dlms.services import ai_study_package as package
 
     with registry_lock:
@@ -6851,11 +6858,15 @@ def _ai_study_package_snapshot(folder_keys):
             chosen = package.selected_folders(choices, folder_keys)
             report, seal = None, None
             if chosen is not None:
-                seal = package.scope_seal(chosen)
-                report = package.Evidence(cur, chosen, {
+                evidence = package.Evidence(cur, chosen, {
                     "registry": registry, "data_folder": DATA_FOLDER, "quiz_folder": QUIZ_FOLDER,
                     "artifact_names": _quiz_artifact_names,
-                }).report()
+                })
+                report = evidence.report()
+                # A historical receipt may change without changing the visible
+                # document (old selected labels are deliberately not exported).
+                # Bind its private proof to the same read-only preview snapshot.
+                seal = hashlib.sha256(package.scope_seal(chosen) + evidence.historical_seal.digest()).digest()
             prompt = cfg.get("ai_study_package_prompt_template", package.DEFAULT_PROMPT)
             return choices, report, prompt, seal
         finally:

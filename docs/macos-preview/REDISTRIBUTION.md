@@ -10,21 +10,25 @@ EXACT_INPUTS.json binds the actual Apple Silicon wheels and native producers;
 MANIFEST.json binds the notice kit. Do not substitute Linux ELF/Ubuntu/AppImage
 or Windows PE/conda/Microsoft binary mappings for this Mac payload.
 
-Qt/PySide/Shiboken 6.11.2 use the available LGPL route for retained runtime
+Qt/PySide/Shiboken 6.12.1 and split Qt WebEngine/PDF 6.140.0 use the available LGPL route for retained runtime
 modules. Seven unused GPL/commercial Qt families are excluded using Mac
 framework/dylib/binding/QML names, with retained load-command dependency checks.
-Quick/QML/WebEngine support remains. The complete official Qt/PySide source
-companions, Qt license texts and Chromium third-party notices are supplied.
+Quick/QML/WebEngine support remains. The exact official Qt/PySide 6.12.1 and separate QtWebEngine 6.140.0
+source companions, Qt license texts, wheel SBOMs and Chromium third-party notices
+must accompany the refreshed payload. The Desktop wheel requires at least macOS 14.4 in the engine/helper binaries (the wheel tag says macOS 14.0; the existing qualified bundle floor remains 26.6.2).
 Source/notice supersets do not imply that every named upstream module is shipped.
-The wheel also supplies standalone shared FFmpeg7.1.5 libraries under LGPL2.1 or
-later. Their separate official source archive and actual arm64 configure options
-are indexed in the Mac wheel-native companion; Chromium's FFmpeg subtree is not
-substituted for those libraries. Retain its license text and source/download
-reference wherever the application is offered.
+If the refreshed wheel retains standalone shared FFmpeg libraries, verify the
+exact version, actual arm64 configure options, license and separate corresponding
+source archive in the Mac wheel-native companion; Chromium's FFmpeg subtree is
+not a substitute. Retain the matching license/source wherever offered.
 
-Homebrew Python3.14.7, Tesseract5.5.3, Leptonica1.87.0 and their native closure
-have their own exact formula-pinned archives, sanitized producer receipts,
-formula texts, licenses and build patches in the Mac native source companion.
+Homebrew Python3.14.7, Leptonica1.87.0 and their native closure have their
+own exact formula-pinned archives, sanitized producer receipts, formula texts,
+licenses and build patches in the Mac native source companion. Tesseract5.5.7
+is built separately from its verified signed-tag source, not the historical
+Homebrew5.5.3 bottle; the exact paired executable and library, source archive,
+normalized build recipe, donor configuration, licenses and frozen OCR receipt
+are bound by the current Mac native source index.
 The English traineddata input is supplied byte for byte. System macOS libraries
 are prerequisites, not bundled software. Actual libarchive producer features
 disable LZO/nettle; the Windows static-LZO/GPL mapping does not apply here.

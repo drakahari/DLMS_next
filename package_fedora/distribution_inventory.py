@@ -156,7 +156,19 @@ def audit(payload: Path,analysis: Path,pyz: Path,project: Path) -> dict:
         qpart=qt_part(rel)
         if qpart:
             key='qt:'+qpart
-            return key,{'kind':'Qt component/plugin/resource','name':qpart,'version':'6.11.2','chromium_version':'140.0.7339.225' if 'WebEngine' in qpart else None,'origin':'PySide6 6.11.2 wheel RECORD and exact build TOC','license_expression':None,'unresolved':'Module/native third-party license/source selection; see obligations ledger'}
+            # Qt WebEngine/PDF split from the Qt framework in this release. Label
+            # each from the actual selected wheel rather than the old Qt donor.
+            wheel_owner = owners.get(source.resolve()) if source else None
+            distribution = dists.get(wheel_owner, {})
+            split = distribution.get('name', '').lower().replace('_', '-') in {
+                'pyside6-webengine', 'pyside6-pdf'} or 'WebEngine' in qpart or 'Pdf' in qpart
+            return key,{'kind':'Qt component/plugin/resource','name':qpart,
+                'version':'6.140.0' if split else '6.12.1',
+                'chromium_version':'140.0.7339.264' if split else None,
+                'chromium_security_patch':'157.0.8103.50' if split else None,
+                'wheel_distribution':distribution.get('name'), 'wheel_version':distribution.get('version'),
+                'origin':'Selected split PySide6 wheel RECORD and exact build TOC',
+                'license_expression':None,'unresolved':'Module/native third-party license/source selection; see obligations ledger'}
         # Notice paths carry their distribution attribution even though copied
         # from a collected notice directory rather than directly from RECORD.
         prefix='_internal/notices/available-build-texts/wheels/'

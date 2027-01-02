@@ -4,8 +4,11 @@
 
 Security reports are accepted for the latest published DLMS release and the
 current development branch. The [Releases page](https://github.com/drakahari/DLMS_next/releases)
-identifies the latest stable release. The 3.4.0 package release is tracked at
-[DLMS 3.4.0](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0); release availability is determined there.
+identifies the latest stable release. The published current application release is
+[DLMS 3.4.1](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.1), with
+separate platform-specific Desktop release families. The
+[3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) remains
+available in release history.
 Development and unreleased candidate source are not published packages; the
 protected default branch is not the authority for download availability.
 Older releases do not routinely receive separate fixes; a correction may be
@@ -19,6 +22,19 @@ provided only in the next release.
 
 This policy describes maintenance intent, not a response-time or security
 guarantee.
+
+### DLMS 3.4.1 dependency review
+
+3.4.1 refreshes reviewed Qt/Desktop components, native OCR and targeted Ubuntu
+TIFF components; this does not establish blanket security clearance. Pillow
+remains pinned to **13.0.0**. The
+[GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+advisory is a documented, explicitly accepted residual risk as of January 1,
+2027. An official patched compatible wheel was not available at that review,
+and no direct DLMS use of the affected ImageMath path was identified. This is
+not evidence of absence of risk. Recheck when an official update becomes
+available. See the [3.4.1 release notes](docs/releases/3.4.1.md) for the scope
+of these updates and qualification limitations.
 
 ## Reporting a vulnerability
 

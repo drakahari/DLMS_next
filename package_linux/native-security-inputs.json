@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "scope": "Private target-specific security component replay inputs; exact final emitted assets require packaged re-verification",
+  "tesseract": {
+    "version": "5.5.7",
+    "upstream_tag_object": "9971bee93a0e790bdd3d3ec9fc1dc5cd3669648a",
+    "commit": "6c1a8129e2c60544df5234543cdd7c98836b358c",
+    "tree": "5f55f5bc130e83cf4d3f3b0f8f9700c5ee94df28",
+    "source_download": {
+      "url": "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.7.tar.gz",
+      "bytes": 2266908,
+      "sha256": "0894a9a2082a6053a765843bf99802536e3640c8cc859711ae5d4c51bc0b821e"
+    },
+    "build_source_git_archive": {
+      "filename": "tesseract-5.5.7.tar.gz",
+      "bytes": 2266889,
+      "sha256": "75aa3e9a671cb7ed60fd38cf4d88bac65aa0041236da224352b065b4b0338a1f"
+    },
+    "image_id": "sha256:0cbc551e1b75bcd723ebd97289691eac0cf5ee8bd858f129c53cc912ec01ed27",
+    "shared_ubuntu_appimage_donor": {
+      "filename": "tesseract",
+      "bytes": 4961736,
+      "sha256": "01b9db78cba24938dffdf946f83a15a9408a6a4ec93b330bf98493a077a0fdcd"
+    },
+    "leptonica": {
+      "filename": "libleptonica.so.6",
+      "bytes": 3167640,
+      "sha256": "df57d7558451d40e9af5805bf6391f2dd40dfa0335c9e2daca19de10a5cc7932"
+    },
+    "eng_traineddata": {
+      "filename": "eng.traineddata",
+      "bytes": 4113088,
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+    },
+    "tsv": {
+      "filename": "tsv",
+      "bytes": 22,
+      "sha256": "59d079bb75d8b3d7c839a3564580cb559e362c93a9d70f234e421c0c3e767e04"
+    },
+    "licenses": [
+      {
+        "filename": "leptonica-LICENSE.txt",
+        "bytes": 1521,
+        "sha256": "87829abb5bbb00b55a107365da89e9a33f86c4250169e5a1e5588505be7d5806"
+      },
+      {
+        "filename": "tessdata-LICENSE.txt",
+        "bytes": 11358,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      {
+        "filename": "tesseract-LICENSE.txt",
+        "bytes": 11358,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    ],
+    "fedora_local_only_donor": {
+      "executable": {
+        "filename": "tesseract",
+        "bytes": 4951288,
+        "sha256": "dbc72e9fd0635a2e5f465878ec15635c17bf3f55f37d820a03264963ef4d7dd1"
+      },
+      "build_configuration": [
+        "-DBUILD_SHARED_LIBS=OFF",
+        "-DBUILD_TRAINING_TOOLS=OFF",
+        "-DBUILD_TESTS=OFF",
+        "-DENABLE_NATIVE=OFF",
+        "-DDISABLE_ARCHIVE=ON",
+        "-DDISABLE_CURL=ON"
+      ],
+      "scope": "Internal DLMS local OCR helper only; all supported local PNG/JPEG/WebP, PDF-rendered image, matching row retry and timeout/cancel paths retain local eng/TSV. Do not substitute Ubuntu Leptonica or remove unrelated app curl consumers.",
+      "native_targets": {
+        "44": {
+          "native_leptonica_sha256": "27f70f645a88e57cc5be893913933c8bd3a92de934093f5d8d5f82ccf5fb6c63",
+          "native_tiff_sha256": "df574e48510f4f1442d584029da3cb62337b9a190ef5772ce8a4441daf0f111d",
+          "component_helper_receipt": {
+            "filename": "helper-result.json",
+            "bytes": 255,
+            "sha256": "3147d82b42d872ec40bd43aada24919c830d071a626daf8c22d873aaa8453233"
+          },
+          "actual_dependency_resolution": {
+            "filename": "ldd.txt",
+            "bytes": 1094,
+            "sha256": "d0f6336c134ea7569afdac0a59830394e284f94aacfe8df489e4d71acef703f5"
+          }
+        },
+        "45": {
+          "native_leptonica_sha256": "7cb2c9679340b8a1ad90340c0384a8cf951c61e56f4c48a550a299a46c218a09",
+          "native_tiff_sha256": "82880a014a9d8876ca4b3a71caf994ca17dc838a468f4180144845f42082b287",
+          "component_helper_receipt": {
+            "filename": "helper-result.json",
+            "bytes": 255,
+            "sha256": "3147d82b42d872ec40bd43aada24919c830d071a626daf8c22d873aaa8453233"
+          },
+          "actual_dependency_resolution": {
+            "filename": "ldd.txt",
+            "bytes": 1094,
+            "sha256": "44c3cdc7f7d316ee6c3aef0ff639616966cab36ea87ebc322e00142b2da66f5d"
+          }
+        }
+      }
+    }
+  },
+  "ubuntu_tiff": {
+    "24.04": {
+      "package_version": "4.5.1+git230720-4ubuntu2.7",
+      "signed_suite": "noble-security",
+      "archive_signer_fingerprint": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+      "supplier_files": [
+        {
+          "filename": "libtiff6_4.5.1+git230720-4ubuntu2.7_amd64.deb",
+          "bytes": 200838,
+          "sha256": "dfe7b0f947c08295b57fb8115dac4a322ae738b9680fa522eacb216399ef0ade",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/libtiff6_4.5.1+git230720-4ubuntu2.7_amd64.deb"
+        },
+        {
+          "filename": "tiff_4.5.1+git230720.orig.tar.xz",
+          "bytes": 1781896,
+          "sha256": "0e51bcf3a3ffa5fc76ea6aeb74a797f95c84544fcc8b6a1ec5def967a78e9e12",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/tiff_4.5.1+git230720.orig.tar.xz"
+        },
+        {
+          "filename": "tiff_4.5.1+git230720-4ubuntu2.7.debian.tar.xz",
+          "bytes": 39712,
+          "sha256": "ac06431e3094cbb911f3e36416492fddda35681e38f38fde0818326aa49b32ff",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/tiff_4.5.1+git230720-4ubuntu2.7.debian.tar.xz"
+        },
+        {
+          "filename": "tiff_4.5.1+git230720-4ubuntu2.7.dsc",
+          "bytes": 2269,
+          "sha256": "d77f50be1d9aa8e7170fefa55717561cf5e583a27a36164efc9fecef7fcae2dd",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/tiff_4.5.1+git230720-4ubuntu2.7.dsc"
+        }
+      ],
+      "runtime_so": {
+        "filename": "libtiff.so.6.0.1",
+        "bytes": 575656,
+        "sha256": "246159316c81496117475ab58fb9bdabd6b9793ff8fb8cadc9e7628ead05ac76"
+      },
+      "copyright": {
+        "filename": "copyright",
+        "bytes": 1935,
+        "sha256": "d73e31b03a0d7a515851601c19fee5792c7db03a312efacae146ddf9c91f86f1"
+      }
+    },
+    "26.04": {
+      "package_version": "4.7.0-3ubuntu5.2",
+      "signed_suite": "resolute-security",
+      "archive_signer_fingerprint": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+      "supplier_files": [
+        {
+          "filename": "libtiff6_4.7.0-3ubuntu5.2_amd64.deb",
+          "bytes": 206868,
+          "sha256": "882831def6f6ea3b2ea8a1c13051787315f6a40ad561996ef04ea1989057c2bb",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/libtiff6_4.7.0-3ubuntu5.2_amd64.deb"
+        },
+        {
+          "filename": "tiff_4.7.0.orig.tar.bz2",
+          "bytes": 2111254,
+          "sha256": "2b8b5c4e79cb2a4651796602e45d6179b7f18bc283feab417b8e881ef7e81862",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/tiff_4.7.0.orig.tar.bz2"
+        },
+        {
+          "filename": "tiff_4.7.0-3ubuntu5.2.debian.tar.xz",
+          "bytes": 38144,
+          "sha256": "f88ccb0a70e0bf5abcbeec95f9193101822578682981f684f1cd77518ce5b6e6",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/tiff_4.7.0-3ubuntu5.2.debian.tar.xz"
+        },
+        {
+          "filename": "tiff_4.7.0-3ubuntu5.2.dsc",
+          "bytes": 2202,
+          "sha256": "31a781fbce289eaa2e51edf099cb5e62e0dafc1d31a0cdac8d671dfb3e034f88",
+          "url": "https://security.ubuntu.com/ubuntu/pool/main/t/tiff/tiff_4.7.0-3ubuntu5.2.dsc"
+        }
+      ],
+      "runtime_so": {
+        "filename": "libtiff.so.6.1.0",
+        "bytes": 604400,
+        "sha256": "297ac211b3303d6cfad3f606884d44e5feef9f5720c3a494ef8063b400ec7ed8"
+      },
+      "copyright": {
+        "filename": "copyright",
+        "bytes": 1935,
+        "sha256": "d73e31b03a0d7a515851601c19fee5792c7db03a312efacae146ddf9c91f86f1"
+      }
+    }
+  }
+}

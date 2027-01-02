@@ -272,3 +272,30 @@ def test_linux_target_preflight(tool, monkeypatch, target, identifier, version, 
         assert tool.linux_preflight(target)['ID'] == identifier
     else:
         with pytest.raises(tool.ReleaseError): tool.linux_preflight(target)
+
+
+def test_windows_source_built_ocr_gate_precedes_freeze(tool, pipeline, tmp_path, monkeypatch):
+    args, calls, _ = pipeline
+    args.target = "windows11-x86_64"
+    lock = tmp_path / "package_windows/ocr-source-lock.json"
+    lock.parent.mkdir()
+    lock.write_text("{}")
+    tool.orchestrate(args, root=tmp_path)
+    stages = [name for name, _, _ in calls]
+    gate = stages.index("Windows source-built OCR inventory")
+    assert stages.index("OCR bundle validation") < gate < stages.index("DLMS-OCR-Probe")
+    command = calls[gate][1]
+    assert command[-2:] == ["--form", "prepared"]
+    assert "package_windows.prepare_ocr_source" in command
+
+
+def test_windows_source_built_ocr_refuses_legacy_prepare(tool, pipeline, tmp_path):
+    args, calls, _ = pipeline
+    args.target = "windows11-x86_64"
+    args.prepare_ocr = True
+    lock = tmp_path / "package_windows/ocr-source-lock.json"
+    lock.parent.mkdir()
+    lock.write_text("{}")
+    with pytest.raises(tool.ReleaseError, match="source build separately"):
+        tool.orchestrate(args, root=tmp_path)
+    assert not calls

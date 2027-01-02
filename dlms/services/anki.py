@@ -97,6 +97,26 @@ def _remove_temp_anki_package(path, *, os_module=os, print_message=print):
         print_message(f"[ANKI] Unable to remove temporary export {path}: {exc}")
 
 
+def matching_anki_text(cur, question):
+    """Render saved pairs as a static recall card, never reconstruct a graded round."""
+    pairs = cur.execute(
+        "SELECT left_text, right_text FROM matching_pairs WHERE question_id = ? "
+        "ORDER BY pair_order, id", (question["id"],)
+    ).fetchall()
+    reverse = question["matching_direction"] == "definition_to_term"
+    prompt_key, answer_key = ("right_text", "left_text") if reverse else ("left_text", "right_text")
+    front = (question["question_text"] or "").strip()
+    if not pairs or any(not (p["left_text"] or "").strip() or not (p["right_text"] or "").strip() for p in pairs):
+        return front + "\n\nMatching review (static)", "Matching answers unavailable: saved pairs are incomplete."
+    # Random-direction quizzes use the saved left-to-right direction for this static card.
+    front += "\n\nMatching review (static): recall the partner for each item.\n"
+    front += "\n".join(f"{i}. {p[prompt_key]}" for i, p in enumerate(pairs, 1))
+    back = "Matching pairs (as saved)\n" + "\n".join(
+        f"{i}. {p[prompt_key]} → {p[answer_key]}" for i, p in enumerate(pairs, 1)
+    )
+    return front, back
+
+
 def build_anki_rows_for_quiz(quiz_id, *, get_db):
     """Build standard front/back rows for every question in one DLMS quiz."""
     try:
@@ -123,7 +143,7 @@ def build_anki_rows_for_quiz(quiz_id, *, get_db):
 
     questions = cur.execute(
         """
-        SELECT id, question_number, question_text
+        SELECT id, question_number, question_text, question_type, matching_direction
         FROM questions
         WHERE quiz_id = ?
         ORDER BY question_number, id
@@ -135,34 +155,38 @@ def build_anki_rows_for_quiz(quiz_id, *, get_db):
     deck_rows = []
 
     for question in questions:
-        choices = cur.execute(
-            """
-            SELECT label, text, is_correct
-            FROM choices
-            WHERE question_id = ?
-            ORDER BY choice_order, label, id
-            """,
-            (question["id"],)
-        ).fetchall()
+        if question["question_type"] == "matching":
+            front, back = matching_anki_text(cur, question)
+            front_parts = [front]
+        else:
+            choices = cur.execute(
+                """
+                SELECT label, text, is_correct
+                FROM choices
+                WHERE question_id = ?
+                ORDER BY choice_order, label, id
+                """,
+                (question["id"],)
+            ).fetchall()
 
-        front_parts = [(question["question_text"] or "").strip()]
+            front_parts = [(question["question_text"] or "").strip()]
 
-        if choices:
-            front_parts.append("")
-            for choice in choices:
-                front_parts.append(
-                    f"{choice['label']}. {(choice['text'] or '').strip()}"
-                )
+            if choices:
+                front_parts.append("")
+                for choice in choices:
+                    front_parts.append(
+                        f"{choice['label']}. {(choice['text'] or '').strip()}"
+                    )
 
-        correct_parts = [
-            f"{choice['label']}. {(choice['text'] or '').strip()}"
-            for choice in choices
-            if choice["is_correct"]
-        ]
+            correct_parts = [
+                f"{choice['label']}. {(choice['text'] or '').strip()}"
+                for choice in choices
+                if choice["is_correct"]
+            ]
 
-        back = "Correct Answer (as saved)" if saved_copy else "Correct Answer"
-        if correct_parts:
-            back += "\n" + "\n".join(correct_parts)
+            back = "Correct Answer (as saved)" if saved_copy else "Correct Answer"
+            if correct_parts:
+                back += "\n" + "\n".join(correct_parts)
 
         if saved_copy:
             front_parts.insert(0, _SAVED_COPY_NOTICE + "\n")
@@ -733,61 +757,49 @@ def make_safe_anki_deck_name(name, fallback="DLMS Anki Deck"):
 
 
 # Build rows from the stored answer data before converting them into Anki’s text representation.
+def _tsv_html(value):
+    """Keep literal text safe for HTML-enabled Anki imports and physical TSV rows."""
+    return html.escape(str(value or "").replace("\t", " ").replace("\r\n", "\n").replace("\r", "\n")).replace("\n", "<br>")
+
+
 def export_anki_tsv_for_quiz(quiz_id, *, get_db):
     conn = get_db()
-    cur = conn.cursor()
-    cur.execute("BEGIN")  # Match the notice and card answers to one read snapshot.
-
-    cur.execute("""
-        SELECT
-            q.question_number AS question_number,
-            q.question_text   AS question_text,
-            qu.title AS quiz_title,
-            GROUP_CONCAT(
-                c.label || '. ' || c.text,
-                CHAR(10)
-            ) AS choices,
-            GROUP_CONCAT(
-                CASE WHEN c.is_correct = 1 THEN c.label END,
-                ', '
-            ) AS correct_letters,
-            GROUP_CONCAT(
-                CASE WHEN c.is_correct = 1 THEN c.label || '. ' || c.text END,
-                CHAR(10)
-            ) AS correct_text
-        FROM questions q
-        JOIN quizzes qu ON qu.id = q.quiz_id
-        JOIN choices c ON c.question_id = q.id
-        WHERE q.quiz_id = ?
-        GROUP BY q.id
-        ORDER BY q.question_number
-    """, (quiz_id,))
-
-    rows = cur.fetchall()
-    saved_copy = _has_unverified_quiz_copy(cur, quiz_id)
-    conn.close()
-
-    lines = ["Front\tBack\tTags"]
-
-    for row in rows:
-        front = (
-            f"<b>{row['question_text']}</b><br><br>"
-            + "<br>".join((row["choices"] or "").split("\n"))
-        ).replace("\t", " ")
-
-        back = (
-            f"<b>Correct answer:</b> {row['correct_letters']}<br><br>"
-            + "<br>".join((row["correct_text"] or "").split("\n"))
-        ).replace("\t", " ")
-
-        if saved_copy:
-            front = _SAVED_COPY_NOTICE + "<br><br>" + front
-            back = back.replace("<b>Correct answer:</b>", "<b>Correct answer (as saved):</b>", 1)
-            back += "<br><br>" + _SAVED_COPY_NOTICE
-
-        quiz_tag = (row["quiz_title"] or "autoquiz").replace(" ", "_")
-        tags = quiz_tag
-
-        lines.append(f"{front}\t{back}\t{tags}")
-
-    return "\n".join(lines)
+    try:
+        cur = conn.cursor()
+        cur.execute("BEGIN")  # Match the notice and card answers to one read snapshot.
+        quiz = cur.execute("SELECT title FROM quizzes WHERE id = ?", (quiz_id,)).fetchone()
+        lines = ["Front\tBack\tTags"]
+        if not quiz:
+            return lines[0]
+        saved_copy = _has_unverified_quiz_copy(cur, quiz_id)
+        # A quiz title is one tag, not a second row/field or active HTML.
+        tag = html.escape(re.sub(r"\s", "_", quiz["title"] or "autoquiz"))
+        questions = cur.execute(
+            "SELECT id, question_text, question_type, matching_direction FROM questions "
+            "WHERE quiz_id = ? ORDER BY question_number, id", (quiz_id,)
+        ).fetchall()
+        for question in questions:
+            if question["question_type"] == "matching":
+                front, back = matching_anki_text(cur, question)
+                front, back = _tsv_html(front), _tsv_html(back)
+            else:
+                choices = cur.execute(
+                    "SELECT label, text, is_correct FROM choices WHERE question_id = ? "
+                    "ORDER BY choice_order, label, id", (question["id"],)
+                ).fetchall()
+                if not choices:
+                    continue  # Retain the existing choice-less/non-matching TSV exclusion.
+                correct = [c for c in choices if c["is_correct"] == 1]
+                def render_choice(choice):
+                    return f"{_tsv_html(choice['label'])}. {_tsv_html(choice['text'])}"
+                front = f"<b>{_tsv_html(question['question_text'])}</b><br><br>" + "<br>".join(map(render_choice, choices))
+                label = "Correct answer (as saved):" if saved_copy else "Correct answer:"
+                back = f"<b>{label}</b> " + ", ".join(_tsv_html(c["label"]) for c in correct)
+                back += "<br><br>" + "<br>".join(map(render_choice, correct))
+            if saved_copy:
+                front = _SAVED_COPY_NOTICE + "<br><br>" + front
+                back += "<br><br>" + _SAVED_COPY_NOTICE
+            lines.append(f"{front}\t{back}\t{tag}")
+        return "\n".join(lines)
+    finally:
+        conn.close()

@@ -63,11 +63,12 @@ installs no prerequisite. .NET Framework is host-provided. All payloads/setup ar
 unsigned; never disable Windows security warnings or browser sandboxing.
 
 For library replacement, make a separate payload copy. Rebuild shared Qt/PySide
-6.11.2 with the supplied official sources and upstream CMake/PySide Windows build
+6.12.1 and separate Qt WebEngine/PDF 6.140.0 with the supplied official sources
+and upstream CMake/PySide Windows build
 instructions, using ABI-compatible DLLs, plugins and Python bindings. Replace the
 matching shared files in that copy or rebuild the whole frozen application using
 the source/lock/spec above. No publisher signing key is needed. Keep licenses and
-verify new inventories. Qt fallback helper/resources must remain compatible.
+verify new inventories. Retained Qt helper/resources must remain compatible; Evergreen WebView2 remains the renderer.
 For OCR, use the exact producer recipes/patches, DLL closure and trained data,
 then rebuild the payload with a new OCR inventory; retain the manifest-modification
 notice. Microsoft system runtime servicing is separate from replacing bundled

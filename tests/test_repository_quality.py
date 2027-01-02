@@ -45,10 +45,12 @@ class RepositoryAutomationTests(unittest.TestCase):
         # existing native pin set, not a whole producer lock or new versions.
         native_pins = {
             "waitress": "3.0.2",
-            "PySide6": "6.11.2",
-            "PySide6_Addons": "6.11.2",
-            "PySide6_Essentials": "6.11.2",
-            "shiboken6": "6.11.2",
+            "PySide6": "6.12.1",
+            "PySide6_Addons": "6.12.1",
+            "PySide6_Essentials": "6.12.1",
+            "PySide6_WebEngine": "6.12.1.140",
+            "PySide6_Pdf": "6.12.1.140",
+            "shiboken6": "6.12.1",
         }
         for lock in (
             "package_fedora/requirements-build-lock.txt",

@@ -389,28 +389,62 @@ def _official_initial_source(source, target, download):
     return facts
 
 
+# Exact standalone arm64 FFmpeg runtime in the six pinned universal2 Qt wheels.
+FFMPEG_VERSION = '9.0.2'
+FFMPEG_SOURCE = {
+    'name': 'FFmpeg', 'version': FFMPEG_VERSION, 'file': 'ffmpeg-9.0.2.tar.xz',
+    'url': 'https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz',
+    'sha256': '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e',
+    'license': 'LGPL-2.1-or-later option; actual library configuration and license strings recorded',
+}
+# Upstream detached RSA signature verified against the published release fingerprint;
+# runtime correspondence is separately pinned to the actual wheel input bytes.
+FFMPEG_COMPONENTS = {
+    'avutil': ([61, 1, 102], '497c6696fd63febd6bd4b899f96bda17c7c38135a789d9e13a69dfdabe7380fa'),
+    'avcodec': ([63, 1, 102], 'bd0c715e8d8d7ed89712b7b6002c5bb4cb78543b7fd0b78290f67ae462c9b415'),
+    'avformat': ([63, 1, 102], 'e7ec8e1644850007aded4f5bccb6ff7cffb9b4354ce733073f744fe28b544a27'),
+    'swresample': ([7, 1, 102], '3072a2bafd5286be7612b49f5229db589bf16b2c4a7a2648a15d0e79dc616148'),
+    'swscale': ([10, 1, 102], '08f9617d24749d78d3759538c7aa443ddfcb6e66edeeeebaa4677502696041bc'),
+}
+FFMPEG_CONFIGURATION = (
+    "--disable-programs --disable-doc --disable-debug --enable-network --disable-lzma --enable-pic "
+    "--disable-vulkan --disable-v4l2-m2m --disable-decoder=truemotion1 --disable-avdevice "
+    "--disable-avfilter --enable-shared --disable-static --disable-libxcb --disable-xlib "
+    "--prefix=/usr/local/FFmpeg-n9.0.2 --enable-cross-compile --arch=arm64 --cc='clang -arch arm64'")
+
+
+def _ffmpeg_component_paths(qt_lib, component, version, digest):
+    paths = sorted(qt_lib.glob('lib' + component + '.*.dylib'))
+    aliases = {'lib' + component + '.' + str(version[0]) + '.dylib',
+               'lib' + component + '.' + '.'.join(map(str, version)) + '.dylib'}
+    if {p.name for p in paths} != aliases or any(
+            not p.resolve().is_relative_to(qt_lib.resolve()) or sha256(p) != digest for p in paths):
+        raise ValueError('Unexpected exact Qt-wheel FFmpeg component: ' + component)
+    return paths
+
+
 def _ffmpeg_facts(qt_lib):
     result = []
-    for component, prefix in [('avutil', 'avutil'), ('avcodec', 'avcodec'),
-                              ('avformat', 'avformat'), ('swresample', 'swresample'),
-                              ('swscale', 'swscale')]:
-        paths = sorted({p.resolve() for p in qt_lib.glob('lib' + component + '.*.dylib')})
-        if not paths or len({sha256(p) for p in paths}) != 1:
-            raise ValueError('Ambiguous Qt-wheel FFmpeg component: ' + component)
+    for component, (expected_version, expected_digest) in FFMPEG_COMPONENTS.items():
+        paths = _ffmpeg_component_paths(qt_lib, component, expected_version, expected_digest)
         path = paths[0]
         # These are accepted, locally installed wheel inputs, never a download.
         library = ctypes.CDLL(str(path))
-        links = [('@wheel/PySide6/Qt/lib/' + Path(value).name)
-                 if value.startswith(str(qt_lib) + '/') else value for value in _links(path)]
+        # A universal2 input has two load-command sections. Record only the
+        # arm64 slice shipped here, not duplicate x86 headers or local paths.
+        links = [line.strip().split(' (', 1)[0] for line in
+                 _output('/usr/bin/otool', '-arch', 'arm64', '-L', str(path)).splitlines()[1:]]
+        if any(link.startswith('/') and not link.startswith(('/usr/lib/', '/System/Library/')) for link in links):
+            raise ValueError('Unexpected external FFmpeg native dependency: ' + component)
         facts = {'file': path.name, 'equivalent_wheel_filenames': [p.name for p in paths],
-                 'sha256': sha256(path), 'links': links,
-                 'path_normalization': 'Local wheel-prefix load names normalized to @wheel/PySide6/Qt/lib/'}
+                 'sha256': expected_digest, 'links': links,
+                 'path_normalization': 'arm64 slice only; relocatable wheel or system load names'}
         for suffix in ('configuration', 'license'):
-            function = getattr(library, prefix + '_' + suffix)
+            function = getattr(library, component + '_' + suffix)
             function.argtypes = []
             function.restype = ctypes.c_char_p
             facts[suffix] = function().decode('utf-8')
-        function = getattr(library, prefix + '_version')
+        function = getattr(library, component + '_version')
         function.argtypes = []
         function.restype = ctypes.c_uint
         packed_version = function()
@@ -419,20 +453,36 @@ def _ffmpeg_facts(qt_lib):
         flags = shlex.split(facts['configuration'])
         if any(value in flags for value in ('--enable-gpl', '--enable-nonfree')):
             raise ValueError('Unexpected FFmpeg GPL/nonfree producer configuration')
-        if 'LGPL version 2.1 or later' not in facts['license']:
-            raise ValueError('Unexpected FFmpeg producer library license')
+        if facts['configuration'] != FFMPEG_CONFIGURATION or facts['license'] != 'LGPL version 2.1 or later':
+            raise ValueError('Unexpected FFmpeg producer configuration or license')
+        if facts['library_version'] != expected_version:
+            raise ValueError('Unexpected FFmpeg library component version')
         if component == 'avutil':
             function = library.av_version_info
             function.argtypes = []
             function.restype = ctypes.c_char_p
             facts['release_version'] = function().decode('utf-8')
-            if facts['release_version'] != '7.1.5':
+            if facts['release_version'] != FFMPEG_VERSION:
                 raise ValueError('Unexpected FFmpeg release version')
         result.append(facts)
     return result
 
 
-def prepare_wheel_native(destination=None, *, download=False):
+def verify_ffmpeg_index(index, site):
+    """Reject stale native source records even when the old archive is intact."""
+    sources = [source for source in index.get('sources', []) if source.get('name') == 'FFmpeg']
+    if len(sources) != 1 or any(sources[0].get(key) != value for key, value in FFMPEG_SOURCE.items()):
+        raise ValueError('Mac wheel-native FFmpeg source does not match current pinned release')
+    versions = [{'component': component, 'source_version': version,
+                 'binary_reported_version': version, 'matches': True}
+                for component, (version, _) in FFMPEG_COMPONENTS.items()]
+    if index.get('source_header_version_comparison') != versions:
+        raise ValueError('Mac wheel-native FFmpeg component/source correspondence changed')
+    if index.get('ffmpeg_native_inputs') != _ffmpeg_facts(Path(site) / 'PySide6/Qt/lib'):
+        raise ValueError('Mac wheel-native FFmpeg index does not match installed pinned wheels')
+
+
+def prepare_wheel_native(destination=None, *, download=False, site=None):
     """Bind standalone Mac-wheel FFmpeg material and export wheel-native facts.
 
     Other Qt/PySide/Pillow/PDFium source archives belong to the separately
@@ -441,28 +491,26 @@ def prepare_wheel_native(destination=None, *, download=False):
     destination = (Path.home() / '.cache/dlms-desktop-macos-preview/sources/wheel-native'
                    if destination is None else Path(destination))
     _safe_directory(destination)
-    build_inputs = Path.home() / '.cache/dlms-desktop-macos-preview/BUILD_INPUTS.json'
-    interpreter = Path(json.loads(build_inputs.read_text())['interpreter'])
-    # Keep the environment directory, not a venv interpreter symlink target.
-    environment = interpreter.parent.parent
-    site = environment / 'lib/python3.14/site-packages'
-    qt_lib = site / 'PySide6/Qt/lib'
-    ffmpeg = _ffmpeg_facts(qt_lib)
-    source = {'name': 'FFmpeg', 'version': '7.1.5', 'file': 'ffmpeg-7.1.5.tar.xz',
-              'url': 'https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz',
-              'license': 'LGPL-2.1-or-later option; actual library configuration and license strings recorded'}
-    acquired = _official_initial_source(source, destination / source['file'], download)
+    if site is None:
+        build_inputs = Path.home() / '.cache/dlms-desktop-macos-preview/BUILD_INPUTS.json'
+        interpreter = Path(json.loads(build_inputs.read_text())['interpreter'])
+        # Keep the environment directory, not a venv interpreter symlink target.
+        site = interpreter.parent.parent / 'lib/python3.14/site-packages'
+    site = Path(site).resolve(strict=True)
+    ffmpeg = _ffmpeg_facts(site / 'PySide6/Qt/lib')
+    source = FFMPEG_SOURCE
+    acquired = dict(source, verification='Official exact-release source; pinned SHA-256 and verified upstream RSA release signature') if _get(source, destination / source['file'], download) else None
     index = {'format': 1, 'target': 'macos-arm64',
              'scope': 'Standalone Qt-wheel FFmpeg matching source plus wheel-native metadata; remaining wheel sources are in the shared companion',
              'ffmpeg_native_inputs': ffmpeg, 'sources': [acquired or dict(source, available=False)],
-             'unresolved': [] if acquired else ['Matching official FFmpeg 7.1.5 source archive not downloaded']}
+             'unresolved': [] if acquired else ['Matching official FFmpeg 9.0.2 source archive not downloaded']}
     if acquired:
         index['source_notices'] = _source_notices(destination / source['file'], destination)
         with tarfile.open(destination / source['file']) as archive:
-            member = archive.getmember('ffmpeg-7.1.5/RELEASE')
+            member = archive.getmember('ffmpeg-' + FFMPEG_VERSION + '/RELEASE')
             with archive.extractfile(member) as stream:
                 release = stream.read(128).decode().strip()
-            if release != '7.1.5':
+            if release != FFMPEG_VERSION:
                 raise ValueError('Official FFmpeg archive release does not match library')
             matches = []
             for facts in ffmpeg:
@@ -470,7 +518,7 @@ def prepare_wheel_native(destination=None, *, download=False):
                 prefix = 'LIB' + component.upper() + '_VERSION_'
                 headers = ''
                 for name in ('version.h', 'version_major.h'):
-                    with archive.extractfile('ffmpeg-7.1.5/lib' + component + '/' + name) as stream:
+                    with archive.extractfile('ffmpeg-' + FFMPEG_VERSION + '/lib' + component + '/' + name) as stream:
                         headers += stream.read().decode() + '\n'
                 values = []
                 for part in ('MAJOR', 'MINOR', 'MICRO'):
@@ -486,12 +534,12 @@ def prepare_wheel_native(destination=None, *, download=False):
             index['source_header_version_comparison'] = matches
         text = ('FFmpeg standalone libraries in the macOS PySide6 wheel\n'
                 '=====================================================\n\n'
-                'Actual library supplier release: 7.1.5 (av_version_info).\n'
+                'Actual library supplier release: 9.0.2 (av_version_info).\n'
                 'License reported by all five supplied libraries: LGPL version 2.1 or later.\n'
                 'The LGPL-2.1-or-later option is selected. Full source licenses accompany this record.\n'
                 'No --enable-gpl or --enable-nonfree producer configuration is present.\n\n'
-                'The Qt source attribution entry reporting FFmpeg 7.1.3 is stale for these\n'
-                'standalone macOS wheel binaries. This record supplies the actual version,\n'
+                'The earlier Qt-wheel FFmpeg 7.1.5 material does not match these binaries.\n'
+                'This record supplies the current standalone macOS version,\n'
                 'configuration, hashes and component/header comparison. The Qt source\n'
                 'companion retains its producer build/replacement scripts unchanged.\n'
                 'An upstream source version/header match is not a byte-identical rebuild claim.\n\n'

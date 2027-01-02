@@ -1,0 +1,1461 @@
+{
+  "build_producer_inputs": [
+    {
+      "build_string": "h57928b3_0",
+      "name": "ucrt",
+      "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+      "size": 694692,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+      "version": "10.0.26100.0"
+    },
+    {
+      "build_string": "habf1de7_41",
+      "name": "vcomp14",
+      "sha256": "731e043390c9457299484d39e427221fc868a9249540a498a5a4f6456c7744d1",
+      "size": 155910,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/vcomp14-14.51.36247-habf1de7_41.conda",
+      "version": "14.51.36247"
+    },
+    {
+      "build_string": "habf1de7_41",
+      "name": "vc14_runtime",
+      "sha256": "4e4cb599cdc41bf2109d1464c127b5bcbddf548ce3e322e612afb691338b48f8",
+      "size": 767955,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.51.36247-habf1de7_41.conda",
+      "version": "14.51.36247"
+    },
+    {
+      "build_string": "ha367084_41",
+      "name": "vc",
+      "sha256": "35444c55a92e2f7f7ba26bc70f81e56e52344f7d064c0fd4b40a46a58517b79c",
+      "size": 21383,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/vc-14.5-ha367084_41.conda",
+      "version": "14.5"
+    },
+    {
+      "build_string": "hc1393d2_3",
+      "name": "libiconv",
+      "sha256": "35e04e3ddac7720fc7c550a1c9f998604299d6a7bd1f3ec9b2825d825061daa2",
+      "size": 694899,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/libiconv-1.18-hc1393d2_3.conda",
+      "version": "1.18"
+    },
+    {
+      "build_string": "h1a1d4e4_1",
+      "name": "libdeflate",
+      "sha256": "af1cda21d4653f594fbef20aa4e1ff158a546902b3307ef8af9a9b44b43862d2",
+      "size": 157828,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/libdeflate-1.25-h1a1d4e4_1.conda",
+      "version": "1.25"
+    },
+    {
+      "build_string": "h0ad9c76_10",
+      "name": "bzip2",
+      "sha256": "04767466ee9227c9c57ab2c6503e0149177d34111c7418d2f420297acb1eb229",
+      "size": 55919,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda",
+      "version": "1.0.8"
+    },
+    {
+      "build_string": "h6a83c73_2",
+      "name": "lz4-c",
+      "sha256": "6824e36be0f95ae516dc36dddd18f69cbad0e4e07906fcb10a5f26a8dc471903",
+      "size": 150673,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/lz4-c-1.10.0-h6a83c73_2.conda",
+      "version": "1.10.0"
+    },
+    {
+      "build_string": "h5112557_2",
+      "name": "icu",
+      "sha256": "75c549b55b673e15de8785a8e5dd85bca7eb612eee0ff4dc8d7bdaa15eacbdbb",
+      "size": 16835644,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/icu-78.3-h5112557_2.conda",
+      "version": "78.3"
+    },
+    {
+      "build_string": "hfd05255_3",
+      "name": "libzlib",
+      "sha256": "0629c2cc0404d3bb29d6baa7b4ba62da80797015e86de050db81ea5a07050527",
+      "size": 58529,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/libzlib-1.3.2-hfd05255_3.conda",
+      "version": "1.3.2"
+    },
+    {
+      "build_string": "h4d5522a_1",
+      "name": "libwebp-base",
+      "sha256": "4470d98d3178b0d45492eed4808afe421d2e7808352b8d06c2dc29166b75d94d",
+      "size": 278886,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/libwebp-base-1.6.0-h4d5522a_1.conda",
+      "version": "1.6.0"
+    },
+    {
+      "build_string": "hfd05255_1",
+      "name": "libjpeg-turbo",
+      "sha256": "df78ab4c0eecb3dd9331898f96baeed8e5ca1c363346332517abeb0b614b9a53",
+      "size": 990125,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/libjpeg-turbo-3.2.0-hfd05255_1.conda",
+      "version": "3.2.0"
+    },
+    {
+      "build_string": "hd936e49_0",
+      "name": "lerc",
+      "sha256": "93d666f63f284ef77b87b0b1f77b70f7d36d315a132f9afa64bc0012d937ba39",
+      "size": 175297,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/lerc-4.2.0-hd936e49_0.conda",
+      "version": "4.2.0"
+    },
+    {
+      "build_string": "hb0bd012_1",
+      "name": "giflib",
+      "sha256": "573af9bb6294d125a0be6dc4963e589188da92426c3887feb60dd22a07530e4f",
+      "size": 84682,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/giflib-5.2.2-hb0bd012_1.conda",
+      "version": "5.2.2"
+    },
+    {
+      "build_string": "hfd05255_1",
+      "name": "liblzma",
+      "sha256": "d36c4a1e1f80fd08e18a407e03622ff2f34dfdd022da6488ad19603dea19e6d5",
+      "size": 105809,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/liblzma-5.8.3-hfd05255_1.conda",
+      "version": "5.8.3"
+    },
+    {
+      "build_string": "h534d264_7",
+      "name": "zstd",
+      "sha256": "ca7daae4f218a11fab82cc2857f0ea518ec3f46acec60490485347a4c22c6b3e",
+      "size": 387535,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda",
+      "version": "1.5.7"
+    },
+    {
+      "build_string": "hdc8cecf_0",
+      "name": "libpng",
+      "sha256": "36050852deae6edc98d7b71489b8d07254e2753c69bd524bf5784927cd1f0b2c",
+      "size": 385760,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/libpng-1.6.59-hdc8cecf_0.conda",
+      "version": "1.6.59"
+    },
+    {
+      "build_string": "h8f73337_1",
+      "name": "libtiff",
+      "sha256": "3575a092e3e52625a1767804a4ebd321becaadf61b63dcd6735ebb88c0b3c359",
+      "size": 1014211,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/libtiff-4.7.2-h8f73337_1.conda",
+      "version": "4.7.2"
+    },
+    {
+      "build_string": "h90fa87c_2",
+      "name": "openjpeg",
+      "sha256": "d1c630ccd9ae0898b48d84e986f4c330f66a25e535f99efe8cbf03f042b33da5",
+      "size": 274994,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/openjpeg-2.5.4-h90fa87c_2.conda",
+      "version": "2.5.4"
+    },
+    {
+      "build_string": "hb83fb89_1",
+      "name": "leptonica",
+      "sha256": "6a0e2e099c4b530300fdcc092ddd0ffcc5383dbd04cdf03b232996857b3017d8",
+      "size": 1458170,
+      "url": "https://conda.anaconda.org/conda-forge/win-64/leptonica-1.87.0-hb83fb89_1.conda",
+      "version": "1.87.0"
+    }
+  ],
+  "format": 1,
+  "language_data_donor": {
+    "build_string": "he87eeb8_0",
+    "name": "tesseract",
+    "sha256": "edbe2455a8ee83c47c04bc93d6b75957b9f76b194f0ac2fe69f31ab46de7e024",
+    "size": 178967988,
+    "url": "https://conda.anaconda.org/conda-forge/win-64/tesseract-5.5.3-he87eeb8_0.conda",
+    "version": "5.5.3"
+  },
+  "manifest_adaptation": {
+    "change": "Per-process activeCodePage=UTF-8; existing manifest settings retained",
+    "prepared_executable_sha256": "a6d1b49078784210e30b4b3b69f093ba8d7b88b1f43ab76ff8cdf5806d772630",
+    "prepared_manifest_sha256": "887cb3eaa10eeedcb0eb0ecc04722cd08bd6f552acbe187d1a3fb819aa46c8fc",
+    "vendor_executable_sha256": "c57cba782830fa5576c02f4bb38844cd80c436e775d885410e0f082265de292c",
+    "vendor_manifest_sha256": "4bb79dcea0a901f7d9eac5aa05728ae92acb42e0cb22e5dd14134f4421a3d8df"
+  },
+  "platform": "windows-x86_64",
+  "prepared_inventory": [
+    {
+      "bytes": 26992,
+      "path": "bin/api-ms-win-crt-convert-l1-1-0.dll",
+      "sha256": "8b94662429171019fcd63c70bbf2095a075170599704a5e7dcdbe3da13f3a429"
+    },
+    {
+      "bytes": 22912,
+      "path": "bin/api-ms-win-crt-environment-l1-1-0.dll",
+      "sha256": "39e5929593709e8af3bc9e0a75ec1155778d6f4a247f4cdfc58928ad6db88434"
+    },
+    {
+      "bytes": 22872,
+      "path": "bin/api-ms-win-crt-filesystem-l1-1-0.dll",
+      "sha256": "5a8ecebac32edf4e1f3c5c6c1c8ea1a1add6cda4f9c9cb26f752fb295bea6865"
+    },
+    {
+      "bytes": 22872,
+      "path": "bin/api-ms-win-crt-heap-l1-1-0.dll",
+      "sha256": "c71080cbcb43bf1f8f3e391deb12a582eb0abefc80946f340675a2c616e4feb4"
+    },
+    {
+      "bytes": 22896,
+      "path": "bin/api-ms-win-crt-locale-l1-1-0.dll",
+      "sha256": "6c68648e524187e03c4ad9aaa4a99113c6ee9f29fb39cc0ed93f951975138e63"
+    },
+    {
+      "bytes": 31064,
+      "path": "bin/api-ms-win-crt-math-l1-1-0.dll",
+      "sha256": "d4fbcccbe29371cbce431e43b2eb4f7ba9a6f04a3d740a071f02457a505e9dc8"
+    },
+    {
+      "bytes": 26968,
+      "path": "bin/api-ms-win-crt-runtime-l1-1-0.dll",
+      "sha256": "72adc1b3677e0814d9c4ebf0964000e84bb2acf67336c8963061665e44f78029"
+    },
+    {
+      "bytes": 26968,
+      "path": "bin/api-ms-win-crt-stdio-l1-1-0.dll",
+      "sha256": "900afc3989673c9bb1a687ed38c192f46db9e6ba6d11a668898a539e7fc23798"
+    },
+    {
+      "bytes": 26968,
+      "path": "bin/api-ms-win-crt-string-l1-1-0.dll",
+      "sha256": "fcf12466cc12fd3b73611fc0763a5a1f9d44e90349513c34a0c83b0f36421793"
+    },
+    {
+      "bytes": 22912,
+      "path": "bin/api-ms-win-crt-time-l1-1-0.dll",
+      "sha256": "886e57c4a6adb299b38f02945369f590a67da4e79a798359fc60aaa067212d7c"
+    },
+    {
+      "bytes": 22912,
+      "path": "bin/api-ms-win-crt-utility-l1-1-0.dll",
+      "sha256": "5f8f26b216ade615b67a41f6fbbb910972fc6153315a65bb8f09912be50215b1"
+    },
+    {
+      "bytes": 177664,
+      "path": "bin/deflate.dll",
+      "sha256": "6dd36dd208f18c6b44b3a78ae2c9462f28430e39b7e5bdb00faaec22b495021b"
+    },
+    {
+      "bytes": 44544,
+      "path": "bin/gif-7.dll",
+      "sha256": "3d84b3da03a4cdc1d6f30fc8ff362afc17f4e149ce60f4fa5fd77c4e9dfeb292"
+    },
+    {
+      "bytes": 694784,
+      "path": "bin/jpeg8.dll",
+      "sha256": "c8ae4649b8bcf41ec8bfd359bd6239ff7622e2041554cee3e99f740698db848f"
+    },
+    {
+      "bytes": 2715648,
+      "path": "bin/leptonica-1.87.0.dll",
+      "sha256": "d6811b6831f4628383431c88b3862b527de1e7d1a3f77fa322642e2b6b61378f"
+    },
+    {
+      "bytes": 548864,
+      "path": "bin/Lerc.dll",
+      "sha256": "451cd3d0eaede32c199886717ec7484b8ca7effda47ee89febea957540058975"
+    },
+    {
+      "bytes": 188416,
+      "path": "bin/liblzma.dll",
+      "sha256": "8439ed3564a8dbbf6355e29c92e88fdf1f6dee096504149fc051104155c868a9"
+    },
+    {
+      "bytes": 198656,
+      "path": "bin/libpng16.dll",
+      "sha256": "d4547a7b9f58e4525be0e8b16cb688e16f314ad8e199456c7217dc8835ad4152"
+    },
+    {
+      "bytes": 25600,
+      "path": "bin/libsharpyuv.dll",
+      "sha256": "09e089c9ad5da983f04e98ccc8f41de1750b0a351370a4d42b9080c3e68eac50"
+    },
+    {
+      "bytes": 382976,
+      "path": "bin/libwebp.dll",
+      "sha256": "9e13857e99f7fa275aa7870393322d3d54dc55d0a9293098f60f199ae070d235"
+    },
+    {
+      "bytes": 43008,
+      "path": "bin/libwebpmux.dll",
+      "sha256": "dfa99a3245a78c0ea006907a52705aa07413200c38a190a6ad6e3839455705f3"
+    },
+    {
+      "bytes": 643512,
+      "path": "bin/msvcp140.dll",
+      "sha256": "7c26614e1d733892c2deac7e245ce115504b1d80592dd0a01b08e3e5a55f89ca"
+    },
+    {
+      "bytes": 360448,
+      "path": "bin/openjp2.dll",
+      "sha256": "5d11a0abfa2b679c22f0d91df66bd2abc83acb6988b050ad9e75ea0b0025e2b0"
+    },
+    {
+      "bytes": 69120,
+      "path": "bin/tesseract.exe",
+      "sha256": "a6d1b49078784210e30b4b3b69f093ba8d7b88b1f43ab76ff8cdf5806d772630"
+    },
+    {
+      "bytes": 3032576,
+      "path": "bin/tesseract55.dll",
+      "sha256": "46ca3d6973ade07aacbbaa9a1c5329bedc310611dd785a93f13c5903e1f53495"
+    },
+    {
+      "bytes": 504320,
+      "path": "bin/tiff.dll",
+      "sha256": "e5555ff9f826a47885c87d9a648f9823d8bf6967b7c848e4d4824abcf518e356"
+    },
+    {
+      "bytes": 178616,
+      "path": "bin/vcruntime140.dll",
+      "sha256": "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7"
+    },
+    {
+      "bytes": 50112,
+      "path": "bin/vcruntime140_1.dll",
+      "sha256": "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e"
+    },
+    {
+      "bytes": 90624,
+      "path": "bin/zlib.dll",
+      "sha256": "f4f26ea6300c8449daad4650915e01ac80aafc6ca8b73a50be450f1fb66cdd63"
+    },
+    {
+      "bytes": 657408,
+      "path": "bin/zstd.dll",
+      "sha256": "fcc1dc71b7df5489e37a78abab9c31d763570d55e93c67f388058c41c0d7b8df"
+    },
+    {
+      "bytes": 1088,
+      "path": "licenses/giflib/COPYING",
+      "sha256": "0c9b7990ecdca88b676db232c226548ac408b279f550d424d996f0d83591dd8e"
+    },
+    {
+      "bytes": 2940,
+      "path": "licenses/giflib/getopt_LICENSE.txt",
+      "sha256": "fe73146296e90e2079d2cba94192ffe44887d92821bd2e59267503720cfee68f"
+    },
+    {
+      "bytes": 1521,
+      "path": "licenses/leptonica/leptonica-license.txt",
+      "sha256": "87829abb5bbb00b55a107365da89e9a33f86c4250169e5a1e5588505be7d5806"
+    },
+    {
+      "bytes": 1521,
+      "path": "licenses/leptonica-LICENSE.txt",
+      "sha256": "87829abb5bbb00b55a107365da89e9a33f86c4250169e5a1e5588505be7d5806"
+    },
+    {
+      "bytes": 9198,
+      "path": "licenses/lerc/LICENSE",
+      "sha256": "77a8b761727c75e2167b15bfdf61b2c0bcf8792271228bebe80779106ad00671"
+    },
+    {
+      "bytes": 1078,
+      "path": "licenses/libdeflate/COPYING",
+      "sha256": "4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a"
+    },
+    {
+      "bytes": 6077,
+      "path": "licenses/libjpeg-turbo/LICENSE.md",
+      "sha256": "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
+    },
+    {
+      "bytes": 3119,
+      "path": "licenses/liblzma/COPYING",
+      "sha256": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8"
+    },
+    {
+      "bytes": 607,
+      "path": "licenses/liblzma/COPYING.0BSD",
+      "sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1"
+    },
+    {
+      "bytes": 5345,
+      "path": "licenses/libpng/LICENSE",
+      "sha256": "bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526"
+    },
+    {
+      "bytes": 2416,
+      "path": "licenses/libtiff/LICENSE.md",
+      "sha256": "0e27c2382d7b8147972bbb746e04059a1152c8d0fda9d03ef1399d1a433c4ade"
+    },
+    {
+      "bytes": 1496,
+      "path": "licenses/libwebp-base/COPYING",
+      "sha256": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf"
+    },
+    {
+      "bytes": 1002,
+      "path": "licenses/libzlib/LICENSE",
+      "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+    },
+    {
+      "bytes": 2112,
+      "path": "licenses/openjpeg/LICENSE",
+      "sha256": "a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6"
+    },
+    {
+      "bytes": 11358,
+      "path": "licenses/tessdata-LICENSE.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "bytes": 821,
+      "path": "licenses/tesseract-AUTHORS.txt",
+      "sha256": "b3b7a07a14c060efe17574b2946a01ecaa0a5873a8f606239cc28c6d31300109"
+    },
+    {
+      "bytes": 11358,
+      "path": "licenses/tesseract-LICENSE.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "bytes": 29410,
+      "path": "licenses/ucrt/LICENSE.txt",
+      "sha256": "f4589c739597890dd40bccb6bf20632a99c228bdd20cfbf585b5b30c9e61b3fb"
+    },
+    {
+      "bytes": 39553,
+      "path": "licenses/vc14_runtime/LICENSE.DOCX",
+      "sha256": "08651651a7602fc7c0e2763de0fde1ff9f868df2780597cd1775ee9d6441c783"
+    },
+    {
+      "bytes": 45,
+      "path": "licenses/vc14_runtime/LICENSE.RTF",
+      "sha256": "9020a331682370e8359e02c5e51762d375896d62f42e33aef331be83255036bc"
+    },
+    {
+      "bytes": 7590,
+      "path": "licenses/vc14_runtime/LICENSE.TXT",
+      "sha256": "cf89b37107c22cf8ce21043da1da143087b86ce7fd4556f91c25bc429533807e"
+    },
+    {
+      "bytes": 1549,
+      "path": "licenses/zstd/LICENSE",
+      "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"
+    },
+    {
+      "bytes": 22,
+      "path": "tessdata/configs/tsv",
+      "sha256": "59d079bb75d8b3d7c839a3564580cb559e362c93a9d70f234e421c0c3e767e04"
+    },
+    {
+      "bytes": 4113088,
+      "path": "tessdata/eng.traineddata",
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+    }
+  ],
+  "prior_source_companion": {
+    "asset_id": 949460095,
+    "bytes": 522908977,
+    "published_filename": "DLMS-Desktop-3.3.5-windows-source-native.zip",
+    "release_id": 499008842,
+    "release_tag": "desktop-v3.3.5-windows",
+    "role": "Windows conda producer sources, recipes, patches and notices, including static LZO",
+    "sha256": "f6548b5f03623539fe5e00a4773b8b1c153918116717f50842c12c41cf4cf76d",
+    "url": "https://github.com/drakahari/DLMS_next/releases/download/desktop-v3.3.5-windows/DLMS-Desktop-3.3.5-windows-source-native.zip"
+  },
+  "raw_executable": {
+    "bytes": 68096,
+    "sha256": "c57cba782830fa5576c02f4bb38844cd80c436e775d885410e0f082265de292c"
+  },
+  "retained_source_rows": [
+    {
+      "binaries": [
+        "gif-7.dll"
+      ],
+      "package": "giflib",
+      "producer_archive_sha256": "573af9bb6294d125a0be6dc4963e589188da92426c3887feb60dd22a07530e4f",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/giflib-5.2.2-hb0bd012_1.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "giflib\\giflib-5.2.2.tar.gz",
+          "sha256": "be7ffbd057cadebe2aa144542fd90c6838c6a083b5e8a9048b8ee3b66b29d5fb",
+          "url": "https://downloads.sourceforge.net/project/giflib/giflib-5.x/giflib-5.2.2.tar.gz"
+        },
+        {
+          "recipe_local_file": "giflib\\recipe\\getopt.h"
+        }
+      ],
+      "version": "5.2.2"
+    },
+    {
+      "binaries": [
+        "leptonica-1.87.0.dll"
+      ],
+      "package": "leptonica",
+      "producer_archive_sha256": "6a0e2e099c4b530300fdcc092ddd0ffcc5383dbd04cdf03b232996857b3017d8",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/leptonica-1.87.0-hb83fb89_1.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "leptonica\\leptonica-1.87.0.tar.gz",
+          "sha256": "c73363397f96eb1295602bf44d708a994ad42046c791bf03ea0505d829bdb6a7",
+          "url": "https://github.com/DanBloomberg/leptonica/releases/download/1.87.0/leptonica-1.87.0.tar.gz"
+        }
+      ],
+      "version": "1.87.0"
+    },
+    {
+      "binaries": [
+        "Lerc.dll"
+      ],
+      "package": "lerc",
+      "producer_archive_sha256": "93d666f63f284ef77b87b0b1f77b70f7d36d315a132f9afa64bc0012d937ba39",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/lerc-4.2.0-hd936e49_0.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "lerc\\v4.2.0.tar.gz",
+          "sha256": "a1fb593ed1fcb5b38800caf3c4454f872745202e961d00d745e53d81447e17c9",
+          "url": "https://github.com/Esri/lerc/archive/v4.2.0.tar.gz"
+        }
+      ],
+      "version": "4.2.0"
+    },
+    {
+      "binaries": [
+        "deflate.dll"
+      ],
+      "package": "libdeflate",
+      "producer_archive_sha256": "af1cda21d4653f594fbef20aa4e1ff158a546902b3307ef8af9a9b44b43862d2",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/libdeflate-1.25-h1a1d4e4_1.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "libdeflate\\v1.25.tar.gz",
+          "sha256": "d11473c1ad4c57d874695e8026865e38b47116bbcb872bfc622ec8f37a86017d",
+          "url": "https://github.com/ebiggers/libdeflate/archive/v1.25.tar.gz"
+        }
+      ],
+      "version": "1.25"
+    },
+    {
+      "binaries": [
+        "jpeg8.dll"
+      ],
+      "package": "libjpeg-turbo",
+      "producer_archive_sha256": "df78ab4c0eecb3dd9331898f96baeed8e5ca1c363346332517abeb0b614b9a53",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/libjpeg-turbo-3.2.0-hfd05255_1.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "libjpeg-turbo\\3.2.0.tar.gz",
+          "sha256": "980dd81f425082aa6d7c9e47fef27554ce7a9ffc8e2f6e863b97d263c5c50858",
+          "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/archive/3.2.0.tar.gz"
+        }
+      ],
+      "version": "3.2.0"
+    },
+    {
+      "binaries": [
+        "liblzma.dll"
+      ],
+      "package": "liblzma",
+      "producer_archive_sha256": "d36c4a1e1f80fd08e18a407e03622ff2f34dfdd022da6488ad19603dea19e6d5",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/liblzma-5.8.3-hfd05255_1.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "liblzma\\xz-5.8.3.tar.gz",
+          "sha256": "3d3a1b973af218114f4f889bbaa2f4c037deaae0c8e815eec381c3d546b974a0",
+          "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.3/xz-5.8.3.tar.gz"
+        }
+      ],
+      "version": "5.8.3"
+    },
+    {
+      "binaries": [
+        "libpng16.dll"
+      ],
+      "package": "libpng",
+      "producer_archive_sha256": "36050852deae6edc98d7b71489b8d07254e2753c69bd524bf5784927cd1f0b2c",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/libpng-1.6.59-hdc8cecf_0.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "libpng\\libpng-1.6.59.tar.gz",
+          "sha256": "86a3e4b501f7f50e392c4e456ea158893e9a595b1c63eb88c7bb9f6cf8772dad",
+          "url": "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.gz"
+        }
+      ],
+      "version": "1.6.59"
+    },
+    {
+      "binaries": [
+        "tiff.dll"
+      ],
+      "package": "libtiff",
+      "producer_archive_sha256": "3575a092e3e52625a1767804a4ebd321becaadf61b63dcd6735ebb88c0b3c359",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/libtiff-4.7.2-h8f73337_1.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "libtiff\\tiff-4.7.2.tar.gz",
+          "sha256": "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a",
+          "url": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz"
+        }
+      ],
+      "version": "4.7.2"
+    },
+    {
+      "binaries": [
+        "libsharpyuv.dll",
+        "libwebp.dll",
+        "libwebpmux.dll"
+      ],
+      "package": "libwebp-base",
+      "producer_archive_sha256": "4470d98d3178b0d45492eed4808afe421d2e7808352b8d06c2dc29166b75d94d",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/libwebp-base-1.6.0-h4d5522a_1.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "libwebp-base\\libwebp-1.6.0.tar.gz",
+          "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+          "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz"
+        }
+      ],
+      "version": "1.6.0"
+    },
+    {
+      "binaries": [
+        "zlib.dll"
+      ],
+      "package": "libzlib",
+      "producer_archive_sha256": "0629c2cc0404d3bb29d6baa7b4ba62da80797015e86de050db81ea5a07050527",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/libzlib-1.3.2-hfd05255_3.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "libzlib\\zlib-1.3.2.tar.gz",
+          "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+          "url": "https://zlib.net/zlib-1.3.2.tar.gz"
+        }
+      ],
+      "version": "1.3.2"
+    },
+    {
+      "binaries": [
+        "openjp2.dll"
+      ],
+      "package": "openjpeg",
+      "producer_archive_sha256": "d1c630ccd9ae0898b48d84e986f4c330f66a25e535f99efe8cbf03f042b33da5",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/openjpeg-2.5.4-h90fa87c_2.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "openjpeg\\v2.5.4.tar.gz",
+          "sha256": "a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a",
+          "url": "https://github.com/uclouvain/openjpeg/archive/v2.5.4.tar.gz"
+        }
+      ],
+      "version": "2.5.4"
+    },
+    {
+      "binaries": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll"
+      ],
+      "license_route": "Microsoft redistributable binary; vendor license included; not represented as open-source",
+      "package": "ucrt",
+      "producer_archive_sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+      "recipe_included": true,
+      "sources": [],
+      "version": "10.0.26100.0"
+    },
+    {
+      "binaries": [
+        "msvcp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "license_route": "Microsoft redistributable binary; vendor license included; not represented as open-source",
+      "package": "vc14_runtime",
+      "producer_archive_sha256": "4e4cb599cdc41bf2109d1464c127b5bcbddf548ce3e322e612afb691338b48f8",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.51.36247-habf1de7_41.conda",
+      "recipe_included": true,
+      "sources": [],
+      "version": "14.51.36247"
+    },
+    {
+      "binaries": [
+        "zstd.dll"
+      ],
+      "package": "zstd",
+      "producer_archive_sha256": "ca7daae4f218a11fab82cc2857f0ea518ec3f46acec60490485347a4c22c6b3e",
+      "producer_url": "https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda",
+      "recipe_included": true,
+      "sources": [
+        {
+          "file": "zstd\\v1.5.7.tar.gz",
+          "sha256": "37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3",
+          "url": "https://github.com/facebook/zstd/archive/v1.5.7.tar.gz"
+        }
+      ],
+      "version": "1.5.7"
+    }
+  ],
+  "runtime_pe_closure": {
+    "api-ms-win-crt-convert-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 26992,
+        "path": "Library/bin/api-ms-win-crt-convert-l1-1-0.dll",
+        "sha256": "8b94662429171019fcd63c70bbf2095a075170599704a5e7dcdbe3da13f3a429"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-environment-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 22912,
+        "path": "Library/bin/api-ms-win-crt-environment-l1-1-0.dll",
+        "sha256": "39e5929593709e8af3bc9e0a75ec1155778d6f4a247f4cdfc58928ad6db88434"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-filesystem-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 22872,
+        "path": "Library/bin/api-ms-win-crt-filesystem-l1-1-0.dll",
+        "sha256": "5a8ecebac32edf4e1f3c5c6c1c8ea1a1add6cda4f9c9cb26f752fb295bea6865"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-heap-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 22872,
+        "path": "Library/bin/api-ms-win-crt-heap-l1-1-0.dll",
+        "sha256": "c71080cbcb43bf1f8f3e391deb12a582eb0abefc80946f340675a2c616e4feb4"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-locale-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 22896,
+        "path": "Library/bin/api-ms-win-crt-locale-l1-1-0.dll",
+        "sha256": "6c68648e524187e03c4ad9aaa4a99113c6ee9f29fb39cc0ed93f951975138e63"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-math-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 31064,
+        "path": "Library/bin/api-ms-win-crt-math-l1-1-0.dll",
+        "sha256": "d4fbcccbe29371cbce431e43b2eb4f7ba9a6f04a3d740a071f02457a505e9dc8"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-runtime-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 26968,
+        "path": "Library/bin/api-ms-win-crt-runtime-l1-1-0.dll",
+        "sha256": "72adc1b3677e0814d9c4ebf0964000e84bb2acf67336c8963061665e44f78029"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-stdio-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 26968,
+        "path": "Library/bin/api-ms-win-crt-stdio-l1-1-0.dll",
+        "sha256": "900afc3989673c9bb1a687ed38c192f46db9e6ba6d11a668898a539e7fc23798"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-string-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 26968,
+        "path": "Library/bin/api-ms-win-crt-string-l1-1-0.dll",
+        "sha256": "fcf12466cc12fd3b73611fc0763a5a1f9d44e90349513c34a0c83b0f36421793"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-time-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 22912,
+        "path": "Library/bin/api-ms-win-crt-time-l1-1-0.dll",
+        "sha256": "886e57c4a6adb299b38f02945369f590a67da4e79a798359fc60aaa067212d7c"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "api-ms-win-crt-utility-l1-1-0.dll": {
+      "dll_characteristics": 16736,
+      "imports": [],
+      "member": {
+        "bytes": 22912,
+        "path": "Library/bin/api-ms-win-crt-utility-l1-1-0.dll",
+        "sha256": "5f8f26b216ade615b67a41f6fbbb910972fc6153315a65bb8f09912be50215b1"
+      },
+      "producer": {
+        "build_string": "h57928b3_0",
+        "name": "ucrt",
+        "sha256": "3005729dce6f3d3f5ec91dfc49fc75a0095f9cd23bab49efb899657297ac91a5",
+        "size": 694692,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda",
+        "version": "10.0.26100.0"
+      }
+    },
+    "deflate.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "kernel32.dll"
+      ],
+      "member": {
+        "bytes": 177664,
+        "path": "Library/bin/deflate.dll",
+        "sha256": "6dd36dd208f18c6b44b3a78ae2c9462f28430e39b7e5bdb00faaec22b495021b"
+      },
+      "producer": {
+        "build_string": "h1a1d4e4_1",
+        "name": "libdeflate",
+        "sha256": "af1cda21d4653f594fbef20aa4e1ff158a546902b3307ef8af9a9b44b43862d2",
+        "size": 157828,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libdeflate-1.25-h1a1d4e4_1.conda",
+        "version": "1.25"
+      }
+    },
+    "gif-7.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 44544,
+        "path": "Library/bin/gif-7.dll",
+        "sha256": "3d84b3da03a4cdc1d6f30fc8ff362afc17f4e149ce60f4fa5fd77c4e9dfeb292"
+      },
+      "producer": {
+        "build_string": "hb0bd012_1",
+        "name": "giflib",
+        "sha256": "573af9bb6294d125a0be6dc4963e589188da92426c3887feb60dd22a07530e4f",
+        "size": 84682,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/giflib-5.2.2-hb0bd012_1.conda",
+        "version": "5.2.2"
+      }
+    },
+    "jpeg8.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 694784,
+        "path": "Library/bin/jpeg8.dll",
+        "sha256": "c8ae4649b8bcf41ec8bfd359bd6239ff7622e2041554cee3e99f740698db848f"
+      },
+      "producer": {
+        "build_string": "hfd05255_1",
+        "name": "libjpeg-turbo",
+        "sha256": "df78ab4c0eecb3dd9331898f96baeed8e5ca1c363346332517abeb0b614b9a53",
+        "size": 990125,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libjpeg-turbo-3.2.0-hfd05255_1.conda",
+        "version": "3.2.0"
+      }
+    },
+    "leptonica-1.87.0.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "gdi32.dll",
+        "gif-7.dll",
+        "jpeg8.dll",
+        "kernel32.dll",
+        "libpng16.dll",
+        "libwebp.dll",
+        "libwebpmux.dll",
+        "openjp2.dll",
+        "tiff.dll",
+        "user32.dll",
+        "vcruntime140.dll",
+        "zlib.dll"
+      ],
+      "member": {
+        "bytes": 2715648,
+        "path": "Library/bin/leptonica-1.87.0.dll",
+        "sha256": "d6811b6831f4628383431c88b3862b527de1e7d1a3f77fa322642e2b6b61378f"
+      },
+      "producer": {
+        "build_string": "hb83fb89_1",
+        "name": "leptonica",
+        "sha256": "6a0e2e099c4b530300fdcc092ddd0ffcc5383dbd04cdf03b232996857b3017d8",
+        "size": 1458170,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/leptonica-1.87.0-hb83fb89_1.conda",
+        "version": "1.87.0"
+      }
+    },
+    "lerc.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "kernel32.dll",
+        "msvcp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "member": {
+        "bytes": 548864,
+        "path": "Library/bin/Lerc.dll",
+        "sha256": "451cd3d0eaede32c199886717ec7484b8ca7effda47ee89febea957540058975"
+      },
+      "producer": {
+        "build_string": "hd936e49_0",
+        "name": "lerc",
+        "sha256": "93d666f63f284ef77b87b0b1f77b70f7d36d315a132f9afa64bc0012d937ba39",
+        "size": 175297,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/lerc-4.2.0-hd936e49_0.conda",
+        "version": "4.2.0"
+      }
+    },
+    "liblzma.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 188416,
+        "path": "Library/bin/liblzma.dll",
+        "sha256": "8439ed3564a8dbbf6355e29c92e88fdf1f6dee096504149fc051104155c868a9"
+      },
+      "producer": {
+        "build_string": "hfd05255_1",
+        "name": "liblzma",
+        "sha256": "d36c4a1e1f80fd08e18a407e03622ff2f34dfdd022da6488ad19603dea19e6d5",
+        "size": 105809,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/liblzma-5.8.3-hfd05255_1.conda",
+        "version": "5.8.3"
+      }
+    },
+    "libpng16.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll",
+        "zlib.dll"
+      ],
+      "member": {
+        "bytes": 198656,
+        "path": "Library/bin/libpng16.dll",
+        "sha256": "d4547a7b9f58e4525be0e8b16cb688e16f314ad8e199456c7217dc8835ad4152"
+      },
+      "producer": {
+        "build_string": "hdc8cecf_0",
+        "name": "libpng",
+        "sha256": "36050852deae6edc98d7b71489b8d07254e2753c69bd524bf5784927cd1f0b2c",
+        "size": 385760,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libpng-1.6.59-hdc8cecf_0.conda",
+        "version": "1.6.59"
+      }
+    },
+    "libsharpyuv.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 25600,
+        "path": "Library/bin/libsharpyuv.dll",
+        "sha256": "09e089c9ad5da983f04e98ccc8f41de1750b0a351370a4d42b9080c3e68eac50"
+      },
+      "producer": {
+        "build_string": "h4d5522a_1",
+        "name": "libwebp-base",
+        "sha256": "4470d98d3178b0d45492eed4808afe421d2e7808352b8d06c2dc29166b75d94d",
+        "size": 278886,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libwebp-base-1.6.0-h4d5522a_1.conda",
+        "version": "1.6.0"
+      }
+    },
+    "libwebp.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll",
+        "libsharpyuv.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 382976,
+        "path": "Library/bin/libwebp.dll",
+        "sha256": "9e13857e99f7fa275aa7870393322d3d54dc55d0a9293098f60f199ae070d235"
+      },
+      "producer": {
+        "build_string": "h4d5522a_1",
+        "name": "libwebp-base",
+        "sha256": "4470d98d3178b0d45492eed4808afe421d2e7808352b8d06c2dc29166b75d94d",
+        "size": 278886,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libwebp-base-1.6.0-h4d5522a_1.conda",
+        "version": "1.6.0"
+      }
+    },
+    "libwebpmux.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "kernel32.dll",
+        "libwebp.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 43008,
+        "path": "Library/bin/libwebpmux.dll",
+        "sha256": "dfa99a3245a78c0ea006907a52705aa07413200c38a190a6ad6e3839455705f3"
+      },
+      "producer": {
+        "build_string": "h4d5522a_1",
+        "name": "libwebp-base",
+        "sha256": "4470d98d3178b0d45492eed4808afe421d2e7808352b8d06c2dc29166b75d94d",
+        "size": 278886,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libwebp-base-1.6.0-h4d5522a_1.conda",
+        "version": "1.6.0"
+      }
+    },
+    "msvcp140.dll": {
+      "dll_characteristics": 16736,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "member": {
+        "bytes": 643512,
+        "path": "Library/bin/msvcp140.dll",
+        "sha256": "7c26614e1d733892c2deac7e245ce115504b1d80592dd0a01b08e3e5a55f89ca"
+      },
+      "producer": {
+        "build_string": "habf1de7_41",
+        "name": "vc14_runtime",
+        "sha256": "4e4cb599cdc41bf2109d1464c127b5bcbddf548ce3e322e612afb691338b48f8",
+        "size": 767955,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.51.36247-habf1de7_41.conda",
+        "version": "14.51.36247"
+      }
+    },
+    "openjp2.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 360448,
+        "path": "Library/bin/openjp2.dll",
+        "sha256": "5d11a0abfa2b679c22f0d91df66bd2abc83acb6988b050ad9e75ea0b0025e2b0"
+      },
+      "producer": {
+        "build_string": "h90fa87c_2",
+        "name": "openjpeg",
+        "sha256": "d1c630ccd9ae0898b48d84e986f4c330f66a25e535f99efe8cbf03f042b33da5",
+        "size": 274994,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/openjpeg-2.5.4-h90fa87c_2.conda",
+        "version": "2.5.4"
+      }
+    },
+    "tesseract.exe": {
+      "dll_characteristics": 33120,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "kernel32.dll",
+        "leptonica-1.87.0.dll",
+        "msvcp140.dll",
+        "tesseract55.dll",
+        "tiff.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "member": {
+        "bytes": 68096,
+        "path": "tesseract.exe",
+        "sha256": "c57cba782830fa5576c02f4bb38844cd80c436e775d885410e0f082265de292c"
+      },
+      "producer": {
+        "name": "tesseract-5.5.7-source-built",
+        "sha256": "75aa3e9a671cb7ed60fd38cf4d88bac65aa0041236da224352b065b4b0338a1f",
+        "version": "5.5.7"
+      }
+    },
+    "tesseract55.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll",
+        "leptonica-1.87.0.dll",
+        "msvcp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "member": {
+        "bytes": 3032576,
+        "path": "tesseract55.dll",
+        "sha256": "46ca3d6973ade07aacbbaa9a1c5329bedc310611dd785a93f13c5903e1f53495"
+      },
+      "producer": {
+        "name": "tesseract-5.5.7-source-built",
+        "sha256": "75aa3e9a671cb7ed60fd38cf4d88bac65aa0041236da224352b065b4b0338a1f",
+        "version": "5.5.7"
+      }
+    },
+    "tiff.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "deflate.dll",
+        "jpeg8.dll",
+        "kernel32.dll",
+        "lerc.dll",
+        "liblzma.dll",
+        "vcruntime140.dll",
+        "zlib.dll",
+        "zstd.dll"
+      ],
+      "member": {
+        "bytes": 504320,
+        "path": "Library/bin/tiff.dll",
+        "sha256": "e5555ff9f826a47885c87d9a648f9823d8bf6967b7c848e4d4824abcf518e356"
+      },
+      "producer": {
+        "build_string": "h8f73337_1",
+        "name": "libtiff",
+        "sha256": "3575a092e3e52625a1767804a4ebd321becaadf61b63dcd6735ebb88c0b3c359",
+        "size": 1014211,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libtiff-4.7.2-h8f73337_1.conda",
+        "version": "4.7.2"
+      }
+    },
+    "vcruntime140.dll": {
+      "dll_characteristics": 16736,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "kernel32.dll"
+      ],
+      "member": {
+        "bytes": 178616,
+        "path": "Library/bin/vcruntime140.dll",
+        "sha256": "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7"
+      },
+      "producer": {
+        "build_string": "habf1de7_41",
+        "name": "vc14_runtime",
+        "sha256": "4e4cb599cdc41bf2109d1464c127b5bcbddf548ce3e322e612afb691338b48f8",
+        "size": 767955,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.51.36247-habf1de7_41.conda",
+        "version": "14.51.36247"
+      }
+    },
+    "vcruntime140_1.dll": {
+      "dll_characteristics": 16736,
+      "imports": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 50112,
+        "path": "Library/bin/vcruntime140_1.dll",
+        "sha256": "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e"
+      },
+      "producer": {
+        "build_string": "habf1de7_41",
+        "name": "vc14_runtime",
+        "sha256": "4e4cb599cdc41bf2109d1464c127b5bcbddf548ce3e322e612afb691338b48f8",
+        "size": 767955,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.51.36247-habf1de7_41.conda",
+        "version": "14.51.36247"
+      }
+    },
+    "zlib.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 90624,
+        "path": "Library/bin/zlib.dll",
+        "sha256": "f4f26ea6300c8449daad4650915e01ac80aafc6ca8b73a50be450f1fb66cdd63"
+      },
+      "producer": {
+        "build_string": "hfd05255_3",
+        "name": "libzlib",
+        "sha256": "0629c2cc0404d3bb29d6baa7b4ba62da80797015e86de050db81ea5a07050527",
+        "size": 58529,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/libzlib-1.3.2-hfd05255_3.conda",
+        "version": "1.3.2"
+      }
+    },
+    "zstd.dll": {
+      "dll_characteristics": 352,
+      "imports": [
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "kernel32.dll",
+        "vcruntime140.dll"
+      ],
+      "member": {
+        "bytes": 657408,
+        "path": "Library/bin/zstd.dll",
+        "sha256": "fcc1dc71b7df5489e37a78abab9c31d763570d55e93c67f388058c41c0d7b8df"
+      },
+      "producer": {
+        "build_string": "h534d264_7",
+        "name": "zstd",
+        "sha256": "ca7daae4f218a11fab82cc2857f0ea518ec3f46acec60490485347a4c22c6b3e",
+        "size": 387535,
+        "url": "https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda",
+        "version": "1.5.7"
+      }
+    }
+  },
+  "runtime_producers": [
+    "giflib",
+    "leptonica",
+    "lerc",
+    "libdeflate",
+    "libjpeg-turbo",
+    "liblzma",
+    "libpng",
+    "libtiff",
+    "libwebp-base",
+    "libzlib",
+    "openjpeg",
+    "tesseract-5.5.7-source-built",
+    "ucrt",
+    "vc14_runtime",
+    "zstd"
+  ],
+  "scope": "Only private source-built Tesseract 5.5.7 and exact retained Windows PE closure. Existing OCR lock remains historical and also pins independent Desktop UCRT/OpenSSL producer inputs. Language data donor does not imply retained old engine. Technical source correspondence, not legal or all-CVE clearance.",
+  "source": {
+    "bytes": 2266889,
+    "file": "tesseract-5.5.7.tar.gz",
+    "git_commit": "6c1a8129e2c60544df5234543cdd7c98836b358c",
+    "release": "5.5.7",
+    "sha256": "75aa3e9a671cb7ed60fd38cf4d88bac65aa0041236da224352b065b4b0338a1f",
+    "archive_kind": "deterministic Git archive of the verified signed-tag source",
+    "upstream_publisher_archive": {
+      "url": "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.7.tar.gz",
+      "bytes": 2266908,
+      "sha256": "0894a9a2082a6053a765843bf99802536e3640c8cc859711ae5d4c51bc0b821e",
+      "normalized_members_match": 800
+    }
+  },
+  "system_imports": [
+    "gdi32.dll",
+    "kernel32.dll",
+    "user32.dll"
+  ],
+  "toolchain": {
+    "cmake_sha256": "6fe2e6431b45cf32b9b2f3e50a8efae046a2366eb34d0fb36da027cf56102aec",
+    "compiler_sha256": "e87e78b3ef6580b75aebda843f8a22e874612d9f766344046551399f898eb226",
+    "linker_sha256": "49a5df25c3182a22684375b1d62a025016deffccea247894fe5ca2c85610c6a6",
+    "msvc_version": "14.44.35207",
+    "ninja_sha256": "ff29bcb5f547174bae6b73c84278cce9b674e8ebc2f3c3926ab21030b33f34b8",
+    "vcvars_sha256": "6b516d8fcf543c14b2d861e1f45661e0029230fe0dc48e86ce78522801822209"
+  }
+}

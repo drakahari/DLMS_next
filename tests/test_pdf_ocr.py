@@ -599,6 +599,23 @@ class SelectivePDFOCRRouteTests(unittest.TestCase):
         self.assertIn("Selectable question text remained authoritative", review)
         self.assertIn("PDF page 1", review)
 
+    def test_pdf_ocr_draft_identity_keeps_all_random_bytes(self):
+        from base64 import urlsafe_b64encode
+        seed = b"\xff" * 4 + b"\x00" * 8
+        shortened = urlsafe_b64encode(seed).decode("ascii").rstrip("=")
+        with mock.patch("dlms.routes.pdf_import.secrets") as random:
+            random.token_urlsafe.return_value = shortened
+            random.token_hex.return_value = seed.hex()
+            response = self.analyze_with_pages([{"page": 1, "lines": [], "has_images": True}])
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/pdf-import/ocr/", response.headers["Location"])
+        draft_id = response.headers["Location"].rsplit("/", 1)[-1]
+        self.assertEqual(draft_id, seed.hex())
+        random.token_hex.assert_called_once_with(12)
+        draft = dlms._load_pdf_import_draft(draft_id)
+        self.assertEqual(draft["id"], draft_id)
+        self.assertTrue((self.staging / draft_id / pdf_ocr.PDF_OCR_SOURCE_FILENAME).is_file())
+
     def test_scanned_and_mixed_pdf_offer_only_low_text_pages(self):
         pages = [
             {"page": 1, "lines": ["A long normal question page with plenty of selectable embedded text.", "The answer choices and explanation make this page safely usable as direct text."], "has_images": False},

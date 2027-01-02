@@ -141,6 +141,12 @@ def test_selector_space_opens_menu_then_about_mnemonic_dispatches(monkeypatch):
     QTimer.singleShot(1000, w.mode_menu.close)
     QTest.keyClick(w.mode_identity, Qt.Key.Key_Space)
     QApplication.processEvents()
+    # Qt 6.12 opens the menu asynchronously; wait for the same observed
+    # visibility and mnemonic callback rather than assuming a nested event loop.
+    for _ in range(40):
+        if visible and calls:
+            break
+        QTest.qWait(25)
     assert visible == [True] and calls == ['about']
     w.hide(); w.deleteLater()
 

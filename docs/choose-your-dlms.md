@@ -2,10 +2,13 @@
 
 DLMS has two supported interface choices. Browser-based DLMS is **not
 server-only**. Desktop is **not a replacement requirement** for existing users.
-Both editions can run locally. **Original DLMS 3.4.0 and DLMS Desktop 3.4.0**
+Both editions can run locally. **Original DLMS 3.4.1 and DLMS Desktop 3.4.1**
 have distinct native packages for Windows, macOS, and Linux. Check the
 [Releases page](https://github.com/drakahari/DLMS_next/releases) for availability.
-The [3.4.0 release notes](releases/3.4.0.md) describe this release, not a
+This documentation covers the published 3.4.1 release. The
+[3.4.0 release](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) remains
+available in release history.
+The [3.4.1 release notes](releases/3.4.1.md) describe this release, not a
 promise that later source edits are included.
 
 ## Start with your use case
@@ -31,10 +34,10 @@ for your platform. Desktop is optional, not a replacement for Original.
 
 | Edition | Current release, checksums and companions |
 | --- | --- |
-| Original 3.4.0 | [Fedora 44/45, Ubuntu 24.04/26.04, Windows 11, and Apple Silicon Mac packages](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) |
-| Desktop 3.4.0 — Linux | [x86-64 AppImage](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-linux) |
-| Desktop 3.4.0 — Windows | [Windows 11 x86-64 installer](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-windows) |
-| Desktop 3.4.0 — Mac | [Apple Silicon DMG](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-macos) |
+| Original 3.4.1 | [Fedora 44/45, Ubuntu 24.04/26.04, Windows 11, and Apple Silicon Mac packages](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.1) |
+| Desktop 3.4.1 — Linux | [x86-64 AppImage](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.1-linux) |
+| Desktop 3.4.1 — Windows | [Windows 11 x86-64 installer](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.1-windows) |
+| Desktop 3.4.1 — Mac | [Apple Silicon DMG](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.1-macos) |
 
 Ordinary users need their app download, not Python, build tools or all source archives.
 Retain the matching notices, source, and replacement materials when redistributing.
@@ -48,22 +51,22 @@ Normal AppImage mounting requires FUSE. Save the AppImage somewhere you will kee
 then make it executable and open it:
 
 ```sh
-chmod u+x DLMS-Desktop-3.4.0-linux-x86_64.AppImage
-./DLMS-Desktop-3.4.0-linux-x86_64.AppImage
+chmod u+x DLMS-Desktop-3.4.1-linux-x86_64.AppImage
+./DLMS-Desktop-3.4.1-linux-x86_64.AppImage
 ```
 
 If FUSE is unavailable, use the supported extracted launcher instead:
 
 ```sh
-./DLMS-Desktop-3.4.0-linux-x86_64.AppImage --appimage-extract
+./DLMS-Desktop-3.4.1-linux-x86_64.AppImage --appimage-extract
 ./squashfs-root/AppRun
 ```
 
 Extract into a fresh directory. Keep Chromium sandboxing enabled and do not run as
-root. See the [Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-linux)
+root. See the [Linux release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.1-linux)
 for the tested setups; one tested configuration does not qualify every distribution.
 
-The 3.4.0 Linux Desktop release is AppImage-only. Earlier managed `.tar.zst` payloads use a different launcher/profile contract.
+The 3.4.1 Linux Desktop release is AppImage-only. Earlier managed `.tar.zst` payloads use a different launcher/profile contract.
 It is not a drop-in replacement for an AppImage, or permission to overwrite an
 existing managed installation. Preserve its data root and launcher when planning an update.
 
@@ -77,13 +80,14 @@ Download the current release's Setup.exe, check its SHA-256, close any existing
 Desktop session, and use the per-user installer. Its Start menu shortcut is the
 normal launcher; no manual Local profile creation is needed. Keep OS protections
 enabled and stop if policy blocks the unsigned installer. See the
-[Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-windows)
+[Windows release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.1-windows)
 for verification scope.
 
 ### Install and open Desktop on Mac
 
-Apple Silicon only. Open the DMG, copy **DLMS Desktop.app** to Applications, and
-open the copied app in Finder. See the [Mac release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.0-macos)
+Apple Silicon only; the existing qualified Desktop bundle floor is macOS 26.6.2.
+Open the DMG, copy **DLMS Desktop.app** to Applications, and
+open the copied app in Finder. See the [Mac release notes](https://github.com/drakahari/DLMS_next/releases/tag/desktop-v3.4.1-macos)
 for verification scope, including the first-download warning.
 
 The app is ad hoc signed, without Developer ID or notarization. Use only the
@@ -159,16 +163,17 @@ clone. Before upgrading a schema or format, retain a verified compatible backup;
 a previous executable alone does not guarantee rollback.
 
 <a id="331-server-compatibility-and-upgrade-boundary"></a>
+<a id="340-server-compatibility-and-upgrade-boundary"></a>
 
-## 3.4.0 server compatibility and upgrade boundary
+## 3.4.1 server compatibility and upgrade boundary
 
-For the 3.4.0 application behavior in Server mode, use a matching
-[Original DLMS 3.4.0 server](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) or its
-[shared application source](https://github.com/drakahari/DLMS_next/tree/v3.4.0).
+For the 3.4.1 application behavior in Server mode, use a matching
+[Original DLMS 3.4.1 server](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.1) or its
+[shared application source](https://github.com/drakahari/DLMS_next/tree/v3.4.1).
 Updating Desktop Local does not update a remote server. Older servers retain
 their own application behavior.
 
 Preserve a verified backup and the previous application before updating. Replacing
 an executable alone does not undo a data migration. See the
-[stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.0) for changes and limits, and
+[stable release notes](https://github.com/drakahari/DLMS_next/releases/tag/v3.4.1) for changes and limits, and
 [historical 3.3.1 guidance](releases/3.3.1.md) for that release’s compatibility.

@@ -15,7 +15,8 @@ OPTIONAL_PLUGINS={
     'PySide6/Qt/plugins/qmltooling/libqmldbg_quick3dprofiler.so',
 }
 QML={'Charts':('QtCharts',),'DataVisualization':('QtDataVisualization',),
-     'Graphs':('QtGraphs','QtGraphs3D'),'Quick3D':('QtQuick3D',),
+     # Qt 6.12 splits the already excluded Graphs 2D QML implementation.
+     'Graphs':('QtGraphs','QtGraphs2D','QtGraphs3D'),'Quick3D':('QtQuick3D',),
      'QuickTimeline':('QtQuick/Timeline',),'VirtualKeyboard':('QtQuick/VirtualKeyboard',),
      'WaylandCompositor':('QtWayland/Compositor',)}
 

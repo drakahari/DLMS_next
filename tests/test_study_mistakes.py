@@ -17,6 +17,66 @@ from dlms.services import study_mistakes as sm, study_sessions as study, restore
 from dlms.persistence import study_mistake_schema as schema
 
 
+class PassReportScaleTests(unittest.TestCase):
+    def test_pass_report_has_linear_member_lookup_count_and_exact_statuses(self):
+        # Count revision/key reads rather than wall time: a single map
+        # construction is linear even on a slow machine. The real database
+        # schema supplies unique ordered members and the normal report rows.
+        n = 512
+        selected = sm.scope(["Synthetic"], [])
+        old, changed = "a" * 64, "b" * 64
+        rows = [
+            ("pass", i, old, n-i, "reserved" if i % 11 == 0 else None,
+             "used" if i % 17 == 0 and i % 11 != 0 else None)
+            for i in range(1, n+1)
+        ]
+        eligible = [
+            {"question_id": i, "revision": changed if i % 13 == 0 else old}
+            for i in range(1, n+1) if i % 7 != 0
+        ] + [{"question_id": n+i, "revision": old} for i in range(1, 10)]
+        live = {q["question_id"]: q["revision"] for q in eligible}
+        keys = ("pass_id", "question_id", "revision", "position", "reserved_by", "used_by")
+        members = [dict(zip(keys, row)) for row in sorted(rows, key=lambda row: row[3])]
+        remaining = [m for m in members if not m["used_by"] and not m["reserved_by"]
+                     and live.get(m["question_id"]) == m["revision"]]
+        prior = {m["question_id"]: m["revision"] for m in members}
+        expected = {
+            "id": "pass", "total": n,
+            "used": sum(bool(m["used_by"]) for m in members),
+            "reserved": sum(bool(m["reserved_by"]) for m in members),
+            "remaining": len(remaining), "members": remaining,
+            "unavailable": sum(not m["used_by"] and live.get(m["question_id"]) != m["revision"]
+                               for m in members),
+            "new": sum(revision != prior.get(qid) for qid, revision in live.items()),
+        }
+
+        class CountingMember(dict):
+            reads = 0
+
+            def __getitem__(self, key):
+                if key in {"question_id", "revision"}:
+                    type(self).reads += 1
+                return super().__getitem__(key)
+
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.row_factory = sqlite3.Row
+            schema.migrate(conn)
+            cur = conn.cursor()
+            self.assertIsNone(sm.pass_report(cur, selected, {"eligible": eligible}))
+            conn.execute("INSERT INTO study_mistake_passes VALUES(?,?,?,?)",
+                         ("pass", study.encode(selected), sm.digest(selected), study.utc_now()))
+            conn.executemany("INSERT INTO study_mistake_members VALUES(?,?,?,?,?,?)", rows)
+            before = list(conn.execute("SELECT * FROM study_mistake_members ORDER BY position"))
+            # Only replace the module's explicit dict(row) construction with
+            # equivalent instrumented dictionaries; comprehension semantics
+            # and database access are the actual production implementation.
+            with mock.patch.object(sm, "dict", CountingMember, create=True):
+                result = sm.pass_report(cur, selected, {"eligible": eligible})
+            self.assertEqual(result, expected)
+            self.assertLessEqual(CountingMember.reads, 6*n)
+            self.assertEqual(list(conn.execute("SELECT * FROM study_mistake_members ORDER BY position")), before)
+
+
 class StudyMistakeTests(unittest.TestCase):
     setUp = fixtures.StudySessionTests.setUp
     choice = staticmethod(fixtures.StudySessionTests.choice)

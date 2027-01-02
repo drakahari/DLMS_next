@@ -272,7 +272,7 @@ class AnkiDomainTests(unittest.TestCase):
         self.assertEqual("Law · Case\n\nRule?", rows[1]["front"])
         self.assertEqual([], dlms.build_custom_anki_rows())
 
-    def test_quiz_tsv_preserves_exact_html_tags_delimiters_and_newlines(self):
+    def test_quiz_tsv_escapes_literal_html_and_preserves_delimiters_and_newlines(self):
         database = self._database("quiz-tsv.db")
         database.seed_quiz(
             "Quiz One",
@@ -294,7 +294,7 @@ class AnkiDomainTests(unittest.TestCase):
 
         self.assertEqual(
             "Front\tBack\tTags\n"
-            "<b>What is <x>?</b><br><br>A. Alpha value<br>B. Beta\t"
+            "<b>What is &lt;x&gt;?</b><br><br>A. Alpha value<br>B. Beta\t"
             "<b>Correct answer:</b> B<br><br>B. Beta\tQuiz_One",
             tsv,
         )

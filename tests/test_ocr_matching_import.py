@@ -210,6 +210,34 @@ class OCRMatchingRouteTests(unittest.TestCase):
             headers={"X-CSRFToken": csrf_token(self.client), "Accept": "application/json"},
         )
 
+    def test_terminology_ocr_draft_identity_keeps_all_random_bytes(self):
+        from base64 import urlsafe_b64encode
+        # Use separate hostile encodings for image and PDF workflows, so the
+        # synthetic test does not accidentally reuse or overwrite a task ID.
+        for kind, seed in (("image", b"\xff" * 4 + b"\x00" * 8),
+                           ("pdf", b"\xff" * 4 + b"\x01" * 8)):
+            with self.subTest(kind=kind), mock.patch("dlms.routes.pdf_import.secrets") as random:
+                random.token_urlsafe.return_value = urlsafe_b64encode(seed).decode("ascii").rstrip("=")
+                random.token_hex.return_value = seed.hex()
+                if kind == "image":
+                    response = self._upload_images(["neutral.png"])
+                    staging = Path(dlms.OCR_IMPORT_STAGING_FOLDER)
+                else:
+                    response = self.client.post(
+                        "/pdf-import/ocr-matching",
+                        data={"matching_pdf": (BytesIO(_scanned_pdf_bytes()), "neutral.pdf"),
+                              "quiz_title": "Neutral terms", "rights_ok": "1",
+                              "csrf_token": csrf_token(self.client, "/pdf-import")},
+                        content_type="multipart/form-data",
+                    )
+                    staging = Path(dlms.PDF_OCR_STAGING_FOLDER)
+                self.assertEqual(302, response.status_code)
+                draft_id = self._processing_id(response)
+                self.assertEqual(seed.hex(), draft_id)
+                random.token_hex.assert_called_once_with(12)
+                self.assertEqual(draft_id, dlms._load_pdf_import_draft(draft_id)["id"])
+                self.assertTrue((staging / draft_id).is_dir())
+
     def test_multiple_images_are_combined_in_order_and_removed_after_conversion(self):
         uploaded = self._upload_images(["first.png", "second.png"])
         self.assertEqual(302, uploaded.status_code)

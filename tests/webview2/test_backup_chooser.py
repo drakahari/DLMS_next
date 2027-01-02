@@ -137,7 +137,7 @@ def test_no_available_explicit_places_fails_without_managed_fallback(tmp_path):
 def test_base_qt_backup_chooser_keeps_original_static_behavior(monkeypatch):
     from desktop import shell
     calls = []
-    owner = SimpleNamespace(_documents_folder=lambda: Path('C:/Configured Documents'))
+    owner = SimpleNamespace(_documents_folder=lambda: Path('C:/Configured Documents'), _browser_dialog_depth=0, _close_after_dialog=False)
     monkeypatch.setattr(shell.time, 'strftime', lambda pattern: 'DLMS-backup-fixed.zip')
     monkeypatch.setattr(shell.QFileDialog, 'getSaveFileName', lambda *args, **kwargs: calls.append((args, kwargs)) or ('', ''))
     assert shell.DesktopWindow._choose_backup_destination(owner) == ('', '')

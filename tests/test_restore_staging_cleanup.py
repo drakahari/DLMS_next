@@ -5,6 +5,8 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -331,6 +333,238 @@ class RestoreStagingCleanupTests(unittest.TestCase):
                 self.assertNotIn(b"private diagnostic", response.data)
         self.assertEqual([], list(Path(dlms.BACKUP_RESTORE_STAGING_FOLDER).iterdir()))
         self.assertEqual('{"state":"original"}', self.live_sentinel.read_text(encoding="utf-8"))
+
+    def _assert_initial_restore_state(self):
+        self.assertEqual('{"state":"original"}', self.live_sentinel.read_text())
+        self.assertEqual("Original Live", json.loads(Path(dlms.PORTAL_CONFIG).read_text())["title"])
+        with sqlite3.connect(dlms.DB_PATH) as db:
+            self.assertEqual([("ok",)], db.execute("PRAGMA integrity_check").fetchall())
+            self.assertEqual([], db.execute("SELECT title FROM quizzes").fetchall())
+        backups = sorted(Path(dlms.BACKUP_FOLDER).glob("*.zip"))
+        self.assertTrue(backups)
+        for backup in backups:
+            with zipfile.ZipFile(backup) as archive:
+                self.assertIsNone(archive.testzip())
+        return backups
+
+    def _restart_synthetic_profile(self, *, succeeds):
+        env = dict(os.environ, QUIZAPP_DATA_DIR=str(self.live))
+        env.pop("DLMS_TEST_DATA_ROOT", None)
+        restarted = subprocess.run(
+            [sys.executable, "-B", "-c", "import app; print('STARTED')"],
+            cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True,
+            text=True, timeout=30,
+        )
+        if succeeds:
+            self.assertEqual(0, restarted.returncode, restarted.stdout + restarted.stderr)
+            self.assertIn("STARTED", restarted.stdout)
+        else:
+            self.assertNotEqual(0, restarted.returncode)
+            self.assertIn("recovery needs inspection", restarted.stdout + restarted.stderr)
+
+    def test_handled_initial_write_and_replace_failure_do_not_lock_out_restart(self):
+        real_dump = json.dump
+        real_load = json.load
+        real_fsync = os.fsync
+        real_replace = os.replace
+        journal_root = Path(dlms._restore_operation_root())
+
+        def dump_partial(value, handle, *args, **kwargs):
+            if isinstance(value, dict) and value.get("state") == "safety_backup_created":
+                handle.write('{"partial":')
+                handle.flush()
+                raise OSError(errno.ENOSPC, "private partial write diagnostic")
+            return real_dump(value, handle, *args, **kwargs)
+
+        def fail_replace(source, target, *args, **kwargs):
+            if Path(target).parent == journal_root:
+                self.assertEqual("safety_backup_created", json.loads(Path(source).read_text())["state"])
+                raise OSError(errno.ENOSPC, "private replace diagnostic")
+            return real_replace(source, target, *args, **kwargs)
+
+        def fail_file_sync(fd):
+            # Target only the freshly created journal file, not unrelated backup writes.
+            for entry in journal_root.glob("restore_*.json.tmp"):
+                if os.path.samestat(os.fstat(fd), entry.stat()):
+                    raise OSError(errno.ENOSPC, "private journal sync diagnostic")
+            return real_fsync(fd)
+
+        def fail_readback(handle, *args, **kwargs):
+            name = getattr(handle, "name", None)
+            if isinstance(name, str) and Path(name).parent == journal_root:
+                raise OSError(errno.ENOSPC, "private journal readback diagnostic")
+            return real_load(handle, *args, **kwargs)
+
+        for owner, name, failure in (
+            (json, "dump", dump_partial), (os, "fsync", fail_file_sync),
+            (json, "load", fail_readback), (os, "replace", fail_replace),
+        ):
+            with self.subTest(step=name):
+                token, stage = self._stage()
+                with mock.patch.object(owner, name, side_effect=failure), mock.patch.object(
+                    dlms, "_apply_restored_data",
+                ) as apply:
+                    response = self._confirm(token)
+                apply.assert_not_called()
+                self.assertEqual(409, response.status_code)
+                self.assertIn(b"stopped before changing live data", response.data)
+                self.assertNotIn(b"recovery needs attention", response.data)
+                self.assertNotIn(b"private ", response.data)
+                self.assertFalse(stage.exists())
+                self.assertEqual([], list(journal_root.iterdir()))
+                self.assertEqual(410, self._confirm(token).status_code)
+                backups = self._assert_initial_restore_state()
+                self._restart_synthetic_profile(succeeds=True)
+                self.assertEqual(backups, self._assert_initial_restore_state())
+
+    def test_initial_failure_preserves_unproven_replacement_and_staging(self):
+        token, stage = self._stage()
+        journal_root = Path(dlms._restore_operation_root())
+        real_replace = os.replace
+        replacement = self.root / "replacement"
+        replacement.write_text("unrelated synthetic contents")
+        def fail_replace(source, target, *args, **kwargs):
+            if Path(target).parent == journal_root:
+                real_replace(replacement, source)
+                raise OSError(errno.EIO, "private replace diagnostic")
+            return real_replace(source, target, *args, **kwargs)
+        with mock.patch.object(os, "replace", side_effect=fail_replace), mock.patch.object(
+            dlms, "_apply_restored_data",
+        ) as apply:
+            response = self._confirm(token)
+        apply.assert_not_called()
+        self.assertEqual(409, response.status_code)
+        self.assertIn(b"Restore recovery needs attention", response.data)
+        temp, = journal_root.iterdir()
+        self.assertEqual("unrelated synthetic contents", temp.read_text())
+        self.assertTrue(stage.exists())
+        self._assert_initial_restore_state()
+        self._restart_synthetic_profile(succeeds=False)
+
+    def test_initial_writer_refuses_existing_unowned_temporary_entry(self):
+        root = self.root / "collision"
+        root.mkdir()
+        canonical = root / ("restore_" + "a" * 32 + ".json")
+        temp = Path(str(canonical) + ".tmp")
+        temp.write_text("unrelated prior evidence")
+        with self.assertRaises(FileExistsError):
+            dlms._restore_service.write_restore_operation_journal(
+                str(canonical), {"state": "safety_backup_created"},
+                fsync_directory=lambda _path: None, initial=True,
+            )
+        self.assertEqual("unrelated prior evidence", temp.read_text())
+        self.assertFalse(canonical.exists())
+
+    def test_initial_failure_preserves_symlink_hardlink_changed_mode_unknown_and_cleanup_denied(self):
+        # The writer is exercised directly inside a private operation directory.
+        # These injected changes must never make an unknown entry eligible for removal.
+        service = dlms._restore_service
+        real_replace = os.replace
+        real_unlink = os.unlink
+        scenarios = ["symlink", "hardlink", "mode", "unknown", "unlink_denied"]
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario):
+                root = self.root / scenario
+                root.mkdir()
+                canonical = root / ("restore_" + "a" * 32 + ".json")
+                target = self.root / (scenario + "-sentinel")
+                target.write_text("preserve")
+                temp = Path(str(canonical) + ".tmp")
+                if scenario == "symlink":
+                    # Windows may not grant link-creation privileges; don't alter settings.
+                    probe = self.root / "symlink-probe"
+                    try:
+                        probe.symlink_to(target)
+                    except OSError:
+                        continue
+                    probe.unlink()
+                elif scenario == "hardlink":
+                    probe = self.root / "hardlink-probe"
+                    try:
+                        os.link(target, probe)
+                    except OSError:
+                        continue
+                    probe.unlink()
+                def fail_replace(source, destination):
+                    self.assertEqual(canonical, Path(destination))
+                    if scenario == "symlink":
+                        Path(source).unlink()
+                        Path(source).symlink_to(target)
+                    elif scenario == "hardlink":
+                        os.link(source, root / "another-link")
+                    elif scenario == "mode":
+                        Path(source).chmod(0o400)
+                    elif scenario == "unknown":
+                        (root / "unknown").write_text("untouched")
+                    raise OSError(errno.EIO, "synthetic initial replace failure")
+                def deny_unlink(path, *args, **kwargs):
+                    if scenario == "unlink_denied" and Path(path) == temp:
+                        raise OSError(errno.EACCES, "synthetic cleanup denial")
+                    return real_unlink(path, *args, **kwargs)
+                with mock.patch.object(os, "replace", side_effect=fail_replace), mock.patch.object(
+                    os, "unlink", side_effect=deny_unlink,
+                ), self.assertRaises(service.RestoreFailure) as held:
+                    service.write_restore_operation_journal(
+                        str(canonical), {"state": "safety_backup_created"},
+                        fsync_directory=lambda _path: None, initial=True,
+                    )
+                self.assertEqual("operation_pending", held.exception.outcome)
+                self.assertFalse(canonical.exists())
+                self.assertTrue(temp.exists())
+                self.assertEqual("preserve", target.read_text())
+                if scenario == "mode":
+                    # Allow the test fixture to remove a read-only temp on Windows.
+                    temp.chmod(0o600)
+
+    def test_initial_failure_after_publication_keeps_canonical_and_staging(self):
+        token, stage = self._stage()
+        journal_root = Path(dlms._restore_operation_root())
+        real_replace = os.replace
+        def fail_after_replace(source, target, *args, **kwargs):
+            result = real_replace(source, target, *args, **kwargs)
+            if Path(target).parent == journal_root:
+                raise OSError(errno.EIO, "private post-publication diagnostic")
+            return result
+        with mock.patch.object(os, "replace", side_effect=fail_after_replace), mock.patch.object(
+            dlms, "_apply_restored_data",
+        ) as apply:
+            response = self._confirm(token)
+        apply.assert_not_called()
+        self.assertEqual(409, response.status_code)
+        self.assertIn(b"Restore recovery needs attention", response.data)
+        canonical, = journal_root.iterdir()
+        self.assertEqual(".json", canonical.suffix)
+        self.assertEqual("safety_backup_created", json.loads(canonical.read_text())["state"])
+        self.assertTrue(stage.exists())
+        self._assert_initial_restore_state()
+        # The intact sealed pre-mutation record still follows normal startup recovery.
+        self._restart_synthetic_profile(succeeds=True)
+        self.assertFalse(canonical.exists())
+        self.assertFalse(stage.exists())
+        self._assert_initial_restore_state()
+
+    def test_abrupt_initial_write_keeps_orphan_for_fail_closed_startup(self):
+        class SimulatedCrash(BaseException):
+            pass
+        token, stage = self._stage()
+        journal_root = Path(dlms._restore_operation_root())
+        real_dump = json.dump
+        def interrupted_dump(value, handle, *args, **kwargs):
+            if isinstance(value, dict) and value.get("state") == "safety_backup_created":
+                handle.write('{"partial":')
+                handle.flush()
+                raise SimulatedCrash()
+            return real_dump(value, handle, *args, **kwargs)
+        with mock.patch.object(json, "dump", side_effect=interrupted_dump), mock.patch.object(
+            dlms, "_apply_restored_data",
+        ) as apply, self.assertRaises(SimulatedCrash):
+            self._confirm(token)
+        apply.assert_not_called()
+        temp, = journal_root.iterdir()
+        self.assertEqual('{"partial":', temp.read_text())
+        self.assertTrue(stage.exists())
+        self._assert_initial_restore_state()
+        self._restart_synthetic_profile(succeeds=False)
 
     def test_disk_full_after_apply_rolls_back_once_and_keeps_safety(self):
         token, stage = self._stage()

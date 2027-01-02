@@ -50,6 +50,32 @@ class BackupValidationTests(unittest.TestCase):
         self.assertEqual(report["file_count"], 1)
         self.assertEqual(report["members"], [("DLMS_DATA/config/portal.json", "config/portal.json")])
 
+    def test_portable_backup_compression_methods_are_checked_before_crc(self):
+        # Both ordinary ZIP methods are supported on every DLMS target.
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            with self.subTest(method=method):
+                path = self._write_backup(compression=method)
+                self.assertEqual(dlms._validate_dlms_backup(path)["file_count"], 1)
+
+        # Tiny valid archives, not resource-exhaustion payloads. A method that
+        # some supported Python runtimes cannot bound must never reach CRC.
+        methods = [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA]
+        if hasattr(zipfile, "ZIP_ZSTANDARD"):
+            methods.append(zipfile.ZIP_ZSTANDARD)
+        for method in methods:
+            with self.subTest(method=method):
+                path = self._write_backup(compression=method)
+                self._assert_rejected_before_testzip(path, "unsupported compression method")
+                # Check a data member independently of a conventional manifest.
+                with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as archive:
+                    archive.writestr(dlms.DLMS_BACKUP_MANIFEST, json.dumps(self._manifest()))
+                    archive.writestr("DLMS_DATA/config/portal.json", b"{}", compress_type=method)
+                self._assert_rejected_before_testzip(path, "unsupported compression method")
+
+    def test_only_actual_logo_temporary_root_is_excluded(self):
+        path = self._write_backup([("DLMS_DATA/static/logos/_temp/temporary.png", b"not an image")])
+        self._assert_rejected_before_testzip(path, "protected runtime path")
+
     def test_excessive_member_count_is_rejected_before_decompression(self):
         path = self._write_backup([
             ("DLMS_DATA/data/one.json", b"{}"),

@@ -24,6 +24,23 @@ def test_publication_exact_bytes_collision_and_source_preserved(tmp_path,extensi
  with pytest.raises(FileExistsError):output.select(target)
  assert target.read_bytes()==source.read_bytes()
 
+def test_ai_study_package_descriptive_name_exact_bytes_and_no_overwrite(tmp_path):
+    from datetime import datetime, timezone
+    from dlms.services.ai_study_package import download_filename
+    report = {"scope": {"subject_folders": [{"folder": "CISSP Real"}]}}
+    filename = download_filename(report, exported_at=datetime(2027, 1, 1, 12, 34, 56, tzinfo=timezone.utc))
+    assert filename == "DLMS-AI-Study-Package-CISSP-Real-2027-01-01T123456Z.md"
+    source = tmp_path / "private"
+    source.write_bytes(b"# Synthetic study evidence\n")
+    target = tmp_path / filename
+    result = output.publish(source, output.select(target))
+    assert target.read_bytes() == source.read_bytes()
+    assert result["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    with pytest.raises(FileExistsError):
+        output.select(target)
+    assert target.read_bytes() == source.read_bytes()
+
+
 @pytest.mark.parametrize('phase',['copy','before_publish','published'])
 def test_publication_fault_keeps_existing_data_and_truthful_outcome(tmp_path,phase):
  source=tmp_path/'source';source.write_bytes(b'original')
