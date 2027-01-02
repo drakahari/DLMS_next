@@ -110,6 +110,8 @@ def write_handoff(notices, source, candidate):
 
 def prepare(stage, inputs, cache, *, candidate, source=None, patch=None):
     """Require native-source completion and collect exact notice/source bindings."""
+    # Split Qt wheels require new exact source bytes, not the historical Qt donor.
+    refreshed = any('pyside6_webengine-6.12.' in name for name in inputs['wheels'])
     actual,actual_patch=verified_source()
     if source is None and patch is None:
         source,patch=actual,actual_patch
@@ -142,6 +144,8 @@ def prepare(stage, inputs, cache, *, candidate, source=None, patch=None):
     notices=stage/'notices';notices.mkdir()
     sources=[]
     for name,sha in SHARED.items():
+        if refreshed and 'source-qt-pyside' in name:
+            continue
         source=cache/'sources/shared'/name
         if digest(source)!=sha: raise ValueError('Shared source companion changed')
         sources.append({'file':name,'bytes':source.stat().st_size,'sha256':sha,
@@ -154,6 +158,11 @@ def prepare(stage, inputs, cache, *, candidate, source=None, patch=None):
               'distribution-kit/upstream-texts/PySide-Shiboken-6.11.2/',
               'distribution-kit/upstream-texts/Chromium-source-metadata/',
               'distribution-kit/common-licenses/')
+    if refreshed:
+        prefixes=('distribution-kit/common-licenses/',)
+        from package_fedora.qt_refresh_materials import collect
+        qt=collect(cache/'sources/qt-refresh', Path(inputs['wheelhouse']), 'macos', notices/'qt-refresh')
+        sources.extend({**row, 'role':'Matching official split Qt/PySide/WebEngine source archive'} for row in qt['sources'])
     with tarfile.open(source_notices) as archive:
         for item in archive:
             if item.isfile() and item.name.startswith(prefixes):
@@ -248,7 +257,14 @@ def deliver_companions(stage,cache,delivery):
             or (stage/'notices/PACKAGING_CHANGES.patch').read_bytes()!=patch):
         raise ValueError('Source changed since the qualified build')
     delivery=Path(delivery);delivery.mkdir(mode=0o700,parents=True,exist_ok=False)
-    for name in SHARED: shutil.copyfile(cache/'sources/shared'/name,delivery/name)
+    source_materials=json.loads((stage/'notices/SOURCE_MATERIALS.json').read_text())
+    for row in source_materials['shared_archives']:
+        name=_member(row['file'])
+        input_root=cache/'sources/shared' if row['file'] in SHARED else cache/'sources/qt-refresh'
+        source=input_root/name
+        if digest(source)!=row['sha256']:
+            raise ValueError('Source companion changed after qualification')
+        shutil.copyfile(source,delivery/name)
     with tarfile.open(delivery/f'DLMS-Desktop-{application_version()}-macos-source-native.tar.zst','x:zst') as archive:
         native=cache/'sources/native'
         for path in files(native):

@@ -10,17 +10,17 @@ EXACT_INPUTS.json binds the actual Apple Silicon wheels and native producers;
 MANIFEST.json binds the notice kit. Do not substitute Linux ELF/Ubuntu/AppImage
 or Windows PE/conda/Microsoft binary mappings for this Mac payload.
 
-Qt/PySide/Shiboken 6.11.2 use the available LGPL route for retained runtime
+Qt/PySide/Shiboken 6.12.1 and split Qt WebEngine/PDF 6.140.0 use the available LGPL route for retained runtime
 modules. Seven unused GPL/commercial Qt families are excluded using Mac
 framework/dylib/binding/QML names, with retained load-command dependency checks.
-Quick/QML/WebEngine support remains. The complete official Qt/PySide source
-companions, Qt license texts and Chromium third-party notices are supplied.
+Quick/QML/WebEngine support remains. The exact official Qt/PySide 6.12.1 and separate QtWebEngine 6.140.0
+source companions, Qt license texts, wheel SBOMs and Chromium third-party notices
+must accompany the refreshed payload. The Desktop wheel requires macOS 14 or newer.
 Source/notice supersets do not imply that every named upstream module is shipped.
-The wheel also supplies standalone shared FFmpeg7.1.5 libraries under LGPL2.1 or
-later. Their separate official source archive and actual arm64 configure options
-are indexed in the Mac wheel-native companion; Chromium's FFmpeg subtree is not
-substituted for those libraries. Retain its license text and source/download
-reference wherever the application is offered.
+If the refreshed wheel retains standalone shared FFmpeg libraries, verify the
+exact version, actual arm64 configure options, license and separate corresponding
+source archive in the Mac wheel-native companion; Chromium's FFmpeg subtree is
+not a substitute. Retain the matching license/source wherever offered.
 
 Homebrew Python3.14.7, Tesseract5.5.3, Leptonica1.87.0 and their native closure
 have their own exact formula-pinned archives, sanitized producer receipts,
