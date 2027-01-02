@@ -9,7 +9,10 @@ the actual retained PE graph, license/model data, raw and UTF-8-prepared
 binary digests, and the exact retained corresponding-source rows.
 
 Use the existing verified compiler and inputs only, with a fresh short-path
-private output. Supply the pinned source archive, prior native-source
+private output. Supply the pinned deterministic Git archive of the verified
+signed-tag source (SHA-256 `75aa3e9a...`), not the publisher-generated gzip
+(SHA-256 `0894a9a2...`). Their 800 normalized source members match; gzip bytes
+differ. The lock records both exact identities separately. Supply the prior native-source
 companion, exact cached conda producer archives and prior verified OCR bundle
 (the latter is only a model/configuration/license donor; the old engine
 executable is not reused).
@@ -33,7 +36,7 @@ uses the standalone CLI's archive or URL features. TIFF/PNG/image decoding and
 English OCR remain supported by the verified local dependencies. No GPL
 libarchive/static-LZO OCR binary is claimed retained.
 
-For recipients, include the official Tesseract 5.5.7 source archive and the
+For recipients, include the exact verified Tesseract 5.5.7 build-source archive and the
 exact prior corresponding-source materials for retained producer rows, clearly
 distinguishing source supersets from executable inventory and the independent
 Desktop root DLLs. Preserve the component licenses and UTF-8 manifest

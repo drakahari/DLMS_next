@@ -1437,7 +1437,13 @@
     "git_commit": "6c1a8129e2c60544df5234543cdd7c98836b358c",
     "release": "5.5.7",
     "sha256": "75aa3e9a671cb7ed60fd38cf4d88bac65aa0041236da224352b065b4b0338a1f",
-    "url": "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.7.tar.gz"
+    "archive_kind": "deterministic Git archive of the verified signed-tag source",
+    "upstream_publisher_archive": {
+      "url": "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.7.tar.gz",
+      "bytes": 2266908,
+      "sha256": "0894a9a2082a6053a765843bf99802536e3640c8cc859711ae5d4c51bc0b821e",
+      "normalized_members_match": 800
+    }
   },
   "system_imports": [
     "gdi32.dll",
